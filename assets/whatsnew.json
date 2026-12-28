@@ -1,31 +1,31 @@
 {
-  "version": "3.3.14",
+  "version": "3.4.0",
   "items": [
     {
-      "icon": "g_bolt",
-      "title": "Your addons, your order",
-      "text": "Settings > Autoplay > Addon priority sets which addon goes first. Put it on top in Advanced ranking to use it."
-    },
-    {
-      "icon": "wn_cast",
-      "title": "Your own Live TV",
-      "text": "Add an M3U link or an Xtream login in Settings > Keys. Live TV is now a channel list, with a programme guide."
+      "icon": "g_spark",
+      "title": "Bem-vindo ao CinePaulo",
+      "text": "Nova identidade visual em preto e branco, animação de entrada fluida e tela de perfis feita com carinho para a família."
     },
     {
       "icon": "wn_people",
-      "title": "Kids mode",
-      "text": "Only films and series up to the age you choose, and a parent PIN to leave. Start it in Settings > Account."
+      "title": "Perfis na nuvem & Trakt isolado",
+      "text": "Sincronize perfis, avatares, histórico, complementos e Trakt individual por perfil entre todas as suas TVs via Cloud Sync."
     },
     {
-      "icon": "wn_subs",
-      "title": "Subtitles that keep up",
-      "text": "Subtitles stored in the video recover by themselves when loading stalls. Settings > Subtitles has more fonts."
+      "icon": "g_stack",
+      "title": "Descobrir & Aba Trakt",
+      "text": "Filtre catálogos por Tipo, Catálogo e Gênero na nova aba Descobrir e acompanhe Watch Next, Watchlist e Listas na aba Trakt."
+    },
+    {
+      "icon": "g_bolt",
+      "title": "Qualidade máxima & Temas",
+      "text": "Pôsteres, prévias e avatares em RGBA 32-bit sem compressão e temas sazonais em 60 fps para Natal, Ano Novo e Halloween."
     }
   ],
   "support": {
-    "title": "Thank you",
-    "message": "Thank you!",
-    "url": "https://ko-fi.com/blueee123",
-    "github": "https://github.com/betterstremio/origin"
+    "title": "CinePaulo",
+    "message": "Feito com amor para Bruna e família.",
+    "url": "https://origin-plus-sync.stardew-modpack-license-worker.workers.dev",
+    "github": "https://github.com/PauloVitorMartins/origin-tv"
   }
 }

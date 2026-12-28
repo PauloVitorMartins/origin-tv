@@ -93,7 +93,7 @@ public final class SbDownloads {
         Intent show = new Intent(context, MainActivity.class);
         int value = progress;
         return builder.setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Origin")
+                .setContentTitle("CinePaulo")
                 .setContentText("Downloading for offline viewing")
                 .setContentIntent(PendingIntent.getActivity(context, ID, show,
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))

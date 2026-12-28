@@ -944,7 +944,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "[start] %d MB of RAM, drawing size %s\n", memMb, light ? "720p light" : "full");
 #endif
   }
-  SDL_Window *win = SDL_CreateWindow("Origin", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags);
+  SDL_Window *win = SDL_CreateWindow("CinePaulo", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, flags); /* CUSTOM_FORK */
 #if SB_PREVIEW
   if (win && getenv("SB_SHOW")) {
     SDL_ShowWindow(win);
@@ -1058,7 +1058,7 @@ int main(int argc, char **argv) {
   if (!networkReady || !img_init(p)) {
     const char *why = networkReady ? "Could not start image loading." : "Could not start network or file loading.";
     fprintf(stderr, "[start] %s\n", why);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Origin", why, win);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "CinePaulo", why, win); /* CUSTOM_FORK */
     return 1;
   }
   if (form_touch())
@@ -1613,12 +1613,12 @@ int main(int argc, char **argv) {
     }
     { /* the window's title names the film that is open ("Show · S1:E3 — Origin"), so Cmd+Tab, Mission Control, Alt+Tab
          and the taskbar say what plays; "Origin" again when it closes */
-      static char shown[300] = "Origin";
+      static char shown[300] = "CinePaulo"; /* CUSTOM_FORK */
       char t[256], want[300];
       if (player_window_title(t, sizeof t))
-        snprintf(want, sizeof want, "%s — Origin", t);
+        snprintf(want, sizeof want, "%s — CinePaulo", t);
       else
-        snprintf(want, sizeof want, "Origin");
+        snprintf(want, sizeof want, "CinePaulo");
       if (strcmp(want, shown)) {
         snprintf(shown, sizeof shown, "%s", want);
         SDL_SetWindowTitle(win, shown);

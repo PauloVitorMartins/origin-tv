@@ -17,7 +17,7 @@ void discord_tick(void); /* every frame, app thread: what plays is compared with
 #define DISCORD_TEXT_MAX 128 /* Discord's longest details, state and image text */
 #define DISCORD_IMAGE_MAX 256 /* the longest image address it takes */
 #define DISCORD_LOGO "logo" /* the application's art asset: the app's round icon */
-#define DISCORD_APP_NAME "Better Stremio Origin"
+#define DISCORD_APP_NAME "CinePaulo" /* CUSTOM_FORK */
 typedef struct {
   char details[DISCORD_TEXT_MAX + 1], state[DISCORD_TEXT_MAX + 1], image[DISCORD_IMAGE_MAX + 1],
       imageText[DISCORD_TEXT_MAX + 1];

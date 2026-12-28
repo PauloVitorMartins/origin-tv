@@ -1,14 +1,17 @@
-<p align="center"><img src="docs/banner.png" width="640" alt="Origin+"></p>
+<p align="center"><img src="docs/banner.png" width="760" alt="CinePaulo"></p>
 
-# Origin+ (Fork Android TV — PauloVitorMartins/origin-tv)
+# CinePaulo (Android TV — PauloVitorMartins/origin-tv)
+
+> *Feito com amor para Bruna e família.*
 
 Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/origin) focado em **Android TV / Google TV** (instalável lado a lado com o Origin oficial — package `io.github.paulovitormartins.origin`), com:
+- **Identidade Visual CinePaulo (Preto & Branco)** — monograma geométrico **CP**, animação de entrada fluida em 60 fps e tela de perfis personalizada.
 - **Imagens em Alta Qualidade (RGBA 32-bit sem compressão)** por padrão (pôsteres, prévias e avatares sem artefatos ETC1/ETC2).
 - **Tela inicial de Perfis estilo Netflix** + **Cloud Sync privado na Cloudflare** (sincroniza perfis, avatares personalizados, PINs, tema sazonal, histórico/biblioteca, addons ligados/desligados, abas, preferências e login do Trakt por perfil entre todas as TVs).
 - **Aba Descobrir (`Discover`)** no estilo Stremio Origin (filtros dinâmicos de **Tipo**, **Catálogo** e **Gênero** em todos os addons + grade 6 colunas com paginação infinita).
 - **Aba Trakt dedicada por perfil** (aparece automaticamente no menu superior quando o perfil tem Trakt conectado: *Continuar assistindo*, *Próximos episódios*, *Watchlist*, *Histórico*, *Recomendados* e *Listas Pessoais*) + desconexão automática do Trakt legado da conta Stremio para evitar conflitos.
 - **Temas sazonais vetoriais em 60 fps** (*Ano Novo*, *Natal*, *Halloween* e *Automático por data*).
-- **100% traduzido para Português (Brasil)** + auto-atualização direta pelas [Releases deste repositório](https://github.com/PauloVitorMartins/origin-tv/releases).
+- **100% traduzido para Português (Brasil)** + auto-atualização direta pelas [Releases do CinePaulo](https://github.com/PauloVitorMartins/origin-tv/releases) e monitor de novas versões do [Origin original](https://github.com/betterstremio/origin/releases).
 
 ---
 
@@ -19,20 +22,20 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
 | **Downloads (APKs Android TV)** | https://github.com/PauloVitorMartins/origin-tv/releases/latest | Baixar `_android-arm64.apk` (TVs 64-bit / TCL) ou `_android.apk` (universal) |
 | **Painel Web Cloud Sync** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev | Gerenciar perfis, avatares, temas, conectar Trakt por perfil e gerar código de 6 dígitos |
 | **Galeria de Avatares (GitHub)** | https://github.com/PauloVitorMartins/avatares-streaming | Suba PNG/JPG/WebP aqui e eles aparecem automaticamente na galeria do Painel Web |
-| **Criar App da API do Trakt** | https://trakt.tv/oauth/applications | Gerar `Client ID` e `Client Secret` (1 única vez para todos os perfis) |
-| **Ativar Código do Trakt** | https://trakt.tv/activate | Página onde cada perfil aprova seu login individual do Trakt |
+| **Criar App da API do Trakt** | https://trakt.tv/oauth/applications | Gerar `Client ID` (PKCE, 1 única vez para todos os perfis) |
+| **Ativar Código do Trakt** | https://trakt.tv/activate | Página opcional de ativação por código |
 | **Chave gratuita do TMDB (v3)** | https://www.themoviedb.org/settings/api | Opcional — libera recomendações *For You* e títulos/sinopses em português |
 
 ---
 
 ### Guia 1: Criar o `Client ID` (PKCE) no Trakt (faz só 1 vez — não precisa de Client Secret!)
-> **Importante:** O `Client ID` identifica apenas o aplicativo **Origin+**, e **não** compartilha o histórico entre perfis. Com esse único `Client ID` (usando PKCE moderno), cada perfil conecta sua própria conta Trakt em 1 clique!
+> **Importante:** O `Client ID` identifica apenas o aplicativo **CinePaulo**, e **não** compartilha o histórico entre perfis. Com esse único `Client ID` (usando PKCE moderno), cada perfil conecta sua própria conta Trakt em 1 clique!
 
 1. Faça login na sua conta do Trakt e acesse **https://trakt.tv/oauth/applications**.
 2. **Vincular GitHub (obrigatório pelo Trakt):** na primeira vez, a página exibe um botão para **conectar sua conta do GitHub** (exigência do Trakt para liberar o painel de desenvolvedor). Clique e autorize com sua conta do GitHub.
 3. Depois de vincular o GitHub, clique em **New Application** (ou acesse direto **https://trakt.tv/oauth/applications/new**).
 4. Preencha os campos:
-   - **Name:** `Origin+ TV`
+   - **Name:** `CinePaulo TV`
    - **Description:** `Personal Android TV streaming app`
    - **Redirect URI:**
      ```text
@@ -55,7 +58,7 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
 
 ### Guia 3: Parear uma TV Android / Google TV com o Cloud Sync
 1. Instale o APK mais recente em https://github.com/PauloVitorMartins/origin-tv/releases/latest (`_android-arm64.apk` ou `_android.apk`).
-2. Abra o **Origin+** e faça login com sua conta **Stremio** (para puxar seus addons).
+2. Abra o **CinePaulo** e faça login com sua conta **Stremio** (para puxar seus addons).
 3. Na tela **Quem está assistindo?** (ou em **Configurações > Trakt e Cloud Sync > Conectar Cloud Sync**), clique em **Conectar Cloud Sync**.
 4. No Painel Web, clique em **Gerar código de 6 dígitos** e digite apenas os 6 caracteres na TV.
 5. A TV puxa automaticamente todos os perfis, avatares, PINs, temas, histórico, addons ligados/desligados e o Trakt conectado de cada perfil!

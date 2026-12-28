@@ -782,7 +782,7 @@ static void draw_phone(void) {
     y -= phLift;
   if (L.adding && !L.done && !L.loadingProfiles)
     phone_back_arrow(ph_give_up); /* (an iPhone has no Back key, and the page takes no swipe) */
-  text_draw("Origin", SB_W / 2, y, 34, 800, PH_TXT, -0.8f, 0, ALIGN_CENTER);
+  text_draw("CinePaulo", SB_W / 2, y, 34, 800, PH_TXT, -0.8f, 0, ALIGN_CENTER); /* CUSTOM_FORK */
   y += 56;
   if (L.done || L.loadingProfiles) {
     text_draw(T(L.done ? "Signing in…" : "Loading profiles…"), SB_W / 2, y + 40, PH_TX_ROW, 600, PH_TXT2, 0, W,

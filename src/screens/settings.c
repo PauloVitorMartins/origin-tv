@@ -369,7 +369,7 @@ static const Opt DTSM[] = {
   { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" }
 }; /* DTS sound: found out by playing, always converted, or left to the TV */
 static const Opt EXTP[] = {
-  { "origin", "Origin" }, { "other", "Another app" }
+  { "origin", "CinePaulo" }, { "other", "Another app" } /* CUSTOM_FORK */
 }; /* who plays a stream (Android): this app, or a video player picked each time */
 static const Opt THDM[] = {
   { "convert", "Convert" }, { "off", "Off" }
@@ -2165,7 +2165,7 @@ static void build(void) {
         "A matching track from this add-on takes priority over subtitles in the file", subProviderOpts, 1, "");
   subs_provider_opts();
   set_s(&subsS[1], "subsOpenSubtitles", "OpenSubtitles v3",
-        "Include Origin's built-in subtitle results and sync references", OO, 2, "true");
+        "Include CinePaulo's built-in subtitle results and sync references", OO, 2, "true"); /* CUSTOM_FORK */
   set_s(&subsS[2], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
         sizeof SIZES / sizeof *SIZES, "2");
   set_s(&subsS[3], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
@@ -2953,7 +2953,7 @@ static void set_val(Setting *o, const char *v, int dir) {
   if (!strcmp(o->k, "homeMyList"))
     board_invalidate();
   if (!strcmp(o->k, "highQualityArt"))
-    toast(T("Restart Origin+ to apply artwork quality"), 3500, NULL);
+    toast(T("Restart CinePaulo to apply artwork quality"), 3500, NULL); /* CUSTOM_FORK */
   if (!strcmp(o->k, "reduceMotion") && !strcmp(v, app_system_motion_reduced() ? "true" : "false"))
     store_set("reduceMotion", NULL); /* (the same as the system's: it follows the system again) */
   if (!strcmp(o->k, "reduceMotion"))
@@ -4858,7 +4858,7 @@ static void preview_about(float x, float y, float w) {
                                          : T("Up to date");
   float sh = 16 + text_line_height(26), bh = text_line_height(46) + 4 + text_line_height(28) + 14 + sh, hd = about_hd(),
         ty = y + 28 + hd / 2 - bh / 2, tx = rtl ? ix - 30 : ix + AB_ICO + 30;
-  text_draw("Origin", tx, ty, 46, 800, WHITE_A(255), -0.8f, 0, al);
+  text_draw("CinePaulo", tx, ty, 46, 800, WHITE_A(255), -0.8f, 0, al); /* CUSTOM_FORK */
   ty += text_line_height(46) + 4;
   text_draw(T1("Version {v}", "v", update_current()[0] ? update_current() : "…"), tx, ty, 28, 500, WHITE_A(200), 0, 0,
             al);

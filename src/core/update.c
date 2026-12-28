@@ -968,7 +968,7 @@ static void on_upstream_gh(int st, const unsigned char *b, size_t len, void *ud)
     if (manual || !UP.notified) {
       UP.notified = 1;
       toast(T1("Original Origin v{v} is out (fork base: v" ORIGIN_UPSTREAM_BASE ") — ready to merge!", "v", UP.latest),
-            5500, "upstreamUpd");
+            5500, NULL);
       if (!U.has) {
         char badge[32];
         snprintf(badge, sizeof badge, "v%s", UP.latest);

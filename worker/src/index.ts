@@ -158,7 +158,7 @@ async function maybeRefreshTraktState(
     if (cfg.trakt.client_secret) body.client_secret = cfg.trakt.client_secret;
     const tr = await fetch("https://auth.trakt.tv/oauth/token", {
       method: "POST",
-      headers: { "content-type": "application/json", "user-agent": "OriginPlus-CloudSync/1.0" },
+      headers: { "content-type": "application/json", "user-agent": "CinePaulo-CloudSync/1.0" },
       body: JSON.stringify(body),
     });
     if (!tr.ok) return st;
@@ -215,33 +215,49 @@ function renderPanelHtml(repo: string): string {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Origin+ Cloud Sync — Painel</title>
+<title>CinePaulo Cloud Sync — Painel</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%2309090b'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='system-ui,sans-serif' font-weight='800' font-size='28' fill='%23ffffff'%3ECP%3C/text%3E%3C/svg%3E" />
 <style>
-  :root{--bg:#0d0e14;--card:#171923;--line:#272a3a;--txt:#f3f4f6;--muted:#9ca3af;--acc:#3b82f6;--ok:#10b981;--err:#ef4444}
-  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 system-ui,-apple-system,sans-serif;padding:20px}
-  .wrap{max-width:860px;margin:0 auto} h1{margin:0 0 6px;font-size:24px} .sub{color:var(--muted);margin:0 0 20px}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px}
+  :root{--bg:#09090b;--card:#111115;--line:#23232a;--txt:#f4f4f7;--muted:#9898a6;--acc:#ffffff;--acc-ink:#09090b;--ok:#10b981;--err:#ef4444}
+  *{box-sizing:border-box} body{margin:0;background:radial-gradient(circle at 50% 0%,#17171d 0%,#09090b 52%);min-height:100vh;color:var(--txt);font:15px/1.5 system-ui,-apple-system,sans-serif;padding:24px}
+  .wrap{max-width:860px;margin:0 auto} h1{margin:0;font-size:26px;letter-spacing:-0.03em} .sub{color:var(--muted);margin:0 0 20px}
+  .brand{display:flex;align-items:center;gap:14px;margin-bottom:8px}
+  .cp-badge{width:46px;height:46px;border-radius:12px;background:#121217;border:1px solid rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;flex-shrink:0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:16px}
   .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center} .col{flex:1;min-width:180px}
   label{display:block;font-size:12px;color:var(--muted);margin:8px 0 4px}
-  input,select{width:100%;padding:10px 12px;border-radius:9px;border:1px solid var(--line);background:#0f1119;color:var(--txt);font-size:14px}
-  button{background:var(--acc);color:#fff;border:0;border-radius:9px;padding:10px 16px;font-weight:600;cursor:pointer}
-  button.sec{background:#262a3b} button.del{background:#7f1d1d} button.ok{background:#065f46}
-  .prof{display:grid;grid-template-columns:72px 1fr;gap:14px;padding:14px;border:1px solid var(--line);border-radius:12px;margin-bottom:12px;background:#11131c}
-  .av{width:72px;height:72px;border-radius:14px;object-fit:cover;background:#262a3b;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:26px}
+  input,select{width:100%;padding:10px 12px;border-radius:9px;border:1px solid var(--line);background:#0a0a0d;color:var(--txt);font-size:14px}
+  input:focus,select:focus{outline:none;border-color:rgba(255,255,255,.45)}
+  button{background:var(--acc);color:var(--acc-ink);border:0;border-radius:9px;padding:10px 16px;font-weight:700;cursor:pointer}
+  button:hover{opacity:.92}
+  button.sec{background:#1c1c22;color:#f4f4f7;border:1px solid #2b2b34} button.del{background:#7f1d1d;color:#fff} button.ok{background:#065f46;color:#fff}
+  .prof{display:grid;grid-template-columns:72px 1fr;gap:14px;padding:14px;border:1px solid var(--line);border-radius:12px;margin-bottom:12px;background:#0c0c10}
+  .av{width:72px;height:72px;border-radius:14px;object-fit:cover;background:#1d1d24;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:26px}
   .gallery{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
   .gallery img{width:56px;height:56px;border-radius:10px;object-fit:cover;cursor:pointer;border:2px solid transparent}
-  .gallery img:hover{border-color:var(--acc)}
-  .pill{display:inline-block;padding:6px 12px;border-radius:8px;background:#1e293b;font-family:monospace;font-size:15px;word-break:break-all}
+  .gallery img:hover{border-color:#fff}
+  .pill{display:inline-block;padding:6px 12px;border-radius:8px;background:#18181f;border:1px solid #2a2a33;font-family:monospace;font-size:15px;word-break:break-all}
   .badge{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;font-size:12px;font-weight:600}
-  .badge.on{background:#064e3b;color:#6ee7b7} .badge.off{background:#1f2937;color:#9ca3af}
-  .trakt-box{margin-top:10px;padding:12px;border-radius:10px;background:#0d1322;border:1px solid #1e3a8a}
-  .hidden{display:none} #msg{position:fixed;bottom:18px;right:18px;background:#111827;border:1px solid var(--acc);padding:10px 16px;border-radius:10px;display:none}
+  .badge.on{background:#064e3b;color:#6ee7b7} .badge.off{background:#1c1c22;color:#9898a6}
+  .trakt-box{margin-top:10px;padding:12px;border-radius:10px;background:#14141a;border:1px solid #2e2e38}
+  .foot{text-align:center;color:#71717a;font-size:13px;margin:26px 0 8px;letter-spacing:.03em}
+  .hidden{display:none} #msg{position:fixed;bottom:18px;right:18px;background:#141419;border:1px solid rgba(255,255,255,.35);padding:10px 16px;border-radius:10px;display:none}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>Origin+ Cloud Sync</h1>
-  <p class="sub">Gerencie perfis, avatares do GitHub, Trakt e temas sazonais para suas TVs Android.</p>
+  <div class="brand">
+    <div class="cp-badge">
+      <svg viewBox="0 0 512 512" width="32" height="32" xmlns="http://www.w3.org/2000/svg">
+        <path d="M 260.957 343.691 A 118 118 0 1 1 260.957 168.309 L 235.530 196.548 A 80 80 0 1 0 235.530 315.452 Z" fill="#fff"/>
+        <path d="M 284 138 L 373 138 A 71 71 0 0 1 373 280 L 322 280 L 322 374 L 284 374 Z M 322 176 L 322 242 L 373 242 A 33 33 0 0 0 373 176 Z" fill="#fff" fill-rule="evenodd"/>
+      </svg>
+    </div>
+    <div>
+      <h1><span style="font-weight:300;color:#d4d4dc">Cine</span><span style="font-weight:800;color:#fff">Paulo</span> <span style="font-weight:400;font-size:16px;color:var(--muted)">Cloud Sync</span></h1>
+    </div>
+  </div>
+  <p class="sub">Gerencie perfis, avatares do GitHub, Trakt individual e temas sazonais para suas TVs Android.</p>
 
   <div id="loginBox" class="card">
     <label>Senha de Administrador (ADMIN_TOKEN)</label>
@@ -258,7 +274,7 @@ function renderPanelHtml(repo: string): string {
         <button onclick="genPair()">Gerar código de 6 dígitos (15 min)</button>
         <span id="pairOut" class="pill hidden"></span>
       </div>
-      <p class="sub" style="margin:8px 0 0">No Origin+ da TV, clique em <b>Conectar Cloud Sync</b> na tela <b>Quem está assistindo?</b> (ou em <b>Configurações &gt; Trakt e Cloud Sync</b>) e digite apenas esse <b>código de 6 dígitos</b>.</p>
+      <p class="sub" style="margin:8px 0 0">No <b>CinePaulo</b> da TV, clique em <b>Conectar Cloud Sync</b> na tela <b>Quem está assistindo?</b> (ou em <b>Configurações &gt; Trakt e Cloud Sync</b>) e digite apenas esse <b>código de 6 dígitos</b>.</p>
     </div>
 
     <div class="card">
@@ -280,10 +296,10 @@ function renderPanelHtml(repo: string): string {
           <label>Tema sazonal nas TVs</label>
           <select id="themeSel">
             <option value="auto">Automático (Natal / Ano Novo / Halloween)</option>
-            <option value="off">Desligado (Origin padrão)</option>
+            <option value="off">Desligado (CinePaulo padrão)</option>
             <option value="christmas">Natal (neve + brilho festivo)</option>
-            <option value="newyear">Ano Novo (dourado + brilhos)</option>
-            <option value="halloween">Halloween</option>
+            <option value="newyear">Ano Novo (fogos + dourado)</option>
+            <option value="halloween">Halloween (lua + morcegos)</option>
           </select>
         </div>
         <div class="col">
@@ -307,7 +323,7 @@ function renderPanelHtml(repo: string): string {
         <button class="sec" style="padding:6px 10px;font-size:12px" onclick="copyCb()">Copiar Redirect URI</button>
       </div>
       <p class="sub" style="margin:8px 0 0;font-size:12px">
-        O <b>Client ID</b> identifica apenas o app <b>Origin+</b> (usando <b>PKCE</b>, sem Client Secret).
+        O <b>Client ID</b> identifica apenas o app <b>CinePaulo</b> (usando <b>PKCE</b>, sem Client Secret).
         O login pessoal do Trakt de cada pessoa fica <b>100% separado</b> — clique em <b>Conectar Trakt deste perfil</b> nos cards acima e todas as TVs já recebem logado (e renovado automaticamente)!
       </p>
       <div style="margin-top:16px">
@@ -315,6 +331,7 @@ function renderPanelHtml(repo: string): string {
       </div>
     </div>
   </div>
+  <div class="foot">feito com amor para Bruna e família</div>
 </div>
 <div id="msg"></div>
 <script>
@@ -535,7 +552,7 @@ export default {
       if (cfg.trakt.client_secret) tokenBody.client_secret = cfg.trakt.client_secret;
       const tr = await fetch("https://auth.trakt.tv/oauth/token", {
         method: "POST",
-        headers: { "content-type": "application/json", "user-agent": "OriginPlus-CloudSync/1.0" },
+        headers: { "content-type": "application/json", "user-agent": "CinePaulo-CloudSync/1.0" },
         body: JSON.stringify(tokenBody),
       });
       if (!tr.ok) {
@@ -556,7 +573,7 @@ export default {
             authorization: `Bearer ${tok.access_token}`,
             "trakt-api-version": "2",
             "trakt-api-key": cfg.trakt.client_id,
-            "user-agent": "OriginPlus-CloudSync/1.0",
+            "user-agent": "CinePaulo-CloudSync/1.0",
           },
         });
         if (me.ok) {

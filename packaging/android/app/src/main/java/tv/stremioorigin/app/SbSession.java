@@ -42,7 +42,7 @@ final class SbSession {
         SbPlayer.ui.post(() -> {
             if (session != null || SbPlayer.ctx == null) return;
             try {
-                session = new MediaSession(SbPlayer.ctx, "Origin");
+                session = new MediaSession(SbPlayer.ctx, "CinePaulo");
             } catch (RuntimeException e) {
                 SbPlayer.xlog("media session: " + e);
                 return;

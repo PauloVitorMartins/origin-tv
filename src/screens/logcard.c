@@ -29,7 +29,7 @@ static struct {
   char out[16], where[48], err[512], why[200], url[600];
 } C;
 static SGlass glass;
-#define SB_ISSUES "https://github.com/betterstremio/origin/issues/new" /* where this build's issues go */
+#define SB_ISSUES "https://github.com/PauloVitorMartins/origin-tv/issues/new" /* CUSTOM_FORK */
 /* the platform, in the issue's text (the device's own name stays on the TV) */
 static const char *plat_label(void) {
 #if SB_WEBOS
@@ -280,6 +280,6 @@ void logcard_show(void) {
   confirm_show(T("Share your logs?"),
                T("Device, display, memory and recent logs are cleaned and encrypted so that only the maintainers and "
                  "contributors listed in src/core/logkeys.inc in the project's GitHub repository can read them. "
-                 "Origin uploads them to a public paste service and gives you a code to share."),
+                 "CinePaulo uploads them to a public paste service and gives you a code to share."),
                T("Share"), T("Cancel"), on_asked, NULL);
 }

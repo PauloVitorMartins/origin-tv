@@ -16,6 +16,7 @@
 #include "core/touch.h"
 #include <SDL2/SDL.h>
 #include "screens/profiles.h"
+#include "screens/splash.h" /* CUSTOM_FORK: CinePaulo top wordmark on profile picker */
 #include "screens/login.h"
 #include "screens/board.h"
 #include "core/app.h"
@@ -535,10 +536,9 @@ static void draw(void) {
     login_backdrop_draw();
   else
     gfx_rect(0, 0, SB_W, SB_H,
-             (P.mode == PF_START && current_locked()) || P.pinMode || P.addMode
-                 ? PAGE | 0xff000000u
-                 : RGBA(14, 14, 16, 230)); /* a locked profile's Home shows nothing until its PIN; (the scrim: the
-                                              page's own neutral grey, no blue) */
+             P.mode == PF_START || P.pinMode || P.addMode
+                 ? RGB(0x09, 0x09, 0x0b) /* CUSTOM_FORK: pure cinema obsidian scrim for seamless transition from CinePaulo splash */
+                 : RGBA(9, 9, 11, 242));
   if (P.open)
     hit_shield(0, 0, SB_W, SB_H);
   if (P.open && form_touch() && (P.pinMode || P.addMode || P.mode != PF_START))
@@ -588,11 +588,19 @@ static void draw(void) {
       if (P.open)
         hit_act(px, py, D, D + 30, h_act, i, 0);
     }
+    /* CUSTOM_FORK: CinePaulo dedication at bottom of phone profile picker */
+    text_draw("feito com amor para Bruna e fam\xc3\xadlia", SB_W / 2, SB_H - 46, 15, 500, WHITE_A(155), 0.3f, SB_W - 48,
+              ALIGN_CENTER);
   } else if (!P.pinMode) {
     int n = tile_count();
     float D = n <= 5 ? 190 : 140, G = n <= 5 ? 64 : 40, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
-          y = SB_H / 2 - D / 2 - 30;
-    text_draw(T("Who\xe2\x80\x99s watching?"), SB_W / 2, y - 150, 56, 600, WHITE_A(255), -0.4f, 0, ALIGN_CENTER);
+          y = SB_H / 2 - D / 2 - 34;
+    /* CUSTOM_FORK: Clean monochrome CinePaulo header wordmark at top center */
+    {
+      float ww = splash_wordmark_width(40);
+      splash_wordmark_draw(SB_W / 2 - ww / 2, 58, 40, WHITE_A(235));
+    }
+    text_draw(T("Who\xe2\x80\x99s watching?"), SB_W / 2, y - 130, 54, 600, WHITE_A(255), -0.4f, 0, ALIGN_CENTER);
     for (int i = 0; i < n; i++) {
       NvProfile p;
       int real = prof_get(i, &p);
@@ -606,19 +614,23 @@ static void draw(void) {
     }
     /* CUSTOM_FORK: Cloud Sync button directly below profiles on TV ("Who's watching?") */
     if (prof_local()) {
-      float bw = 420, bh = 68, bx = SB_W / 2 - bw / 2, by = y + D + 145;
+      float bw = 420, bh = 64, bx = SB_W / 2 - bw / 2, by = y + D + 128;
       int conn = cloudsync_connected();
-      gfx_rrect(bx, by, bw, bh, 34, P.syncBtn ? WHITE_A(240) : WHITE_A(24));
+      gfx_rrect(bx, by, bw, bh, 32, P.syncBtn ? WHITE_A(240) : WHITE_A(24));
       if (!P.syncBtn)
-        gfx_ring(bx, by, bw, bh, 34, 2, WHITE_A(70));
+        gfx_ring(bx, by, bw, bh, 32, 2, WHITE_A(70));
       text_draw(conn ? T("Sync Cloud Profiles") : T("Connect Cloud Sync"), SB_W / 2,
-                by + bh / 2 - text_line_height(26) / 2, 26, 600, P.syncBtn ? RGB(10, 10, 16) : WHITE_A(230), 0,
+                by + bh / 2 - text_line_height(25) / 2, 25, 600, P.syncBtn ? RGB(10, 10, 16) : WHITE_A(230), 0,
                 bw - 40, ALIGN_CENTER);
       text_draw(conn ? cloudsync_status_text() : T("Optional: pair with your 6-digit code to load cloud profiles & avatars"),
-                SB_W / 2, by + bh + 16, 20, 400, WHITE_A(135), 0, 960, ALIGN_CENTER);
+                SB_W / 2, by + bh + 14, 19, 400, WHITE_A(130), 0, 960, ALIGN_CENTER);
       if (P.open)
         hit_add(bx, by, bw, bh, h_sync_foc, h_sync_act, 0, 0);
     }
+    /* CUSTOM_FORK: CinePaulo dedication at the foot of the initial profile selection screen */
+    gfx_rect(SB_W / 2 - 72, SB_H - 92, 144, 1.5f, WHITE_A(44));
+    text_draw("feito com amor para Bruna e fam\xc3\xadlia", SB_W / 2, SB_H - 72, 24, 500, WHITE_A(205), 0.5f, 960,
+              ALIGN_CENTER);
   } else {
     static const char *const L[12] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "<", "0", "OK" };
     int ph = form_touch();
