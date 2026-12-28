@@ -30,7 +30,8 @@ const DEFAULT_CONFIG: GlobalConfig = {
       id: 1,
       name: "Paulo",
       color: "#1E88E5",
-      avatar: "",
+      avatar:
+        "https://raw.githubusercontent.com/PauloVitorMartins/avatares-streaming/main/paulo/paulo_senhor_dos_aneis_disney_digital_azul.png",
       made: Math.floor(Date.now() / 1000),
     },
     {
@@ -516,6 +517,34 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+
+    // Permanent Downloader short links: /tv -> latest arm64 APK, /apk -> latest universal APK
+    if (request.method === "GET" && (path === "/tv" || path === "/apk" || path === "/armv7")) {
+      const wantSuffix =
+        path === "/tv" ? "_android-arm64.apk" : path === "/armv7" ? "_android-armv7.apk" : "_android.apk";
+      try {
+        const gh = await fetch("https://api.github.com/repos/PauloVitorMartins/origin-tv/releases/latest", {
+          headers: { "user-agent": "CinePaulo-CloudSync/1.0", accept: "application/vnd.github+json" },
+        });
+        if (gh.ok) {
+          const rel = (await gh.json()) as {
+            html_url?: string;
+            assets?: { name: string; browser_download_url: string }[];
+          };
+          const asset =
+            rel.assets?.find((a) => a.name.endsWith(wantSuffix)) ||
+            rel.assets?.find((a) => a.name.endsWith("_android.apk")) ||
+            rel.assets?.[0];
+          if (asset?.browser_download_url) {
+            return Response.redirect(asset.browser_download_url, 302);
+          }
+          if (rel.html_url) return Response.redirect(rel.html_url, 302);
+        }
+      } catch {
+        // fallback below
+      }
+      return Response.redirect("https://github.com/PauloVitorMartins/origin-tv/releases/latest", 302);
+    }
 
     // Web Admin Panel UI
     if (request.method === "GET" && (path === "/" || path === "/panel")) {
