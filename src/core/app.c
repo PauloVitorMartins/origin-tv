@@ -1,6 +1,8 @@
 #include "core/partyapp.h"
 #include "core/themes.h" /* CUSTOM_FORK */
 #include "core/cloudsync.h" /* CUSTOM_FORK */
+#include "core/traktrows.h" /* CUSTOM_FORK */
+#include "screens/discover.h" /* CUSTOM_FORK */
 #include "core/app.h"
 #include "platform/plat.h"
 #include "core/bgtrailer.h"
@@ -187,7 +189,7 @@ int app_mirror_key(int k) {
   return k == K_LEFT ? K_RIGHT : k == K_RIGHT ? K_LEFT : k;
 }
 int app_is_board(Scr s) {
-  return s == SCR_HOME || s == SCR_DISC || s == SCR_LIB || s == SCR_VIDS;
+  return s == SCR_HOME || s == SCR_DISC || s == SCR_LIB || s == SCR_VIDS || s == SCR_DISCOVER; /* CUSTOM_FORK */
 }
 static int xinLib; /* the Library's entrance runs 0.42 s on the page's main curve; the others 0.3 s ease-out */
 float app_screen_alpha(void) {
@@ -824,12 +826,14 @@ TopNav topNav = { .idx = NAV_HOME };
 static int tabPx = 28; /* the words' size (24 when a language's words would crowd the bar) */
 static const char *chipLabel(int i) {
   return i == NAV_HOME        ? T("Home")
+         : i == NAV_DISCOVER  ? T("Discover") /* CUSTOM_FORK */
          : i == NAV_SHOWS     ? T("Shows")
          : i == NAV_MOVIES    ? T("Movies")
          : i == NAV_ANIME     ? T("Anime")
          : i == NAV_CATALOGUE ? T("Catalogue")
          : i == NAV_LIVE      ? T("Live TV")
          : i == NAV_VIDEOS    ? T("Videos")
+         : i == NAV_TRAKT     ? "Trakt" /* CUSTOM_FORK */
                               : T("My List");
 }
 int app_catalogue_on(void) {
@@ -845,10 +849,12 @@ int app_disc_tab_on(int t) {
          : t == 4 ? app_anime_on()
          : t == 5 ? !strcmp(store_get("liveTab", "false"), "true") && sb_live_available()
          : t == 6 ? sb_videos_tab() && sb_videos_available()
+         : t == 7 ? traktrows_available() /* CUSTOM_FORK */
+         : t == 8 ? strcmp(store_get("discoverTab", "true"), "false") != 0 /* CUSTOM_FORK */
                   : 0;
 }
-static int comesGoes(void) { /* the tabs an addon coming or going shows or hides: Live TV, Videos */
-  return app_disc_tab_on(5) | app_disc_tab_on(6) << 1;
+static int comesGoes(void) { /* the tabs an addon or Trakt coming or going shows or hides: Live TV, Videos, Trakt */
+  return app_disc_tab_on(5) | app_disc_tab_on(6) << 1 | app_disc_tab_on(7) << 2; /* CUSTOM_FORK */
 }
 static int liveVis; /* which of them were on the bar at its last layout */
 static int chipOn(int i) {
@@ -858,6 +864,8 @@ static int chipOn(int i) {
           : i == NAV_ANIME     ? 4
           : i == NAV_LIVE      ? 5
           : i == NAV_VIDEOS    ? 6
+          : i == NAV_TRAKT     ? 7 /* CUSTOM_FORK */
+          : i == NAV_DISCOVER  ? 8 /* CUSTOM_FORK */
                                : 0;
   return !t || app_disc_tab_on(t);
 }
@@ -869,30 +877,33 @@ static Scr tab_scr(void) {
   return SCR == SCR_DETAIL || SCR == SCR_SIM || SCR == SCR_CAT ? SCR_HOME : SCR;
 }
 static int tab_of(Scr s) { /* the bar's item for a page, -1 none */
-  return s == SCR_SEARCH ? NAV_SEARCH
-         : s == SCR_HOME ? NAV_HOME
-         : s == SCR_DISC ? (board_disc_type() == 2   ? NAV_MOVIES
-                            : board_disc_type() == 3 ? NAV_CATALOGUE
-                            : board_disc_type() == 4 ? NAV_ANIME
-                            : board_is_live()        ? NAV_LIVE
-                                                     : NAV_SHOWS)
-         : s == SCR_COL  ? NAV_CATALOGUE
-         : s == SCR_LIB  ? NAV_LIB
-         : s == SCR_VIDS ? NAV_VIDEOS
-         : s == SCR_SET  ? NAV_SET
-                         : -1;
+  return s == SCR_SEARCH     ? NAV_SEARCH
+         : s == SCR_HOME     ? NAV_HOME
+         : s == SCR_DISCOVER ? NAV_DISCOVER /* CUSTOM_FORK */
+         : s == SCR_DISC     ? (board_disc_type() == 2   ? NAV_MOVIES
+                                : board_disc_type() == 3 ? NAV_CATALOGUE
+                                : board_disc_type() == 4 ? NAV_ANIME
+                                : board_disc_type() == 7 ? NAV_TRAKT /* CUSTOM_FORK */
+                                : board_is_live()        ? NAV_LIVE
+                                                         : NAV_SHOWS)
+         : s == SCR_COL      ? NAV_CATALOGUE
+         : s == SCR_LIB      ? NAV_LIB
+         : s == SCR_VIDS     ? NAV_VIDEOS
+         : s == SCR_SET      ? NAV_SET
+                             : -1;
 }
 static int tab_now(void) { /* the bar's item for the page on screen (a channel's page: Live TV's) */
   extern int detail_is_channel(void);
   return SCR == SCR_DETAIL && liveVis && detail_is_channel() ? NAV_LIVE : tab_of(tab_scr());
 }
 static Scr chipScr(int i) {
-  return i == NAV_SEARCH                                                                              ? SCR_SEARCH
-         : i == NAV_HOME                                                                              ? SCR_HOME
-         : i == NAV_SHOWS || i == NAV_MOVIES || i == NAV_ANIME || i == NAV_CATALOGUE || i == NAV_LIVE ? SCR_DISC
-         : i == NAV_VIDEOS                                                                            ? SCR_VIDS
-         : i == NAV_LIB                                                                               ? SCR_LIB
-                                                                                                      : SCR_SET;
+  return i == NAV_SEARCH                                                                                                ? SCR_SEARCH
+         : i == NAV_HOME                                                                                                ? SCR_HOME
+         : i == NAV_DISCOVER                                                                                            ? SCR_DISCOVER /* CUSTOM_FORK */
+         : i == NAV_SHOWS || i == NAV_MOVIES || i == NAV_ANIME || i == NAV_CATALOGUE || i == NAV_LIVE || i == NAV_TRAKT ? SCR_DISC
+         : i == NAV_VIDEOS                                                                                              ? SCR_VIDS
+         : i == NAV_LIB                                                                                                 ? SCR_LIB
+                                                                                                                        : SCR_SET;
 }
 static int chipCur(int i) {
   return tab_now() == i;
@@ -1002,8 +1013,13 @@ void topnav_switch(int i) {
   if (i == NAV_SEARCH && SCR != SCR_SEARCH)
     search_set_live_only(bodyLive); /* the green key comes in here: same rule as the bar's Search and the phone tab */
   i = i < 0 ? 0 : i > NAV_SET ? NAV_SET : i;
-  if (i == NAV_SHOWS || i == NAV_MOVIES || i == NAV_ANIME || i == NAV_CATALOGUE || i == NAV_LIVE)
-    board_disc_type_set(i == NAV_SHOWS ? 1 : i == NAV_MOVIES ? 2 : i == NAV_ANIME ? 4 : i == NAV_LIVE ? 5 : 3); /* a board per tab */
+  if (i == NAV_SHOWS || i == NAV_MOVIES || i == NAV_ANIME || i == NAV_CATALOGUE || i == NAV_LIVE || i == NAV_TRAKT)
+    board_disc_type_set(i == NAV_SHOWS    ? 1
+                        : i == NAV_MOVIES ? 2
+                        : i == NAV_ANIME  ? 4
+                        : i == NAV_LIVE   ? 5
+                        : i == NAV_TRAKT  ? 7 /* CUSTOM_FORK */
+                                          : 3); /* a board per tab */
   if (i == topNav.idx && (app_is_board(SCR) || SCR == SCR_SEARCH || SCR == SCR_SET) && tab_now() == i)
     return;
   {
@@ -1043,6 +1059,8 @@ static void topnav_enter_content(void) {
   extern void board_from_bar(void), lib_from_bar(void);
   if (SCR == SCR_HOME || SCR == SCR_DISC)
     board_from_bar(); /* a board: its first row (its spotlight) */
+  else if (SCR == SCR_DISCOVER)
+    discover_from_bar(); /* CUSTOM_FORK */
   else if (SCR == SCR_LIB)
     lib_from_bar(); /* My List: its categories */
   else if (SCR == SCR_VIDS || SCR == SCR_CHAN)
@@ -1702,7 +1720,8 @@ void app_go(Scr s, const void *params, int noStack) {
     params = &atSimilar;
     s = SCR_DETAIL;
   }
-  int gone = (s == SCR_DISC && !app_disc_tab_on(disc_cur())) || (s == SCR_VIDS && !app_disc_tab_on(6));
+  int gone = (s == SCR_DISC && !app_disc_tab_on(disc_cur())) || (s == SCR_VIDS && !app_disc_tab_on(6)) ||
+             (s == SCR_DISCOVER && !app_disc_tab_on(8)); /* CUSTOM_FORK */
   if (gone)
     s = SCR_HOME; /* a tab no longer shown (Settings > Tabs, Live TV's addon gone), from Back or a colour key: Home */
   if (!noStack && SCR != s) {
@@ -3081,6 +3100,8 @@ static void tick_regular_input_and_page(float dt) {
     app_go(SCR_DISC, NULL, 1); /* the page's tab went (switched off from the phone app, its addon gone): Home */
   if (SCR == SCR_VIDS && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(6))
     app_go(SCR_VIDS, NULL, 1);
+  if (SCR == SCR_DISCOVER && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(8))
+    app_go(SCR_DISCOVER, NULL, 1); /* CUSTOM_FORK */
   bg_tick(dt);
 }
 void app_tick(float dt) {

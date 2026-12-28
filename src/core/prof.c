@@ -1,6 +1,9 @@
 /* The profiles of the account in use: Nuvio's, or a Stremio account's own on this device (see prof.h). */
 #include "core/prof.h"
+#include "core/app.h" /* CUSTOM_FORK */
 #include "core/cloudsync.h" /* CUSTOM_FORK */
+#include "core/traktrows.h" /* CUSTOM_FORK */
+#include "screens/discover.h" /* CUSTOM_FORK */
 #include "core/stprof.h"
 #include "core/stremio.h"
 #include "core/recs.h"
@@ -35,6 +38,9 @@ void prof_select(int index) {
     return;
   sp_select(index);
   cloudsync_on_profile_switch(prev, index); /* CUSTOM_FORK */
+  traktrows_forget(); /* CUSTOM_FORK */
+  discover_invalidate(); /* CUSTOM_FORK */
+  topnav_relayout(); /* CUSTOM_FORK */
   sb_account_moved(); /* (anything still out for the old profile is dropped) */
   lib_invalidate();
   recs_account_changed();

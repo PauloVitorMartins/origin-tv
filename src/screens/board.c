@@ -1,4 +1,6 @@
 #include "core/videos.h"
+#include "core/traktrows.h" /* CUSTOM_FORK */
+#include "screens/discover.h" /* CUSTOM_FORK */
 #include "core/a11y.h"
 #include "core/saved_collections.h"
 #include "core/iptv.h"
@@ -200,10 +202,11 @@ typedef struct {
   double billSwitch;
 } Board;
 enum { HP_IDLE, HP_GATHER, HP_LATER_WAIT, HP_LATER_OUT };
-#define NBOARDS 7 /* (a catalog answer's token keeps the board in 3 bits: 8 at most) */
+#define NBOARDS 8 /* (a catalog answer's token keeps the board in 3 bits: 8 at most) */
 #define B_CATALOGUE 4
 #define B_ANIME 5
 #define B_LIVE 6
+#define B_TRAKT 7 /* CUSTOM_FORK */
 #if SB_PRECISE_POINTER_NAV
 static int clickedHomeRow = -1, clickedHomeCol;
 #endif
@@ -242,7 +245,7 @@ static int lay0(const Board *b) {
   return b->kind == 0 || (b->kind == 1 && billed(b));
 }
 static int spot1(const Board *b) {
-  return b->kind == 1 && !billed(b) && b->dtype != 3; /* (the Catalogue has no spotlight, in either layout) */
+  return b->kind == 1 && !billed(b) && b->dtype != 3 && b->dtype != 7; /* (Catalogue & Trakt have no spotlight) */
 }
 static int spotk(const Board *b) {
   return spot1(b) || (b->bill && billed(b));
@@ -1462,6 +1465,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   }
   int kb = disc && (b->dtype == 1 || b->dtype == 2), an = disc && b->dtype == 4;
   int live = disc && b->dtype == 5;
+  int tk = disc && b->dtype == 7; /* CUSTOM_FORK: per-profile Trakt tab */
   int phCat =
       form_touch() && (!disc || b->dtype == 3); /* (a phone's Home and Catalogue ask their rows as they come near) */
   int fy = kb && fy_ok(b), pg = b->dtype == 1 ? RECS_PG_SHOWS : RECS_PG_MOVIES;
@@ -1481,6 +1485,9 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   if (an) {
     ani_rows(b);
     nd = 0;
+  } else if (tk) { /* CUSTOM_FORK */
+    traktrows_refresh_lists(board_trakt_stale);
+    nd = traktrows_defs(defs, CATDEFS);
   } else if (live) {
     live_favourites(b);
     int room = MAXROWS - b->n;
@@ -1532,10 +1539,12 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
             b->dtype == 1   ? "Shows"
             : b->dtype == 2 ? "Movies"
             : b->dtype == 5 ? "Live TV"
+            : b->dtype == 7 ? "Trakt" /* CUSTOM_FORK */
                             : "Catalogue",
             b->n,
             fy              ? "foryou"
             : kb            ? "cinemeta"
+            : b->dtype == 7 ? "trakt" /* CUSTOM_FORK */
             : b->dtype == 3 ? "addons"
                             : "mixed",
             (app_now() - t0) * 1000);
@@ -2766,7 +2775,7 @@ int board_disc_type(void) {
 }
 /* selects the board SCR_DISC shows; the other tabs' boards keep their rows (Shows -> Movies -> Shows builds nothing) */
 void board_disc_type_set(int t) {
-  int bi = t == 2 ? 3 : t == 3 ? B_CATALOGUE : t == 4 ? B_ANIME : t == 5 ? B_LIVE : 1;
+  int bi = t == 2 ? 3 : t == 3 ? B_CATALOGUE : t == 4 ? B_ANIME : t == 5 ? B_LIVE : t == 7 ? B_TRAKT : 1; /* CUSTOM_FORK */
   discBoard = bi;
   Board *b = &boards[bi];
   if (b->dtype == t)
@@ -5077,15 +5086,25 @@ void board_invalidate_all(void) {
   board_anime_off(); /* (its page is made of what the last one watched) */
   board_hero_changed(); /* (the catalogue Home's hero comes from: the new one's choice) */
   search_forget(); /* what the last one's addons found, too */
+  traktrows_forget(); /* CUSTOM_FORK */
+  discover_invalidate(); /* CUSTOM_FORK */
   sb_meta_addons_changed();
   streams_invalidate_cache();
 }
 void board_catalogue_stale(void) {
   boards[B_CATALOGUE].built = 0;
 }
+void board_trakt_stale(void) { /* CUSTOM_FORK */
+  boards[B_TRAKT].built = 0;
+  if (SCR == SCR_DISC && discBoard == B_TRAKT && traktrows_available()) {
+    boards[B_TRAKT].built = 1;
+    load_catalog_rows(&boards[B_TRAKT], 1, boards[B_TRAKT].n > 0);
+  }
+}
 /* the addons came or went, or one was switched on or off: every page made of their catalogues */
 void board_addons_changed(void) {
   sb_meta_addons_changed();
+  discover_invalidate(); /* CUSTOM_FORK */
   boards[0].built = boards[B_CATALOGUE].built = boards[B_LIVE].built = 0;
   board_kinds_stale();
 }
@@ -5228,6 +5247,10 @@ __attribute__((constructor)) static void board_kinds(void) {
   boards[B_LIVE].kind = 1;
   boards[B_LIVE].dtype = 5;
   tween_set(&boards[B_LIVE].rowsA, 1);
+  boards[B_TRAKT].kind = 1; /* CUSTOM_FORK */
+  boards[B_TRAKT].dtype = 7;
+  tween_set(&boards[B_TRAKT].rowsA, 1);
+  tween_set(&boards[B_TRAKT].topY, ROWS_TOP);
   boards[1].featOn = boards[3].featOn = boards[B_ANIME].featOn = 1;
   tween_set(&boards[B_ANIME].rowsA, 1);
   tween_set(&boards[1].rowsA, 1);

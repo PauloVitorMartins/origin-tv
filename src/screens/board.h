@@ -18,6 +18,7 @@ void board_invalidate(void); /* the library changed: Home and Library rebuild wh
 void board_hero_changed(void); /* Settings > Hero source, or the addons, changed: Home's hero is asked for again */
 void board_cw_stale(void); /* Up next changed: Continue Watching is built again where it shows */
 void board_catalogue_stale(void); /* Settings > Catalogue rows changed: that tab is built again when shown */
+void board_trakt_stale(void); /* CUSTOM_FORK: Trakt connected/disconnected/lists refreshed */
 const char *board_catalogue_hidden(void); /* the words for that tab with every catalogue hidden there, or NULL */
 void board_kinds_stale(void); /* Home's catalogues changed: Shows and Movies rebuild */
 void board_rebuild(void); /* the board on screen reloads its rows in place, focus kept */

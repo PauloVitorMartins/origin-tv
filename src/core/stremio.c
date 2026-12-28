@@ -1,6 +1,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include "core/anime_map.h"
+#include "core/traktrows.h" /* CUSTOM_FORK */
 #include "core/stremio.h"
 #include "core/streamid.h"
 #include "core/bgtrailer.h"
@@ -1659,6 +1660,10 @@ unsigned sb_search_catalog(const char *url, const char *type, int n, int bg, voi
   return bg ? net_get_bg(url, ms, on_catalog, r) : net_get_timeout(url, ms, on_catalog, r);
 }
 void sb_catalog(const CatalogDef *d, void (*cb)(ItemList *, int, void *), void *ud) {
+  if (traktrows_is(d->url)) { /* CUSTOM_FORK */
+    traktrows_fetch(d->url, cb, ud);
+    return;
+  }
   catalog_url(d->url, d->type, 16, d->noAnime, cb, ud);
 }
 /* a further page: the extra the catalog is shown with, and skip */
@@ -1689,12 +1694,17 @@ void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, 
     iptv_catalog(d->path, skip, 100, 0, cb, ud);
     return;
   }
-  char ex[260], sk[16], t[280], url[ADDON_URL_MAX + 300];
-  copy_str(ex, sizeof ex, d->extra);
-  snprintf(sk, sizeof sk, "%d", skip);
-  addon_extra_add(ex, sizeof ex, "skip", sk);
-  snprintf(t, sizeof t, "/%s.json", ex);
-  addon_join(url, sizeof url, d->path, t);
+  char url[ADDON_URL_MAX + 300];
+  if (skip <= 0) { /* CUSTOM_FORK: first page of Discover grid uses d->url directly without forcing skip=0 */
+    copy_str(url, sizeof url, d->url);
+  } else {
+    char ex[260], sk[16], t[280];
+    copy_str(ex, sizeof ex, d->extra);
+    snprintf(sk, sizeof sk, "%d", skip);
+    addon_extra_add(ex, sizeof ex, "skip", sk);
+    snprintf(t, sizeof t, "/%s.json", ex);
+    addon_join(url, sizeof url, d->path, t);
+  }
   PageReq *r = calloc(1, sizeof *r);
   if (!r) {
     cb(NULL, -1, ud);

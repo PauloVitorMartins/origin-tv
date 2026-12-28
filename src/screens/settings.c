@@ -4,6 +4,7 @@
    from the right); the accent blobs drift behind (app.c, shared with Search); a key-hint bar at the bottom. */
 #include "core/partyapp.h"
 #include "core/cloudsync.h" /* CUSTOM_FORK */
+#include "core/traktrows.h" /* CUSTOM_FORK */
 #include "core/a11y.h"
 #include "core/seekpreview.h"
 #include "core/subedge.h"
@@ -528,9 +529,8 @@ static Setting
     lookS[16]; /* CUSTOM_FORK: room for highQualityArt + seasonalTheme */
 static Setting upcomingBase; /* Upcoming episodes' row */
 static Setting videosBase; /* the Videos tab's switch */
-static Setting tabS[8]; /* (after the six switches: what a channel opens, not on a phone, and the Live TV addon, with
-                          two addons or more) */
-static int ntabs = 6;
+static Setting tabS[9]; /* CUSTOM_FORK: +discoverTab (after the seven switches: liveOpen + liveAddon) */
+static int ntabs = 7;
 #define HOME_ADDON_MAX 64 /* the addons with catalogues Home rows lists */
 static Setting homeS[4 + HOME_ADDON_MAX]; /* (whose rows, the collections, the addon, the order; then each addon) */
 static Setting catalogueS[2 + HOME_ADDON_MAX]; /* (the same of the Catalogue tab: the addon, the order; then each) */
@@ -666,7 +666,7 @@ static void live_addon_opts(void) {
     liveOpts[k + 1] = (Opt){ liveIds[k], liveNames[k] };
     k++;
   }
-  ntabs = 6;
+  ntabs = 7; /* CUSTOM_FORK */
   static const Opt OPENS[] = { { "play", "Plays at once" }, { "page", "Its page" } };
   if (!form_touch())
     set_s(&tabS[ntabs++], "liveOpen", "Opening a Live TV channel",
@@ -2015,6 +2015,9 @@ static int prof_opts(void) {
   return nprof;
 }
 static void prof_refresh(void) { /* the profiles changed: the Account page's rows again */
+  traktrows_forget(); /* CUSTOM_FORK */
+  board_trakt_stale(); /* CUSTOM_FORK */
+  topnav_relayout(); /* CUSTOM_FORK */
   int pc = cat_of(profS);
   if (pc < 0)
     return;
@@ -2277,15 +2280,16 @@ static void build(void) {
 #endif
   /* Tabs: each Discover tab, in the bar's order (Home, Search and My List are always there). Catalogue and Anime keep
      the keys they had under Appearance, so a choice made there stays */
-  set_s(&tabS[0], "showsTab", "Shows", "", OO, 2, "true");
-  set_s(&tabS[1], "moviesTab", "Movies", "", OO, 2, "true");
-  set_s(&tabS[2], "animeTab", "Anime", "Anime in its own tab. Uses Anime Kitsu on this device.", OO, 2, "false");
-  set_s(&tabS[3], "catalogueTab", "Catalogue", "Collections and your addons\xe2\x80\x99 catalogues in their own tab",
+  set_s(&tabS[0], "discoverTab", "Discover", "Filter by Type, Catalog and Genre across all addons", OO, 2, "true"); /* CUSTOM_FORK */
+  set_s(&tabS[1], "showsTab", "Shows", "", OO, 2, "true");
+  set_s(&tabS[2], "moviesTab", "Movies", "", OO, 2, "true");
+  set_s(&tabS[3], "animeTab", "Anime", "Anime in its own tab. Uses Anime Kitsu on this device.", OO, 2, "false");
+  set_s(&tabS[4], "catalogueTab", "Catalogue", "Collections and your addons\xe2\x80\x99 catalogues in their own tab",
         OO, 2, "true");
-  set_s(&tabS[4], "liveTab", "Live TV", "Shown when an addon offers a Live TV catalogue, or you add a playlist", OO, 2,
+  set_s(&tabS[5], "liveTab", "Live TV", "Shown when an addon offers a Live TV catalogue, or you add a playlist", OO, 2,
         "false");
   set_s(&videosBase, "videosTab", "Videos", "Shown when an addon brings YouTube videos and channels", OO, 2, "true");
-  tabS[5] = videosBase;
+  tabS[6] = videosBase;
   live_addon_opts();
   /* language names are shown in their own language, never translated */
   set_s(&langS[0], "uiLang", "Language", "The app restarts in the new language", NULL, 0, "auto");
@@ -2649,8 +2653,8 @@ static void on_speed(int ok, double mbps, void *ud) {
    app_go). The Anime tab also keeps the Kitsu addon on this device (not in the account), and the recommendations
    leave anime out of Shows and Movies */
 static void tabs_changed(const char *k) {
-  if (strcmp(k, "showsTab") && strcmp(k, "moviesTab") && strcmp(k, "animeTab") && strcmp(k, "catalogueTab") &&
-      strcmp(k, "liveTab") && strcmp(k, "videosTab"))
+  if (strcmp(k, "discoverTab") && strcmp(k, "showsTab") && strcmp(k, "moviesTab") && strcmp(k, "animeTab") &&
+      strcmp(k, "catalogueTab") && strcmp(k, "liveTab") && strcmp(k, "videosTab"))
     return;
   topnav_relayout();
   if (!strcmp(k, "videosTab"))
