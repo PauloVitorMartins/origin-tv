@@ -608,6 +608,7 @@ static void make_btns(void) {
     kinds[n++] = B_SYNOPSIS; /* the page shows 3 lines of it: this one reads all of it (#31), or a hidden one */
   kinds[n++] = B_SIMILAR;
   kinds[n++] = B_LIB;
+  kinds[n++] = B_SOURCES; /* CUSTOM_FORK: always show Sources button beside Library & Similar */
   if (imdb_of(im, sizeof im)[0])
     kinds[n++] = B_REVIEWS;
   kinds[n++] = B_EYE;
@@ -705,7 +706,12 @@ static void btn_act(int kind) {
         detail_open_streams(vid);
     }
   } else if (kind == B_SOURCES) {
-    detail_open_streams(film_vid());
+    /* CUSTOM_FORK: open Sources list for current/next episode (series) or movie */
+    char vid[80];
+    if (play_target(vid, sizeof vid))
+      detail_open_streams(vid);
+    else
+      detail_open_streams(film_vid());
   } else if (kind == B_LIB && live_page()) {
     Item it = meta_item();
     sound_play(SND_TOGGLE);

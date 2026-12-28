@@ -16,6 +16,7 @@
 #include "platform/plat.h"
 #include "screens/settings.h"
 #include "screens/player.h"
+#include "screens/profiles.h" /* CUSTOM_FORK: never pop update notices on the profile picker screen */
 #include "ui/gfx.h"
 #include "ui/text.h"
 float key_hint(float x, float y, int key, const char *label, uint32_t col,
@@ -889,14 +890,14 @@ void update_tick(float dt) {
   /* every start checks (one small request), then every 6 hours while the app stays open, 10 minutes after a check
      that got no answer; each when nothing plays and nothing is being pressed. Settings > About "Check for updates
      automatically" off (updAuto, or the Windows setup's box): none of these; Check for updates still asks */
-  if (!U.started && app_now() > 8 && app_splash_done && !player_open() && app_idle() > 1 && auto_on()) {
+  if (!U.started && app_now() > 8 && app_splash_done && !player_open() && !profiles_is_open() && app_idle() > 1 && auto_on()) {
     U.started = 1;
     nextAt = app_now() + 6 * 3600;
     forceCheck = 1;
     update_check(0);
     update_upstream_check(0); /* CUSTOM_FORK: also check original betterstremio/origin release */
     forceCheck = 0;
-  } else if (U.started && nextAt && app_now() >= nextAt && !player_open() && app_idle() > 1 &&
+  } else if (U.started && nextAt && app_now() >= nextAt && !player_open() && !profiles_is_open() && app_idle() > 1 &&
              U.state != UPD_CHECKING && U.state != UPD_INSTALLING && auto_on()) {
     nextAt = app_now() + 6 * 3600;
     forceCheck = 1;
@@ -904,7 +905,7 @@ void update_tick(float dt) {
     update_upstream_check(0); /* CUSTOM_FORK */
     forceCheck = 0;
   }
-  if (pillPend && !player_open() && !U.pill && U.pa.v <= 0.001f) {
+  if (pillPend && !player_open() && !profiles_is_open() && !U.pill && U.pa.v <= 0.001f) {
     pillPend = 0;
     pill_show();
   }
@@ -965,15 +966,11 @@ static void on_upstream_gh(int st, const unsigned char *b, size_t len, void *ud)
   if (ver_cmp(UP.latest, ORIGIN_UPSTREAM_BASE) > 0) {
     UP.state = UPD_AVAIL;
     changed();
-    if (manual || !UP.notified) {
+    /* CUSTOM_FORK: only notify about upstream original Origin when checked manually in Settings > About (never on profile screen!) */
+    if (manual) {
       UP.notified = 1;
       toast(T1("Original Origin v{v} is out (fork base: v" ORIGIN_UPSTREAM_BASE ") — ready to merge!", "v", UP.latest),
             5500, NULL);
-      if (!U.has) {
-        char badge[32];
-        snprintf(badge, sizeof badge, "v%s", UP.latest);
-        update_notice(T("Original Origin update"), badge, update_open);
-      }
     }
   } else {
     UP.state = UPD_NONE;

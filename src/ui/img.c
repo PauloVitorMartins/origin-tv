@@ -36,47 +36,80 @@
 #include "stb_image_write.h"
 #include "src/webp/decode.h"
 
-/* area-average resample of the part (cx, cy, cw, ch) of the source to nw x nh (the pictures only ever
-   shrink: posters arrive at 500x750 for a 264x396 card; a smaller source repeats pixels) */
+/* CUSTOM_FORK: exact fractional area-weighted resample (zero stair-stepping/aliasing when downscaling HD avatars & posters;
+   smooth bilinear interpolation when enlarging). */
 static unsigned char *resample(const unsigned char *src, int w, int h, float cx, float cy, float cw, float ch, int nw,
                                int nh) {
   unsigned char *out = malloc((size_t)nw * nh * 4);
-  if (!out)
+  if (!out || w <= 0 || h <= 0 || nw <= 0 || nh <= 0) {
+    free(out);
     return NULL;
+  }
+  float sx = cw / nw, sy = ch / nh;
   for (int y = 0; y < nh; y++) {
-    int y0 = (int)(cy + y * ch / nh), y1 = (int)(cy + (y + 1) * ch / nh);
-    if (y1 <= y0)
-      y1 = y0 + 1;
-    if (y0 >= h)
-      y0 = h - 1;
-    if (y1 > h)
-      y1 = h;
+    float fy0 = cy + y * sy, fy1 = cy + (y + 1) * sy;
+    int y0 = (int)floorf(fy0), y1 = (int)ceilf(fy1);
+    if (sy < 1.0f) {
+      float yc = cy + (y + 0.5f) * sy - 0.5f;
+      y0 = (int)floorf(yc);
+      y1 = y0 + 2;
+      fy0 = yc;
+    }
     for (int x = 0; x < nw; x++) {
-      int x0 = (int)(cx + x * cw / nw), x1 = (int)(cx + (x + 1) * cw / nw);
-      if (x1 <= x0)
-        x1 = x0 + 1;
-      if (x0 >= w)
-        x0 = w - 1;
-      if (x1 > w)
-        x1 = w;
-      unsigned r = 0, g = 0, b = 0, a = 0, n = 0;
+      float fx0 = cx + x * sx, fx1 = cx + (x + 1) * sx;
+      int x0 = (int)floorf(fx0), x1 = (int)ceilf(fx1);
+      if (sx < 1.0f) {
+        float xc = cx + (x + 0.5f) * sx - 0.5f;
+        x0 = (int)floorf(xc);
+        x1 = x0 + 2;
+        fx0 = xc;
+      }
+      float r = 0, g = 0, b = 0, a = 0, wsum = 0;
       for (int yy = y0; yy < y1; yy++) {
-        const unsigned char *p = src + ((size_t)yy * w + x0) * 4;
-        for (int xx = x0; xx < x1; xx++, p += 4) {
-          r += p[0];
-          g += p[1];
-          b += p[2];
-          a += p[3];
-          n++;
+        float wy;
+        if (sy < 1.0f) {
+          wy = yy == y0 ? 1.0f - (fy0 - y0) : (fy0 - y0);
+        } else {
+          float lo = (float)yy > fy0 ? (float)yy : fy0;
+          float hi = (float)(yy + 1) < fy1 ? (float)(yy + 1) : fy1;
+          wy = hi - lo;
+          if (wy <= 0)
+            continue;
+        }
+        int syy = yy < 0 ? 0 : (yy >= h ? h - 1 : yy);
+        const unsigned char *row = src + (size_t)syy * w * 4;
+        for (int xx = x0; xx < x1; xx++) {
+          float wx;
+          if (sx < 1.0f) {
+            wx = xx == x0 ? 1.0f - (fx0 - x0) : (fx0 - x0);
+          } else {
+            float lo = (float)xx > fx0 ? (float)xx : fx0;
+            float hi = (float)(xx + 1) < fx1 ? (float)(xx + 1) : fx1;
+            wx = hi - lo;
+            if (wx <= 0)
+              continue;
+          }
+          int sxx = xx < 0 ? 0 : (xx >= w ? w - 1 : xx);
+          const unsigned char *p = row + (size_t)sxx * 4;
+          float wt = wx * wy;
+          r += p[0] * wt;
+          g += p[1] * wt;
+          b += p[2] * wt;
+          a += p[3] * wt;
+          wsum += wt;
         }
       }
       unsigned char *o = out + ((size_t)y * nw + x) * 4;
-      if (!n)
-        n = 1;
-      o[0] = (unsigned char)(r / n);
-      o[1] = (unsigned char)(g / n);
-      o[2] = (unsigned char)(b / n);
-      o[3] = (unsigned char)(a / n);
+      if (wsum > 0) {
+        float inv = 1.0f / wsum;
+        int ri = (int)(r * inv + 0.5f), gi = (int)(g * inv + 0.5f), bi = (int)(b * inv + 0.5f), ai = (int)(a * inv + 0.5f);
+        o[0] = (unsigned char)(ri < 0 ? 0 : ri > 255 ? 255 : ri);
+        o[1] = (unsigned char)(gi < 0 ? 0 : gi > 255 ? 255 : gi);
+        o[2] = (unsigned char)(bi < 0 ? 0 : bi > 255 ? 255 : bi);
+        o[3] = (unsigned char)(ai < 0 ? 0 : ai > 255 ? 255 : ai);
+      } else {
+        o[0] = o[1] = o[2] = o[3] = 0;
+      }
     }
   }
   return out;
@@ -398,7 +431,8 @@ static void small_save(const Img *im, const unsigned char *px, int w, int h) {
     }
   WBuf b = { 0 };
   int ok;
-  if (opaque) {
+  /* CUSTOM_FORK: keep square avatars (<=512px) lossless PNG so crisp digital art never gets JPEG artifacts */
+  if (opaque && !(w == h && w <= 512)) {
     unsigned char *rgb = malloc((size_t)w * h * 3);
     if (!rgb)
       return; /* (no memory for the copy: the next visit decodes the original again) */
@@ -407,7 +441,7 @@ static void small_save(const Img *im, const unsigned char *px, int w, int h) {
       rgb[i * 3 + 1] = px[i * 4 + 1];
       rgb[i * 3 + 2] = px[i * 4 + 2];
     }
-    ok = stbi_write_jpg_to_func(wbuf_put, &b, w, h, 3, rgb, 90);
+    ok = stbi_write_jpg_to_func(wbuf_put, &b, w, h, 3, rgb, 95);
     free(rgb);
   } else
     ok = stbi_write_png_to_func(wbuf_put, &b, w, h, 4, px, w * 4);

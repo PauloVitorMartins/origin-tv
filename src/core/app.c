@@ -2044,13 +2044,7 @@ void app_open_item(const Item *it) {
     }
     return;
   }
-  if (it->cw && !it->up) {
-    Stream st;
-    if (sb_resume_stream(it->id, it->videoId, &st)) {
-      app_play_auto(&st, it->type, it->id, it->videoId, 0);
-      return;
-    }
-  }
+  /* CUSTOM_FORK: never auto-play when clicking a movie/series card (including Continue Watching) — always open Details */
   if (it->video) { /* a video plays, a channel opens its page: never a film's page */
     videos_open(it);
     return;

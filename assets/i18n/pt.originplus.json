@@ -90,6 +90,7 @@
   "Allow installs from CinePaulo, then come back": "Permita instalações do CinePaulo e volte para o app",
   "Copy Stremio account addons": "Copiar addons da conta Stremio",
   "Off: only Cinemeta and this profile's exclusive addons from Cloud Sync": "Desligado: usa apenas o Cinemeta e os addons exclusivos deste perfil no Cloud Sync",
+  "Sources": "Fontes",
   "Include CinePaulo's built-in subtitle results and sync references": "Incluir os resultados de legendas integrados do CinePaulo e as referências de sincronização",
   "Device, display, memory and recent logs are cleaned and encrypted so that only the maintainers and contributors listed in src/core/logkeys.inc in the project's GitHub repository can read them. CinePaulo uploads them to a public paste service and gives you a code to share.": "Os dados do dispositivo, da tela, da memória e os registros recentes são limpos e criptografados para manter sua privacidade. O CinePaulo os envia para um serviço de texto e dá a você um código para compartilhar."
 }

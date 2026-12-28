@@ -822,7 +822,7 @@ void cwmenu_show(const Item *it) {
   if (plays && !page)
     add(A_WATCH, "play", T("Watch live"));
   if (!it->ep && !it->airs && (!strcmp(it->type, "movie") || !strcmp(it->type, "series")))
-    add(A_REFRESH, "refresh", T("Refresh sources"));
+    add(A_REFRESH, "p_src", T("Sources")); /* CUSTOM_FORK: intuitive "Fontes" option in hold-OK menu */
   int canMark = !it->airs && it->video != VID_CHANNEL &&
                 ((!plays && strcmp(it->type, "series")) || strchr(it->videoId, ':'));
   if (canMark) {
