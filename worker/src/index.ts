@@ -18,7 +18,7 @@ interface GlobalConfig {
   theme: "auto" | "off" | "christmas" | "newyear" | "halloween";
   trakt?: {
     client_id: string;
-    client_secret: string;
+    client_secret?: string;
   };
   tmdbApiKey?: string;
   updatedAt: number;
@@ -72,6 +72,23 @@ function randomToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function base64Url(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function randomVerifier(): string {
+  const bytes = new Uint8Array(48);
+  crypto.getRandomValues(bytes);
+  return base64Url(bytes);
+}
+
+async function pkceChallenge(verifier: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return base64Url(new Uint8Array(hash));
+}
+
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -109,14 +126,80 @@ async function getConfig(env: Env): Promise<GlobalConfig> {
   }
 }
 
-async function getProfileStates(env: Env, profiles: ProfileRecord[]): Promise<Record<string, unknown>> {
+async function maybeRefreshTraktState(
+  env: Env,
+  pid: number,
+  st: Record<string, unknown>,
+  cfg: GlobalConfig,
+  redirectUri: string,
+): Promise<Record<string, unknown>> {
+  const g = st.watchHistoryGrant as
+    | { service?: string; client?: string; token?: string; refresh?: string; expires?: number }
+    | null
+    | undefined;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !g ||
+    g.service !== "trakt" ||
+    !g.refresh ||
+    !g.expires ||
+    g.expires > nowSec + 43200 || // still valid for >12h
+    !cfg.trakt?.client_id
+  ) {
+    return st;
+  }
+  try {
+    const body: Record<string, string> = {
+      refresh_token: g.refresh,
+      client_id: cfg.trakt.client_id,
+      grant_type: "refresh_token",
+      redirect_uri: redirectUri,
+    };
+    if (cfg.trakt.client_secret) body.client_secret = cfg.trakt.client_secret;
+    const tr = await fetch("https://auth.trakt.tv/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": "OriginPlus-CloudSync/1.0" },
+      body: JSON.stringify(body),
+    });
+    if (!tr.ok) return st;
+    const tok = (await tr.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!tok.access_token) return st;
+    const nextGrant = {
+      client: cfg.trakt.client_id,
+      service: "trakt",
+      token: tok.access_token,
+      refresh: tok.refresh_token || g.refresh,
+      expires: nowSec + (tok.expires_in || 86400),
+    };
+    const next = { ...st, watchHistoryGrant: nextGrant, updatedAt: nowSec };
+    await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(next));
+    return next;
+  } catch {
+    return st;
+  }
+}
+
+async function getProfileStates(
+  env: Env,
+  profiles: ProfileRecord[],
+  cfg?: GlobalConfig,
+  redirectUri?: string,
+): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   await Promise.all(
     profiles.map(async (p) => {
       const raw = await env.SYNC_KV.get(`profile_state:${p.id}`);
       if (raw) {
         try {
-          out[String(p.id)] = JSON.parse(raw);
+          let parsed = JSON.parse(raw) as Record<string, unknown>;
+          if (cfg && redirectUri) {
+            parsed = await maybeRefreshTraktState(env, p.id, parsed, cfg, redirectUri);
+          }
+          out[String(p.id)] = parsed;
         } catch {
           // skip corrupt entry
         }
@@ -210,17 +293,22 @@ function renderPanelHtml(repo: string): string {
       </div>
       <div class="row">
         <div class="col">
-          <label>Trakt Client ID (chave do app em trakt.tv/oauth/applications)</label>
-          <input id="traktId" placeholder="Client ID do seu app Trakt" />
+          <label>Trakt Client ID (trakt.tv/oauth/applications)</label>
+          <input id="traktId" placeholder="Cole apenas o Client ID (PKCE não precisa de Secret)" />
         </div>
         <div class="col">
-          <label>Trakt Client Secret (enviado só para TVs pareadas)</label>
-          <input id="traktSec" type="password" placeholder="Client Secret do seu app Trakt" />
+          <label>Trakt Client Secret (opcional — deixe vazio em apps PKCE)</label>
+          <input id="traktSec" type="password" placeholder="Opcional (somente apps antigos)" />
         </div>
       </div>
+      <div class="row" style="margin-top:10px;align-items:center">
+        <small style="color:var(--muted)"><b>Redirect URI</b> para colar ao criar o app no Trakt:</small>
+        <span id="cbUri" class="pill" style="font-size:12px"></span>
+        <button class="sec" style="padding:6px 10px;font-size:12px" onclick="copyCb()">Copiar Redirect URI</button>
+      </div>
       <p class="sub" style="margin:8px 0 0;font-size:12px">
-        Essas chaves identificam apenas o app <b>Origin+</b> (Redirect URI: <code>urn:ietf:wg:oauth:2.0:oob</code>).
-        O login pessoal do Trakt de cada pessoa fica <b>100% separado</b> — conecte cada perfil individualmente nos cards acima e todas as TVs já recebem logado automaticamente!
+        O <b>Client ID</b> identifica apenas o app <b>Origin+</b> (usando <b>PKCE</b>, sem Client Secret).
+        O login pessoal do Trakt de cada pessoa fica <b>100% separado</b> — clique em <b>Conectar Trakt deste perfil</b> nos cards acima e todas as TVs já recebem logado (e renovado automaticamente)!
       </p>
       <div style="margin-top:16px">
         <button onclick="saveAll()">Salvar tudo na nuvem</button>
@@ -262,6 +350,7 @@ async function doLogin(){
 }
 
 function renderAll(){
+  document.getElementById('cbUri').textContent = location.origin + '/api/trakt/callback';
   document.getElementById('themeSel').value = CFG.theme || 'auto';
   document.getElementById('tmdbKey').value = CFG.tmdbApiKey || '';
   document.getElementById('traktId').value = (CFG.trakt && CFG.trakt.client_id) || '';
@@ -298,68 +387,35 @@ function renderAll(){
   });
 }
 
+function copyCb(){
+  const u = location.origin + '/api/trakt/callback';
+  navigator.clipboard?.writeText(u).catch(()=>{});
+  toast('Redirect URI copiada!');
+}
+
 async function startTrakt(pid){
-  if(TRAKT_POLL){ clearInterval(TRAKT_POLL); TRAKT_POLL = null; }
   const cid = document.getElementById('traktId').value.trim();
   const sec = document.getElementById('traktSec').value.trim();
-  if(!cid || !sec){
-    toast('Primeiro preencha o Trakt Client ID e Client Secret abaixo e clique em Salvar!');
+  if(!cid){
+    toast('Primeiro cole o Trakt Client ID abaixo e clique em Salvar!');
     document.getElementById('traktId').focus();
     return;
   }
-  if(!CFG.trakt || CFG.trakt.client_id !== cid || CFG.trakt.client_secret !== sec){
+  if(!CFG.trakt || CFG.trakt.client_id !== cid || (CFG.trakt.client_secret || '') !== sec){
     await saveAll();
   }
   const box = document.getElementById('traktBox_'+pid);
   box.classList.remove('hidden');
-  box.innerHTML = 'Gerando código do Trakt…';
+  box.innerHTML = 'Preparando login seguro (PKCE) no Trakt…';
   try{
     const r = await api('/api/admin/profile/'+pid+'/trakt/start', {method:'POST'});
-    const url = r.verification_url || 'https://trakt.tv/activate';
-    navigator.clipboard?.writeText(r.user_code).catch(()=>{});
-    box.innerHTML = \`
-      <div class="row" style="justify-content:space-between">
-        <div>
-          <div style="font-size:13px;color:var(--muted)">1. Copie o código (já copiado!) e faça login na conta Trakt <b>deste perfil</b>:</div>
-          <div style="margin:8px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-            <span class="pill" style="font-size:22px;letter-spacing:3px;font-weight:700">\${r.user_code}</span>
-            <a href="\${url}" target="_blank" rel="noopener" style="background:var(--acc);color:#fff;text-decoration:none;padding:9px 14px;border-radius:9px;font-weight:600">Abrir trakt.tv/activate ↗</a>
-          </div>
-          <div id="traktWait_\${pid}" style="font-size:12px;color:#93c5fd">Aguardando aprovação no Trakt…</div>
-        </div>
-        <button class="sec" onclick="cancelTrakt(\${pid})">Cancelar</button>
-      </div>\`;
-    const ivMs = Math.max(5, r.interval || 5) * 1000;
-    const deadline = Date.now() + (r.expires_in || 600) * 1000;
-    TRAKT_POLL = setInterval(async ()=>{
-      if(Date.now() > deadline){
-        cancelTrakt(pid);
-        toast('Código do Trakt expirou. Tente novamente.');
-        return;
-      }
-      try{
-        const p = await api('/api/admin/profile/'+pid+'/trakt/poll', {
-          method:'POST',
-          body: JSON.stringify({ device_code: r.device_code })
-        });
-        if(p.status === 'connected'){
-          clearInterval(TRAKT_POLL); TRAKT_POLL = null;
-          TRAKT_STATUS[String(pid)] = { connected: true, username: p.username || '' };
-          renderAll();
-          toast('Trakt conectado neste perfil! Todas as TVs sincronizam automaticamente.');
-        } else if(p.status === 'expired' || p.status === 'denied'){
-          cancelTrakt(pid);
-          toast(p.status === 'denied' ? 'Autorização negada no Trakt.' : 'Código expirado.');
-        }
-      }catch{}
-    }, ivMs);
+    window.location.href = r.authUrl;
   }catch(e){
     box.innerHTML = '<span style="color:#fca5a5">Erro ao iniciar Trakt: '+e.message+'</span>';
   }
 }
 
 function cancelTrakt(pid){
-  if(TRAKT_POLL){ clearInterval(TRAKT_POLL); TRAKT_POLL = null; }
   const box = document.getElementById('traktBox_'+pid);
   if(box) box.classList.add('hidden');
 }
@@ -389,7 +445,7 @@ async function saveAll(){
   CFG.tmdbApiKey = document.getElementById('tmdbKey').value.trim();
   const cid = document.getElementById('traktId').value.trim();
   const sec = document.getElementById('traktSec').value.trim();
-  CFG.trakt = cid && sec ? {client_id:cid, client_secret:sec} : undefined;
+  CFG.trakt = cid ? {client_id:cid, ...(sec ? {client_secret:sec} : {})} : undefined;
   CFG.updatedAt = Math.floor(Date.now()/1000);
   await api('/api/admin/config', {method:'PUT', body:JSON.stringify(CFG)});
   toast('Salvo! As TVs sincronizam automaticamente.');
@@ -423,6 +479,17 @@ async function loadGhGallery(){
 }
 
 if(TOKEN){ document.getElementById('adminTok').value = TOKEN; doLogin(); }
+{
+  const qs = new URLSearchParams(location.search);
+  if(qs.get('trakt') === 'ok'){
+    const u = qs.get('u') ? ' (@'+qs.get('u')+')' : '';
+    toast('✓ Trakt conectado'+u+'! Todas as TVs sincronizam automaticamente.');
+    history.replaceState({}, '', '/');
+  } else if(qs.get('trakt') === 'err'){
+    toast('Erro no Trakt: ' + (qs.get('m') || 'autorização cancelada'));
+    history.replaceState({}, '', '/');
+  }
+}
 </script>
 </body>
 </html>`;
@@ -439,6 +506,90 @@ export default {
         renderPanelHtml(env.AVATARS_GITHUB_REPO || "PauloVitorMartins/avatares-streaming"),
         { headers: { "content-type": "text/html; charset=utf-8" } },
       );
+    }
+
+    // Trakt PKCE OAuth Callback: GET /api/trakt/callback?code=...&state=...
+    if (request.method === "GET" && path === "/api/trakt/callback") {
+      const code = url.searchParams.get("code") || "";
+      const state = url.searchParams.get("state") || "";
+      if (!code || !state) {
+        return Response.redirect(`${url.origin}/?trakt=err&m=missing_code`, 302);
+      }
+      const pkceRaw = await env.SYNC_KV.get(`pkce:${state}`);
+      if (!pkceRaw) {
+        return Response.redirect(`${url.origin}/?trakt=err&m=session_expired`, 302);
+      }
+      await env.SYNC_KV.delete(`pkce:${state}`);
+      const pkce = JSON.parse(pkceRaw) as { pid: string; verifier: string; redirectUri: string };
+      const cfg = await getConfig(env);
+      if (!cfg.trakt?.client_id) {
+        return Response.redirect(`${url.origin}/?trakt=err&m=no_client_id`, 302);
+      }
+      const tokenBody: Record<string, string> = {
+        code,
+        client_id: cfg.trakt.client_id,
+        redirect_uri: pkce.redirectUri,
+        grant_type: "authorization_code",
+        code_verifier: pkce.verifier,
+      };
+      if (cfg.trakt.client_secret) tokenBody.client_secret = cfg.trakt.client_secret;
+      const tr = await fetch("https://auth.trakt.tv/oauth/token", {
+        method: "POST",
+        headers: { "content-type": "application/json", "user-agent": "OriginPlus-CloudSync/1.0" },
+        body: JSON.stringify(tokenBody),
+      });
+      if (!tr.ok) {
+        return Response.redirect(`${url.origin}/?trakt=err&m=token_http_${tr.status}`, 302);
+      }
+      const tok = (await tr.json().catch(() => ({}))) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+      };
+      if (!tok.access_token) {
+        return Response.redirect(`${url.origin}/?trakt=err&m=no_token`, 302);
+      }
+      let username = "";
+      try {
+        const me = await fetch("https://api.trakt.tv/users/me", {
+          headers: {
+            authorization: `Bearer ${tok.access_token}`,
+            "trakt-api-version": "2",
+            "trakt-api-key": cfg.trakt.client_id,
+            "user-agent": "OriginPlus-CloudSync/1.0",
+          },
+        });
+        if (me.ok) {
+          const meJson = (await me.json()) as { username?: string };
+          username = meJson.username || "";
+        }
+      } catch {
+        // best effort
+      }
+      const nowSec = Math.floor(Date.now() / 1000);
+      let st: Record<string, unknown> = {};
+      const prevRaw = await env.SYNC_KV.get(`profile_state:${pkce.pid}`);
+      if (prevRaw) {
+        try {
+          st = JSON.parse(prevRaw) as Record<string, unknown>;
+        } catch {
+          st = {};
+        }
+      }
+      const grant: Record<string, unknown> = {
+        client: cfg.trakt.client_id,
+        service: "trakt",
+        token: tok.access_token,
+      };
+      if (tok.refresh_token) {
+        grant.refresh = tok.refresh_token;
+        grant.expires = nowSec + (tok.expires_in || 86400);
+      }
+      st.watchHistoryGrant = grant;
+      st.traktUser = username;
+      st.updatedAt = nowSec;
+      await env.SYNC_KV.put(`profile_state:${pkce.pid}`, JSON.stringify(st));
+      return Response.redirect(`${url.origin}/?trakt=ok&u=${encodeURIComponent(username)}`, 302);
     }
 
     // TV Pairing exchange: POST /api/pair { "code": "ABCDEF" }
@@ -484,99 +635,27 @@ export default {
         return jsonResponse({ code, expiresIn: 900 });
       }
 
-      // Per-profile Trakt Device OAuth directly from the Web Admin Panel!
+      // Per-profile Trakt PKCE (S256) OAuth start directly from the Web Admin Panel (no Client Secret needed!)
       const tkStart = path.match(/^\/api\/admin\/profile\/([1-6])\/trakt\/start$/);
       if (tkStart && request.method === "POST") {
+        const pid = tkStart[1];
         const cfg = await getConfig(env);
-        if (!cfg.trakt?.client_id || !cfg.trakt?.client_secret) {
-          return jsonResponse({ error: "Configure Trakt Client ID e Client Secret primeiro" }, 400);
+        if (!cfg.trakt?.client_id) {
+          return jsonResponse({ error: "Configure o Trakt Client ID primeiro" }, 400);
         }
-        const tr = await fetch("https://auth.trakt.tv/oauth/device/code", {
-          method: "POST",
-          headers: { "content-type": "application/json", "user-agent": "OriginPlus-CloudSync/1.0" },
-          body: JSON.stringify({ client_id: cfg.trakt.client_id }),
-        });
-        const data = (await tr.json().catch(() => ({}))) as Record<string, unknown>;
-        if (!tr.ok || !data.device_code || !data.user_code) {
-          return jsonResponse({ error: "Trakt rejeitou o Client ID (HTTP " + tr.status + ")" }, 502);
-        }
-        return jsonResponse(data);
-      }
-
-      const tkPoll = path.match(/^\/api\/admin\/profile\/([1-6])\/trakt\/poll$/);
-      if (tkPoll && request.method === "POST") {
-        const pid = tkPoll[1];
-        const cfg = await getConfig(env);
-        if (!cfg.trakt?.client_id || !cfg.trakt?.client_secret) {
-          return jsonResponse({ error: "missing_trakt_app" }, 400);
-        }
-        const body = (await request.json().catch(() => ({}))) as { device_code?: string };
-        if (!body.device_code) return jsonResponse({ error: "missing_device_code" }, 400);
-        const tr = await fetch("https://auth.trakt.tv/oauth/device/token", {
-          method: "POST",
-          headers: { "content-type": "application/json", "user-agent": "OriginPlus-CloudSync/1.0" },
-          body: JSON.stringify({
-            code: body.device_code,
-            client_id: cfg.trakt.client_id,
-            client_secret: cfg.trakt.client_secret,
-          }),
-        });
-        if (tr.status === 400 || tr.status === 429) return jsonResponse({ status: "pending" });
-        if (tr.status === 418) return jsonResponse({ status: "denied" });
-        if (tr.status === 404 || tr.status === 409 || tr.status === 410) return jsonResponse({ status: "expired" });
-        if (!tr.ok) return jsonResponse({ status: "pending" });
-
-        const tok = (await tr.json().catch(() => ({}))) as {
-          access_token?: string;
-          refresh_token?: string;
-          expires_in?: number;
-        };
-        if (!tok.access_token) return jsonResponse({ status: "pending" });
-
-        // Fetch Trakt username for friendly badge display (best effort)
-        let username = "";
-        try {
-          const me = await fetch("https://api.trakt.tv/users/me", {
-            headers: {
-              authorization: `Bearer ${tok.access_token}`,
-              "trakt-api-version": "2",
-              "trakt-api-key": cfg.trakt.client_id,
-              "user-agent": "OriginPlus-CloudSync/1.0",
-            },
-          });
-          if (me.ok) {
-            const meJson = (await me.json()) as { username?: string };
-            username = meJson.username || "";
-          }
-        } catch {
-          // ignore
-        }
-
-        // Save watchHistoryGrant in exact src/core/history.c format inside profile_state:<pid>
-        const nowSec = Math.floor(Date.now() / 1000);
-        let st: Record<string, unknown> = {};
-        const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
-        if (prevRaw) {
-          try {
-            st = JSON.parse(prevRaw) as Record<string, unknown>;
-          } catch {
-            st = {};
-          }
-        }
-        const grant: Record<string, unknown> = {
-          client: cfg.trakt.client_id,
-          service: "trakt",
-          token: tok.access_token,
-        };
-        if (tok.refresh_token) {
-          grant.refresh = tok.refresh_token;
-          grant.expires = nowSec + (tok.expires_in || 86400);
-        }
-        st.watchHistoryGrant = grant;
-        st.traktUser = username;
-        st.updatedAt = nowSec;
-        await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
-        return jsonResponse({ status: "connected", username });
+        const verifier = randomVerifier();
+        const challenge = await pkceChallenge(verifier);
+        const state = randomToken().slice(0, 24);
+        const redirectUri = `${url.origin}/api/trakt/callback`;
+        await env.SYNC_KV.put(`pkce:${state}`, JSON.stringify({ pid, verifier, redirectUri }), { expirationTtl: 600 });
+        const authUrl =
+          `https://auth.trakt.tv/oauth/authorize?response_type=code` +
+          `&client_id=${encodeURIComponent(cfg.trakt.client_id)}` +
+          `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+          `&state=${encodeURIComponent(state)}` +
+          `&code_challenge=${encodeURIComponent(challenge)}` +
+          `&code_challenge_method=S256`;
+        return jsonResponse({ authUrl });
       }
 
       const tkDel = path.match(/^\/api\/admin\/profile\/([1-6])\/trakt$/);
@@ -605,7 +684,8 @@ export default {
     if (path === "/api/state" && request.method === "GET") {
       if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
       const cfg = await getConfig(env);
-      const profileStates = await getProfileStates(env, cfg.profiles);
+      const redirectUri = `${url.origin}/api/trakt/callback`;
+      const profileStates = await getProfileStates(env, cfg.profiles, cfg, redirectUri);
       return jsonResponse({
         profiles: cfg.profiles,
         theme: cfg.theme,

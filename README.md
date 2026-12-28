@@ -25,8 +25,8 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
 
 ---
 
-### Guia 1: Criar o `Client ID` e `Client Secret` no Trakt (faz só 1 vez)
-> **Importante:** O `Client ID` + `Client Secret` identifica apenas o aplicativo **Origin+**, e **não** compartilha o histórico entre perfis. Com esse único par de chaves, cada perfil conecta sua própria conta Trakt separadamente!
+### Guia 1: Criar o `Client ID` (PKCE) no Trakt (faz só 1 vez — não precisa de Client Secret!)
+> **Importante:** O `Client ID` identifica apenas o aplicativo **Origin+**, e **não** compartilha o histórico entre perfis. Com esse único `Client ID` (usando PKCE moderno), cada perfil conecta sua própria conta Trakt em 1 clique!
 
 1. Faça login na sua conta do Trakt e acesse **https://trakt.tv/oauth/applications**.
 2. **Vincular GitHub (obrigatório pelo Trakt):** na primeira vez, a página exibe um botão para **conectar sua conta do GitHub** (exigência do Trakt para liberar o painel de desenvolvedor). Clique e autorize com sua conta do GitHub.
@@ -36,20 +36,20 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
    - **Description:** `Personal Android TV streaming app`
    - **Redirect URI:**
      ```text
-     urn:ietf:wg:oauth:2.0:oob
+     https://origin-plus-sync.stardew-modpack-license-worker.workers.dev/api/trakt/callback
      ```
    - **Permissions:** marque **Checkin** e **Scrobble** (se disponível) e clique em **Save App**.
-5. Copie o **Client ID** e o **Client Secret** gerados.
-6. Abra o **Painel Web Cloud Sync** (`https://origin-plus-sync.stardew-modpack-license-worker.workers.dev`), cole os dois campos em **Tema Sazonal & Integrações** e clique em **Salvar tudo na nuvem**.
+5. Copie apenas o **Client ID** gerado (o Trakt usa PKCE e não gera Client Secret).
+6. Abra o **Painel Web Cloud Sync** (`https://origin-plus-sync.stardew-modpack-license-worker.workers.dev`), cole o **Client ID** em **Tema Sazonal & Integrações** e clique em **Salvar tudo na nuvem**.
 7. *(Dica para outros perfis)* Apps recém-criados no Trakt começam em modo **Development** (suportam você + até 16 contas convidadas). Se outra conta Trakt (ex: perfil secundário) der erro ao autorizar, abra seu app em `https://trakt.tv/oauth/applications` e adicione o `@usuario` da pessoa na lista de **Test Users / Sandbox** do app.
 
 ---
 
-### Guia 2: Conectar o Trakt de cada perfil direto pelo Painel Web (sincroniza em todas as TVs)
+### Guia 2: Conectar o Trakt de cada perfil direto pelo Painel Web (1 clique via PKCE)
 1. No **Painel Web Cloud Sync**, encontre o card do perfil desejado (ex: **Paulo**, **Bruna**).
-2. Clique no botão verde **Conectar Trakt deste perfil**.
-3. O código de 8 caracteres é gerado e copiado automaticamente → clique em **Abrir trakt.tv/activate ↗**, certifique-se de estar logado na **conta Trakt daquela pessoa** e cole o código.
-4. O card muda para **`✓ Trakt conectado (@usuario)`** e todas as TVs pareadas recebem esse perfil já logado no Trakt (com a aba **Trakt** ativa no topo).
+2. Clique no botão verde **Conectar Trakt deste perfil** (não precisa copiar nenhum código!).
+3. Na tela do Trakt que abrir, certifique-se de estar logado na **conta Trakt daquela pessoa** e clique em **Autorizar / Yes**.
+4. Você volta automaticamente para o Painel Web já com o selo verde **`✓ Trakt conectado (@usuario)`** — todas as TVs recebem esse perfil logado no Trakt (e o próprio Cloudflare renova o token automaticamente para nunca expirar!).
 
 ---
 
