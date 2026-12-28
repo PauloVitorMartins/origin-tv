@@ -19,9 +19,8 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
 
 | Recurso | Link direto / Código | Para que serve |
 | :--- | :--- | :--- |
-| **Código Downloader (Android TV)** | **`6848700`** | Digite no app **Downloader** na TV para baixar **sempre a última versão** (`arm64`) do CinePaulo automaticamente |
-| **Link direto permanente (TV arm64)** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev/tv | Sempre redireciona para o APK `arm64` mais recente |
-| **Link direto permanente (Universal)** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev/apk | Sempre redireciona para o APK universal mais recente |
+| **Código Downloader (Android TV)** | **`6848700`** | Digite no app **Downloader** na TV para baixar **sempre a última versão Universal** (`arm64` + `armv7`, funciona em todas as TVs TCL/Android/Fire TV) |
+| **Link direto permanente (Universal)** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev/tv | Sempre redireciona para o APK universal (`arm64` + `armv7`) mais recente |
 | **Downloads (GitHub Releases)** | https://github.com/PauloVitorMartins/origin-tv/releases/latest | Baixar manualmente `_android-arm64.apk`, `_android-armv7.apk` ou `_android.apk` |
 | **Painel Web Cloud Sync** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev | Gerenciar perfis, avatares, temas, conectar Trakt por perfil e gerar código de 6 dígitos |
 | **Galeria de Avatares (GitHub)** | https://github.com/PauloVitorMartins/avatares-streaming | Suba PNG/JPG/WebP aqui e eles aparecem automaticamente na galeria do Painel Web |

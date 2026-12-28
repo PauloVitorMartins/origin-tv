@@ -519,9 +519,10 @@ export default {
     const path = url.pathname;
 
     // Permanent Downloader short links (zero GitHub API rate limit):
-    // /tv -> latest arm64 APK, /apk -> latest universal APK, /armv7 -> latest armv7 APK
-    if ((request.method === "GET" || request.method === "HEAD") && (path === "/tv" || path === "/apk" || path === "/armv7")) {
-      const suffix = path === "/tv" ? "android-arm64.apk" : path === "/armv7" ? "android-armv7.apk" : "android.apk";
+    // /tv & /apk -> latest universal APK (arm64 + armv7, works on ALL TCL/Android/Fire TVs!)
+    // /arm64 -> arm64-only APK, /armv7 -> armv7-only APK
+    if ((request.method === "GET" || request.method === "HEAD") && (path === "/tv" || path === "/apk" || path === "/arm64" || path === "/armv7")) {
+      const suffix = path === "/arm64" ? "android-arm64.apk" : path === "/armv7" ? "android-armv7.apk" : "android.apk";
       try {
         const latest = await fetch("https://github.com/PauloVitorMartins/origin-tv/releases/latest", {
           redirect: "manual",
