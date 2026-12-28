@@ -1,4 +1,68 @@
-<p align="center"><img src="docs/banner.png" width="640" alt="Origin"></p>
+<p align="center"><img src="docs/banner.png" width="640" alt="Origin+"></p>
+
+# Origin+ (Fork Android TV — PauloVitorMartins/origin-tv)
+
+Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/origin) focado em **Android TV / Google TV** (instalável lado a lado com o Origin oficial — package `io.github.paulovitormartins.origin`), com:
+- **Imagens em Alta Qualidade (RGBA 32-bit sem compressão)** por padrão (pôsteres, prévias e avatares sem artefatos ETC1/ETC2).
+- **Tela inicial de Perfis estilo Netflix** + **Cloud Sync privado na Cloudflare** (sincroniza perfis, avatares personalizados, PINs, tema sazonal, histórico/biblioteca, addons ligados/desligados, abas, preferências e login do Trakt por perfil entre todas as TVs).
+- **Aba Descobrir (`Discover`)** no estilo Stremio Origin (filtros dinâmicos de **Tipo**, **Catálogo** e **Gênero** em todos os addons + grade 6 colunas com paginação infinita).
+- **Aba Trakt dedicada por perfil** (aparece automaticamente no menu superior quando o perfil tem Trakt conectado: *Continuar assistindo*, *Próximos episódios*, *Watchlist*, *Histórico*, *Recomendados* e *Listas Pessoais*) + desconexão automática do Trakt legado da conta Stremio para evitar conflitos.
+- **Temas sazonais vetoriais em 60 fps** (*Ano Novo*, *Natal*, *Halloween* e *Automático por data*).
+- **100% traduzido para Português (Brasil)** + auto-atualização direta pelas [Releases deste repositório](https://github.com/PauloVitorMartins/origin-tv/releases).
+
+---
+
+## Links Rápidos & Guias de Configuração
+
+| Recurso | Link direto | Para que serve |
+| :--- | :--- | :--- |
+| **Downloads (APKs Android TV)** | https://github.com/PauloVitorMartins/origin-tv/releases/latest | Baixar `_android-arm64.apk` (TVs 64-bit / TCL) ou `_android.apk` (universal) |
+| **Painel Web Cloud Sync** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev | Gerenciar perfis, avatares, temas, conectar Trakt por perfil e gerar código de 6 dígitos |
+| **Galeria de Avatares (GitHub)** | https://github.com/PauloVitorMartins/avatares-streaming | Suba PNG/JPG/WebP aqui e eles aparecem automaticamente na galeria do Painel Web |
+| **Criar App da API do Trakt** | https://trakt.tv/oauth/applications | Gerar `Client ID` e `Client Secret` (1 única vez para todos os perfis) |
+| **Ativar Código do Trakt** | https://trakt.tv/activate | Página onde cada perfil aprova seu login individual do Trakt |
+| **Chave gratuita do TMDB (v3)** | https://www.themoviedb.org/settings/api | Opcional — libera recomendações *For You* e títulos/sinopses em português |
+
+---
+
+### Guia 1: Criar o `Client ID` e `Client Secret` no Trakt (faz só 1 vez)
+> **Importante:** O `Client ID` + `Client Secret` identifica apenas o aplicativo **Origin+**, e **não** compartilha o histórico entre perfis. Com esse único par de chaves, cada perfil conecta sua própria conta Trakt separadamente!
+
+1. Faça login na sua conta do Trakt e acesse **https://trakt.tv/oauth/applications**.
+2. **Vincular GitHub (obrigatório pelo Trakt):** na primeira vez, a página exibe um botão para **conectar sua conta do GitHub** (exigência do Trakt para liberar o painel de desenvolvedor). Clique e autorize com sua conta do GitHub.
+3. Depois de vincular o GitHub, clique em **New Application** (ou acesse direto **https://trakt.tv/oauth/applications/new**).
+4. Preencha os campos:
+   - **Name:** `Origin+ TV`
+   - **Description:** `Personal Android TV streaming app`
+   - **Redirect URI:**
+     ```text
+     urn:ietf:wg:oauth:2.0:oob
+     ```
+   - **Permissions:** marque **Checkin** e **Scrobble** (se disponível) e clique em **Save App**.
+5. Copie o **Client ID** e o **Client Secret** gerados.
+6. Abra o **Painel Web Cloud Sync** (`https://origin-plus-sync.stardew-modpack-license-worker.workers.dev`), cole os dois campos em **Tema Sazonal & Integrações** e clique em **Salvar tudo na nuvem**.
+7. *(Dica para outros perfis)* Apps recém-criados no Trakt começam em modo **Development** (suportam você + até 16 contas convidadas). Se outra conta Trakt (ex: perfil secundário) der erro ao autorizar, abra seu app em `https://trakt.tv/oauth/applications` e adicione o `@usuario` da pessoa na lista de **Test Users / Sandbox** do app.
+
+---
+
+### Guia 2: Conectar o Trakt de cada perfil direto pelo Painel Web (sincroniza em todas as TVs)
+1. No **Painel Web Cloud Sync**, encontre o card do perfil desejado (ex: **Paulo**, **Bruna**).
+2. Clique no botão verde **Conectar Trakt deste perfil**.
+3. O código de 8 caracteres é gerado e copiado automaticamente → clique em **Abrir trakt.tv/activate ↗**, certifique-se de estar logado na **conta Trakt daquela pessoa** e cole o código.
+4. O card muda para **`✓ Trakt conectado (@usuario)`** e todas as TVs pareadas recebem esse perfil já logado no Trakt (com a aba **Trakt** ativa no topo).
+
+---
+
+### Guia 3: Parear uma TV Android / Google TV com o Cloud Sync
+1. Instale o APK mais recente em https://github.com/PauloVitorMartins/origin-tv/releases/latest (`_android-arm64.apk` ou `_android.apk`).
+2. Abra o **Origin+** e faça login com sua conta **Stremio** (para puxar seus addons).
+3. Na tela **Quem está assistindo?** (ou em **Configurações > Trakt e Cloud Sync > Conectar Cloud Sync**), clique em **Conectar Cloud Sync**.
+4. No Painel Web, clique em **Gerar código de 6 dígitos** e digite apenas os 6 caracteres na TV.
+5. A TV puxa automaticamente todos os perfis, avatares, PINs, temas, histórico, addons ligados/desligados e o Trakt conectado de cada perfil!
+
+---
+
+## Projeto Original (Upstream)
 
 <p align="center">A fast, native app for your Stremio and Nuvio accounts and addons, written in C.<br>For LG webOS TVs, Android TV, Google TV, Fire TV, Android phones (beta), Windows, Macs (beta) and Samsung TVs (preview).</p>
 
