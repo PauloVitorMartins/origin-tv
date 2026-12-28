@@ -519,7 +519,7 @@ export default {
     const path = url.pathname;
 
     // Permanent Downloader short links: /tv -> latest arm64 APK, /apk -> latest universal APK
-    if (request.method === "GET" && (path === "/tv" || path === "/apk" || path === "/armv7")) {
+    if ((request.method === "GET" || request.method === "HEAD") && (path === "/tv" || path === "/apk" || path === "/armv7")) {
       const wantSuffix =
         path === "/tv" ? "_android-arm64.apk" : path === "/armv7" ? "_android-armv7.apk" : "_android.apk";
       try {
