@@ -76,5 +76,14 @@
   "Trakt History — Series": "Trakt — Histórico de Séries",
   "Trakt For You — Movies": "Trakt — Recomendados (Filmes)",
   "Trakt For You — Series": "Trakt — Recomendados (Séries)",
-  "Trakt List: {s}": "Lista Trakt: {s}"
+  "Trakt List: {s}": "Lista Trakt: {s}",
+  "Check original Origin updates": "Verificar atualizações do Origin original",
+  "Checking original Origin…": "Verificando o Origin original…",
+  "Could not check original Origin": "Não foi possível verificar o Origin original",
+  "Original Origin v{v} available (fork base: v3.3.14) — ready to merge": "Origin original v{v} disponível (base do fork: v3.3.14) — pronto para atualizar o fork",
+  "Original Origin v{v} is out (fork base: v3.3.14) — ready to merge!": "Nova versão v{v} do Origin original disponível (base do fork: v3.3.14)!",
+  "Original Origin update": "Novo Origin original",
+  "Up to date with original Origin (base: v{v})": "Em dia com o Origin original (base: v{v})",
+  "Fork based on original Origin v{v} — press OK to check": "Fork baseado no Origin original v{v} — pressione OK para verificar",
+  "Fork base is up to date with original Origin (v{v})": "Base do fork está em dia com o Origin original (v{v})"
 }

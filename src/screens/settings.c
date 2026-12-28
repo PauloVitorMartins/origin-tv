@@ -541,7 +541,7 @@ static Setting langS[2];
 static Setting keyS[9 + 2 * IPTV_MAX_LISTS + 4];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
-static Setting supS[8];
+static Setting supS[10]; /* CUSTOM_FORK: room for Check original Origin updates button */
 static Setting acctInfoS[6]; /* CUSTOM_FORK: Stremio/Nuvio account only */
 static Setting traktSyncS[8]; /* CUSTOM_FORK: dedicated Trakt per profile & Cloud Sync category */
 static Setting profS[24]; /* CUSTOM_FORK: dedicated Profiles, Avatars & PINs category */
@@ -1342,6 +1342,18 @@ static int about_opts(void) {
             : av               ? T1("Version {v} is available", "v", av)
             : st == UPD_NONE   ? T("You have the latest version")
                                : "");
+    s->raw = 1;
+  }
+  { /* CUSTOM_FORK: Check if upstream betterstremio/origin has a newer version than our fork's base */
+    Setting *s = &supS[n++];
+    int ust = update_upstream_state();
+    const char *ul = update_upstream_latest();
+    set_act(s, "__checkup", T("Check original Origin updates"),
+            ust == UPD_CHECKING ? T("Checking original Origin…")
+            : ust == UPD_ERROR  ? T("Could not check original Origin")
+            : ust == UPD_AVAIL  ? T1("Original Origin v{v} available (fork base: v3.3.14) — ready to merge", "v", ul)
+            : ust == UPD_NONE   ? T1("Up to date with original Origin (base: v{v})", "v", update_upstream_base())
+                                : T1("Fork based on original Origin v{v} — press OK to check", "v", update_upstream_base()));
     s->raw = 1;
   }
   set_s(&supS[n++], "updAuto", "Check for updates automatically",
@@ -4349,6 +4361,8 @@ static int key(int k) {
         update_install();
       else if (!strcmp(op->k, "__check"))
         update_check(1);
+      else if (!strcmp(op->k, "__checkup"))
+        update_upstream_check(1); /* CUSTOM_FORK */
       else if (!strcmp(op->k, "__logout"))
         ask_logout();
       return 1;

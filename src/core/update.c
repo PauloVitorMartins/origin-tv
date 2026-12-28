@@ -42,6 +42,8 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
   "https://api.github.com/repos/PauloVitorMartins/origin-tv/releases?per_page=5" /* CUSTOM_FORK */
 #define UPD_PAGE \
   "https://github.com/PauloVitorMartins/origin-tv/releases/tag/v%s" /* CUSTOM_FORK */
+#define ORIGIN_UPSTREAM_BASE "3.3.14" /* CUSTOM_FORK: upstream betterstremio/origin version this fork is based on */
+#define UPD_UPSTREAM_GH "https://api.github.com/repos/betterstremio/origin/releases/latest" /* CUSTOM_FORK */
 #define UPD_MAN ""
 #define UPD_PKG ""
 typedef struct {
@@ -892,12 +894,14 @@ void update_tick(float dt) {
     nextAt = app_now() + 6 * 3600;
     forceCheck = 1;
     update_check(0);
+    update_upstream_check(0); /* CUSTOM_FORK: also check original betterstremio/origin release */
     forceCheck = 0;
   } else if (U.started && nextAt && app_now() >= nextAt && !player_open() && app_idle() > 1 &&
              U.state != UPD_CHECKING && U.state != UPD_INSTALLING && auto_on()) {
     nextAt = app_now() + 6 * 3600;
     forceCheck = 1;
     update_check(0);
+    update_upstream_check(0); /* CUSTOM_FORK */
     forceCheck = 0;
   }
   if (pillPend && !player_open() && !U.pill && U.pa.v <= 0.001f) {
@@ -915,4 +919,73 @@ void update_tick(float dt) {
       update_install();
     }
   }
+}
+
+/* CUSTOM_FORK: Upstream betterstremio/origin release monitor (compares against ORIGIN_UPSTREAM_BASE) */
+static struct {
+  int state;
+  char latest[24];
+  int notified;
+} UP;
+
+const char *update_upstream_base(void) {
+  return ORIGIN_UPSTREAM_BASE;
+}
+int update_upstream_state(void) {
+  return UP.state;
+}
+const char *update_upstream_latest(void) {
+  return UP.latest;
+}
+static void on_upstream_gh(int st, const unsigned char *b, size_t len, void *ud) {
+  (void)len;
+  int manual = (int)(intptr_t)ud;
+  if (st != 200 || !b) {
+    UP.state = UPD_ERROR;
+    changed();
+    if (manual)
+      toast(T("Could not check original Origin"), 3000, NULL);
+    return;
+  }
+  cJSON *j = net_json(b);
+  const cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "tag_name");
+  const char *tag = cJSON_IsString(t) && t->valuestring ? t->valuestring : "";
+  if (*tag == 'v' || *tag == 'V')
+    tag++;
+  if (!*tag) {
+    net_json_free(j);
+    UP.state = UPD_ERROR;
+    changed();
+    if (manual)
+      toast(T("Could not check original Origin"), 3000, NULL);
+    return;
+  }
+  snprintf(UP.latest, sizeof UP.latest, "%s", tag);
+  net_json_free(j);
+  if (ver_cmp(UP.latest, ORIGIN_UPSTREAM_BASE) > 0) {
+    UP.state = UPD_AVAIL;
+    changed();
+    if (manual || !UP.notified) {
+      UP.notified = 1;
+      toast(T1("Original Origin v{v} is out (fork base: v" ORIGIN_UPSTREAM_BASE ") — ready to merge!", "v", UP.latest),
+            5500, "upstreamUpd");
+      if (!U.has) {
+        char badge[32];
+        snprintf(badge, sizeof badge, "v%s", UP.latest);
+        update_notice(T("Original Origin update"), badge, update_open);
+      }
+    }
+  } else {
+    UP.state = UPD_NONE;
+    changed();
+    if (manual)
+      toast(T1("Fork base is up to date with original Origin (v{v})", "v", ORIGIN_UPSTREAM_BASE), 3500, NULL);
+  }
+}
+void update_upstream_check(int manual) {
+  if (UP.state == UPD_CHECKING)
+    return;
+  UP.state = UPD_CHECKING;
+  changed();
+  net_get_bg(UPD_UPSTREAM_GH, 10000, on_upstream_gh, (void *)(intptr_t)manual);
 }

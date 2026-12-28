@@ -30,4 +30,10 @@ void update_open(void); /* Settings > About */
 void update_notice(const char *label, const char *badge, void (*ok)(void));
 int update_notice_key(void); /* the red key while a notice is out: it takes you there (1), else 0 */
 void update_notice_cancel(void (*ok)(void)); /* the question no longer stands (the drive went) */
+
+/* CUSTOM_FORK: Check upstream betterstremio/origin releases against this fork's base version */
+void update_upstream_check(int manual);
+int update_upstream_state(void);
+const char *update_upstream_base(void);
+const char *update_upstream_latest(void);
 #endif
