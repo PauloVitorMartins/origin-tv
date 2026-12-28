@@ -45,7 +45,8 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
   "https://github.com/PauloVitorMartins/origin-tv/releases/tag/v%s" /* CUSTOM_FORK */
 #define ORIGIN_UPSTREAM_BASE "3.3.14" /* CUSTOM_FORK: upstream betterstremio/origin version this fork is based on */
 #define UPD_UPSTREAM_GH "https://api.github.com/repos/betterstremio/origin/releases/latest" /* CUSTOM_FORK */
-#define UPD_MAN ""
+#define UPD_MAN \
+  "https://github.com/PauloVitorMartins/origin-tv/releases/latest/download/manifest.json" /* CUSTOM_FORK: rate-limit-free CDN manifest */
 #define UPD_PKG ""
 typedef struct {
   char ver[24], url[512], sha[72];
@@ -443,8 +444,8 @@ void update_check(int manual) {
   changed();
   const char *mf =
       getenv("SB_UPD_MAN"); /* development: another manifest; SB_UPD_GH alone tests the release list by itself */
-  if (mf) /* CUSTOM_FORK: query our GitHub Releases directly unless SB_UPD_MAN is set for dev tests */
-    net_get_timeout(mf, 15000, on_manifest, (void *)(size_t)manual);
+  if (mf || (*UPD_MAN && !gh)) /* CUSTOM_FORK: check rate-limit-free GitHub Release manifest.json first, fallback to API */
+    net_get_timeout(mf ? mf : UPD_MAN, 15000, on_manifest, (void *)(size_t)manual);
   else
     net_get_timeout(gh ? gh : UPD_GH, 15000, on_releases, (void *)(size_t)manual);
 }

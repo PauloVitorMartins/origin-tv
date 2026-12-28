@@ -61,8 +61,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          APK="build/android/apk/io.github.paulovitormartins.origin_${VER}_android.apk"
+          SHA=$(sha256sum "$APK" | awk '{print $1}')
+          cat > build/android/apk/manifest.json <<EOF
+          {
+            "version": "${VER}",
+            "ipkUrl": "https://github.com/PauloVitorMartins/origin-tv/releases/download/v${VER}/io.github.paulovitormartins.origin_${VER}_android.apk",
+            "ipkHash": { "sha256": "${SHA}" },
+            "releaseNotes": "CinePaulo v${VER} — perfis isolados com Cloud Sync, Trakt individual, avatares HD e addons por perfil."
+          }
+          EOF
           gh release create "v${VER}" \
             build/android/apk/*.apk \
+            build/android/apk/manifest.json \
             --title "CinePaulo v${VER}" \
             --notes "Build customizado CinePaulo (perfis isolados com Cloud Sync, Trakt individual por perfil, avatares personalizados, RGBA sem compressão ETC2 e temas sazonais)." \
             --latest
