@@ -32,6 +32,7 @@
 #include "ui/img.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
+#include "ui/sound.h" /* CUSTOM_FORK: tactile audio feedback for profile reorder */
 #include "ui/osk.h"
 #include <strings.h>
 #include <math.h>
@@ -42,7 +43,9 @@
 #define MAXP 8
 static struct {
   int open, was, mode, idx, pinMode, addMode, pad, busy;
-  int direct, setPin, rename, syncMode, syncBtn; /* CUSTOM_FORK: syncMode (6-digit Cloud Sync pair) & syncBtn (focus on Cloud Sync pill) */
+  int direct, setPin, rename, syncMode, syncBtn; /* CUSTOM_FORK: syncBtn: 0=tiles, 1=Cloud Sync, 2=Reorder */
+  int reorderMode, holdOk;
+  double holdAt;
   char addName[256];
   Osk osk;
   double at, outAt;
@@ -68,6 +71,8 @@ static void close_now(void) {
   if (!P.open)
     return;
   P.open = 0;
+  P.reorderMode = 0;
+  P.holdOk = 0;
   P.outAt = app_now();
   if (app_overlay == &overlay)
     app_overlay = NULL;
@@ -371,24 +376,67 @@ static int key(int k) {
   int n = tile_count();
   if (P.idx >= n && n > 0)
     P.idx = n - 1;
-  if (P.syncBtn) { /* CUSTOM_FORK: Cloud Sync button below profiles */
+  if (P.reorderMode) { /* CUSTOM_FORK: local TV profile reordering */
+    int pc = prof_count();
+    if (P.idx >= pc)
+      P.idx = pc > 0 ? pc - 1 : 0;
+    if (k == K_LEFT && P.idx > 0) {
+      if (sp_move_slot(P.idx, P.idx - 1)) {
+        P.idx--;
+        sound_focus();
+      }
+    } else if (k == K_RIGHT && P.idx < pc - 1) {
+      if (sp_move_slot(P.idx, P.idx + 1)) {
+        P.idx++;
+        sound_focus();
+      }
+    } else if (k == K_OK || k == K_BACK) {
+      P.reorderMode = 0;
+      sound_play(SND_TOGGLE);
+      toast(T("Profile order saved on this TV"), 2200, NULL);
+    }
+    return 1;
+  }
+  if (P.syncBtn) { /* CUSTOM_FORK: Cloud Sync & Reorder buttons below profiles */
+    int canReorder = prof_local() && prof_count() > 1;
     if (k == K_UP)
       P.syncBtn = 0;
-    else if (k == K_OK)
-      sync_open();
-    else if (k == K_BACK)
+    else if (k == K_LEFT && P.syncBtn == 2)
+      P.syncBtn = 1;
+    else if (k == K_RIGHT && P.syncBtn == 1 && canReorder)
+      P.syncBtn = 2;
+    else if (k == K_OK) {
+      if (P.syncBtn == 1)
+        sync_open();
+      else if (P.syncBtn == 2 && canReorder) {
+        P.syncBtn = 0;
+        if (P.idx >= prof_count())
+          P.idx = 0;
+        P.reorderMode = 1;
+        sound_play(SND_TOGGLE);
+      }
+    } else if (k == K_BACK)
       P.syncBtn = 0;
     return 1;
   }
-  if (k == K_DOWN && prof_local())
+  if (k == K_DOWN && prof_local()) {
+    P.holdOk = 0;
     P.syncBtn = 1;
-  else if (k == K_LEFT && P.idx > 0)
+  } else if (k == K_LEFT && P.idx > 0) {
+    P.holdOk = 0;
     P.idx--;
-  else if (k == K_RIGHT && P.idx < n - 1)
+  } else if (k == K_RIGHT && P.idx < n - 1) {
+    P.holdOk = 0;
     P.idx++;
-  else if (k == K_OK)
-    choose(P.idx);
-  else if (k == K_BACK) {
+  } else if (k == K_OK) {
+    if (prof_local() && prof_count() > 1 && P.idx < prof_count() && !app_ptr_pressing()) {
+      if (!P.holdOk) {
+        P.holdOk = 1;
+        P.holdAt = app_now();
+      }
+    } else
+      choose(P.idx);
+  } else if (k == K_BACK) {
     if (P.mode == PF_SIGNIN) {
       close_now();
       login_back_to_form();
@@ -403,20 +451,36 @@ static int key(int k) {
 }
 static void tick(float dt) {
   osk_tick(&P.osk, dt);
+  if (P.holdOk && P.open && !P.pinMode && !P.addMode && !P.reorderMode) {
+    if (!app_ok_down()) {
+      P.holdOk = 0;
+      choose(P.idx);
+    } else if (app_now() - P.holdAt >= 0.52) {
+      P.holdOk = 0;
+      P.reorderMode = 1;
+      sound_play(SND_TOGGLE);
+    }
+  }
   float a = dt * 14 > 1 ? 1 : dt * 14;
   for (int i = 0; i < MAXP; i++)
     P.foc[i] += ((i == P.idx && !P.pinMode && !P.syncBtn ? 1.0f : 0.0f) - P.foc[i]) * a;
 }
 static void h_sync_foc(int a, int b) { /* CUSTOM_FORK */
-  (void)a;
   (void)b;
-  if (!P.pinMode && !P.addMode)
-    P.syncBtn = 1;
+  if (!P.pinMode && !P.addMode && !P.reorderMode)
+    P.syncBtn = a ? a : 1;
 }
 static void h_sync_act(int a, int b) { /* CUSTOM_FORK */
-  (void)a;
   (void)b;
-  if (P.open && !P.pinMode && !P.addMode) {
+  if (P.open && !P.pinMode && !P.addMode && !P.reorderMode) {
+    if (a == 2 && prof_local() && prof_count() > 1) {
+      P.syncBtn = 0;
+      if (P.idx >= prof_count())
+        P.idx = 0;
+      P.reorderMode = 1;
+      sound_play(SND_TOGGLE);
+      return;
+    }
     P.syncBtn = 1;
     sync_open();
   }
@@ -595,32 +659,61 @@ static void draw(void) {
       float ww = splash_wordmark_width(40);
       splash_wordmark_draw(SB_W / 2 - ww / 2, 58, 40, WHITE_A(235));
     }
-    text_draw(T("Who\xe2\x80\x99s watching?"), SB_W / 2, y - 130, 54, 600, WHITE_A(255), -0.4f, 0, ALIGN_CENTER);
+    text_draw(P.reorderMode ? T("Reorder profiles (this TV only)") : T("Who\xe2\x80\x99s watching?"), SB_W / 2, y - 130,
+              P.reorderMode ? 44 : 54, 600, WHITE_A(255), -0.4f, 0, ALIGN_CENTER);
     for (int i = 0; i < n; i++) {
       NvProfile p;
       int real = prof_get(i, &p);
       float px = app_rtl() ? x + W - D - i * (D + G) : x + i * (D + G);
-      if (real)
+      if (real) {
         disc(px, y, D, p.color, p.name, p.avatar, P.foc[i], p.pin);
-      else
+        if (P.reorderMode && i == P.idx) {
+          float s = 1.12f, cx = px + D / 2, cy = y + D / 2, r = D * 0.14f;
+          gfx_scale_push(s, s, cx, cy);
+          gfx_ring(px - 4, y - 4, D + 8, D + 8, r + 3, 4, WHITE_A(245));
+          gfx_scale_pop();
+          if (i > 0)
+            text_draw("\xe2\x97\x80", px - 36, cy - 18, 30, 700, WHITE_A(240), 0, 0, ALIGN_CENTER);
+          if (i < prof_count() - 1)
+            text_draw("\xe2\x96\xb6", px + D + 36, cy - 18, 30, 700, WHITE_A(240), 0, 0, ALIGN_CENTER);
+        }
+      } else if (!P.reorderMode)
         add_tile(px, y, D, P.foc[i]);
-      if (P.open)
+      if (P.open && !P.reorderMode)
         hit_add(px, y, D, D, h_foc, h_act, i, 0);
     }
-    /* CUSTOM_FORK: Cloud Sync button directly below profiles on TV ("Who's watching?") */
+    /* CUSTOM_FORK: Cloud Sync & local Reorder buttons directly below profiles on TV ("Who's watching?") */
     if (prof_local()) {
-      float bw = 420, bh = 64, bx = SB_W / 2 - bw / 2, by = y + D + 128;
-      int conn = cloudsync_connected();
-      gfx_rrect(bx, by, bw, bh, 32, P.syncBtn ? WHITE_A(240) : WHITE_A(24));
-      if (!P.syncBtn)
-        gfx_ring(bx, by, bw, bh, 32, 2, WHITE_A(70));
-      text_draw(conn ? T("Sync Cloud Profiles") : T("Connect Cloud Sync"), SB_W / 2,
-                by + bh / 2 - text_line_height(25) / 2, 25, 600, P.syncBtn ? RGB(10, 10, 16) : WHITE_A(230), 0,
-                bw - 40, ALIGN_CENTER);
-      text_draw(conn ? cloudsync_status_text() : T("Optional: pair with your 6-digit code to load cloud profiles & avatars"),
-                SB_W / 2, by + bh + 14, 19, 400, WHITE_A(130), 0, 960, ALIGN_CENTER);
-      if (P.open)
-        hit_add(bx, by, bw, bh, h_sync_foc, h_sync_act, 0, 0);
+      float bh = 62, by = y + D + 128;
+      if (P.reorderMode) {
+        text_draw(T("Left / Right to move  \xc2\xb7  OK to save"), SB_W / 2, by + 16, 24, 600, WHITE_A(225), 0, 960,
+                  ALIGN_CENTER);
+      } else {
+        int canReorder = prof_count() > 1;
+        int conn = cloudsync_connected();
+        float bw1 = 360, bw2 = canReorder ? 320 : 0, gap = canReorder ? 22 : 0;
+        float totW = bw1 + bw2 + gap, bx1 = SB_W / 2 - totW / 2, bx2 = bx1 + bw1 + gap;
+        gfx_rrect(bx1, by, bw1, bh, 31, P.syncBtn == 1 ? WHITE_A(240) : WHITE_A(24));
+        if (P.syncBtn != 1)
+          gfx_ring(bx1, by, bw1, bh, 31, 2, WHITE_A(70));
+        text_draw(conn ? T("Sync Cloud Profiles") : T("Connect Cloud Sync"), bx1 + bw1 / 2,
+                  by + bh / 2 - text_line_height(24) / 2, 24, 600, P.syncBtn == 1 ? RGB(10, 10, 16) : WHITE_A(230), 0,
+                  bw1 - 36, ALIGN_CENTER);
+        if (P.open)
+          hit_add(bx1, by, bw1, bh, h_sync_foc, h_sync_act, 1, 0);
+        if (canReorder) {
+          gfx_rrect(bx2, by, bw2, bh, 31, P.syncBtn == 2 ? WHITE_A(240) : WHITE_A(24));
+          if (P.syncBtn != 2)
+            gfx_ring(bx2, by, bw2, bh, 31, 2, WHITE_A(70));
+          text_draw(T("Reorder profiles"), bx2 + bw2 / 2, by + bh / 2 - text_line_height(24) / 2, 24, 600,
+                    P.syncBtn == 2 ? RGB(10, 10, 16) : WHITE_A(230), 0, bw2 - 36, ALIGN_CENTER);
+          if (P.open)
+            hit_add(bx2, by, bw2, bh, h_sync_foc, h_sync_act, 2, 0);
+        }
+        text_draw(conn ? T("Hold OK on a profile to reorder on this TV")
+                       : T("Optional: pair with your 6-digit code to load cloud profiles & avatars"),
+                  SB_W / 2, by + bh + 14, 19, 400, WHITE_A(130), 0, 960, ALIGN_CENTER);
+      }
     }
     /* CUSTOM_FORK: CinePaulo dedication at the foot of the initial profile selection screen */
     gfx_rect(SB_W / 2 - 72, SB_H - 92, 144, 1.5f, WHITE_A(44));

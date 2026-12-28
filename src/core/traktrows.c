@@ -502,3 +502,95 @@ void traktrows_fetch(const char *url, void (*cb)(ItemList *list, int cached, voi
 
   net_get_hdr(endpoint, hdr, on_trakt_resp, r);
 }
+
+int traktrows_user_list_count(void) {
+  return nUserLists;
+}
+
+int traktrows_user_list_get(int idx, char *name, size_t ncap, char *slug, size_t scap) {
+  if (idx < 0 || idx >= nUserLists)
+    return 0;
+  if (name && ncap)
+    snprintf(name, ncap, "%s", userLists[idx].name);
+  if (slug && scap)
+    snprintf(slug, scap, "%s", userLists[idx].slug);
+  return 1;
+}
+
+typedef struct {
+  void (*cb)(int ok, void *ud);
+  void *ud;
+} TraktActionReq;
+
+static void on_trakt_action(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)body;
+  (void)len;
+  TraktActionReq *r = (TraktActionReq *)ud;
+  int ok = st >= 200 && st < 300;
+  if (r->cb)
+    r->cb(ok, r->ud);
+  free(r);
+}
+
+static void trakt_post_action(const char *endpoint, const char *payload, void (*cb)(int ok, void *ud), void *ud) {
+  char tok[512], cid[128], hdr[768];
+  if (!trakt_auth(tok, sizeof tok, cid, sizeof cid)) {
+    if (cb)
+      cb(0, ud);
+    return;
+  }
+  TraktActionReq *r = calloc(1, sizeof *r);
+  if (!r) {
+    if (cb)
+      cb(0, ud);
+    return;
+  }
+  r->cb = cb;
+  r->ud = ud;
+  snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\ntrakt-api-version: 2\ntrakt-api-key: %s", tok, cid);
+  if (!net_post_hdr_t(endpoint, payload, "application/json", hdr, 15000, on_trakt_action, r)) {
+    free(r);
+    if (cb)
+      cb(0, ud);
+  }
+}
+
+void traktrows_watchlist_set(const char *type, const char *imdb, int add, void (*cb)(int ok, void *ud), void *ud) {
+  if (!imdb || !*imdb) {
+    if (cb)
+      cb(0, ud);
+    return;
+  }
+  const char *arrKey = type && !strcmp(type, "series") ? "shows" : "movies";
+  char body[256];
+  snprintf(body, sizeof body, "{\"%s\":[{\"ids\":{\"imdb\":\"%s\"}}]}", arrKey, imdb);
+  trakt_post_action(add ? TRAKT_API "/sync/watchlist" : TRAKT_API "/sync/watchlist/remove", body, cb, ud);
+}
+
+void traktrows_rate(const char *type, const char *imdb, int rating, void (*cb)(int ok, void *ud), void *ud) {
+  if (!imdb || !*imdb) {
+    if (cb)
+      cb(0, ud);
+    return;
+  }
+  const char *arrKey = type && !strcmp(type, "series") ? "shows" : "movies";
+  char body[256];
+  if (rating >= 1 && rating <= 10)
+    snprintf(body, sizeof body, "{\"%s\":[{\"rating\":%d,\"ids\":{\"imdb\":\"%s\"}}]}", arrKey, rating, imdb);
+  else
+    snprintf(body, sizeof body, "{\"%s\":[{\"ids\":{\"imdb\":\"%s\"}}]}", arrKey, imdb);
+  trakt_post_action(rating >= 1 && rating <= 10 ? TRAKT_API "/sync/ratings" : TRAKT_API "/sync/ratings/remove", body, cb, ud);
+}
+
+void traktrows_list_add(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud) {
+  if (!slug || !*slug || !imdb || !*imdb) {
+    if (cb)
+      cb(0, ud);
+    return;
+  }
+  const char *arrKey = type && !strcmp(type, "series") ? "shows" : "movies";
+  char ep[256], body[256];
+  snprintf(ep, sizeof ep, TRAKT_API "/users/me/lists/%s/items", slug);
+  snprintf(body, sizeof body, "{\"%s\":[{\"ids\":{\"imdb\":\"%s\"}}]}", arrKey, imdb);
+  trakt_post_action(ep, body, cb, ud);
+}

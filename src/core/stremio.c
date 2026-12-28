@@ -181,7 +181,6 @@ static int sb_strip_stremio_trakt(void) {
     fprintf(stderr, "[trakt] Detected Stremio account Trakt link -> disconnecting via /api/saveUser\n");
     net_post_json(STREMIO_API "/api/saveUser", body, on_save_user_trakt, NULL);
     free(body);
-    toast("Trakt do Stremio desconectado — use Conectar Trakt por perfil", 4200, NULL);
     return 1;
   }
   return 0;

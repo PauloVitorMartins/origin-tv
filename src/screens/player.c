@@ -1808,6 +1808,7 @@ static void tm_sub_provider(const SubEntry *e, char *key, size_t cap) {
         return;
       }
 }
+static void sync_auto_arm(void); /* CUSTOM_FORK: forward decl for set_ext_sub */
 static void set_ext_sub(int list, const SubEntry *e, int automatic) {
   const char *u = e->url;
   if (sub_is(list, e) && (P.ncues || SL.wait)) {
@@ -1829,6 +1830,7 @@ static void set_ext_sub(int list, const SubEntry *e, int automatic) {
   if (mkv)
     mkv_select(mkv, -1);
   sub_begin();
+  sync_auto_arm(); /* CUSTOM_FORK: always auto-sync external subtitles (even when MKV has embedded tracks or chosen manually) */
   fprintf(stderr, "[subs] chose external %s/%s\n", e->addon, e->lang);
   if (!automatic) {
     TmPick t = { .kind = TM_SUB_ADDON };
@@ -2680,7 +2682,8 @@ static void sync_by_ref(const char *why) {
   refresh_tray(4);
 }
 static void sync_auto_arm(void) {
-  if (!P.nEmb && !P.isTrailer) {
+  /* CUSTOM_FORK: arm auto-sync for ALL external subtitles (including MKVs with embedded tracks — embedded tracks are the best sync reference!) */
+  if (!P.isTrailer) {
     SY.autoWant = 1;
     SY.autoTok = SL.tok;
     SY.autoAt = now_();
@@ -9223,7 +9226,7 @@ static double preview_time(void) {
   if (!seek_preview_available())
     return -1;
   if ((P.seekT < 0 && !P.hvOn) || !P.open || !P.started || P.closing || P.failed ||
-      strcmp(store_get("seekPreview", "false"), "true"))
+      strcmp(store_get("seekPreview", "true"), "true"))
     return -1;
   const char *why = preview_block();
   if (!why && video_state() == VID_BUFFERING)
@@ -9255,7 +9258,7 @@ static void preview_announce(void) {
   if (P.pvNoted || !P.open || !P.started || P.closing)
     return;
   P.pvNoted = 1;
-  if (strcmp(store_get("seekPreview", "false"), "true"))
+  if (strcmp(store_get("seekPreview", "true"), "true"))
     return;
   const char *why = seek_preview_available() ? preview_block() : "preview library not in the app";
   if (why)
@@ -9278,7 +9281,7 @@ static void preview_warm(void) {
   if (now_() - P.pvAt < PREVIEW_WARM_S)
     return;
   P.pvWarm = 1;
-  if (seek_preview_available() && !strcmp(store_get("seekPreview", "false"), "true") && !preview_block())
+  if (seek_preview_available() && !strcmp(store_get("seekPreview", "true"), "true") && !preview_block())
     seek_preview_warm(P.url);
 }
 static void preview_draw(float x, float bottom, float width) {

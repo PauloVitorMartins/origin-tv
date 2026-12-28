@@ -220,6 +220,105 @@ void sp_set_avatar(int id, const char *url) { /* CUSTOM_FORK */
     cJSON_AddStringToObject(r, "avatar", url);
   store_set_node("spProfiles", (cJSON *)list());
 }
+static void save_local_order_from(const cJSON *arr) { /* CUSTOM_FORK */
+  char buf[64] = "";
+  size_t pos = 0;
+  const cJSON *p;
+  cJSON_ArrayForEach(p, arr) {
+    int id = (int)js_num(p, "i", 0);
+    if (id < 1 || id > SP_MAX)
+      continue;
+    pos += (size_t)snprintf(buf + pos, sizeof buf - pos, "%s%d", pos ? "," : "", id);
+  }
+  store_set("localProfileOrder", buf);
+}
+void sp_apply_local_order(void) { /* CUSTOM_FORK: preserve local TV profile order after Cloud Sync pulls */
+  const char *ord = store_get("localProfileOrder", "");
+  const cJSON *cur = list();
+  int n = cJSON_GetArraySize(cur);
+  if (!*ord || n <= 1)
+    return;
+  int want[SP_MAX], nw = 0;
+  const char *s = ord;
+  while (*s && nw < SP_MAX) {
+    int v = atoi(s);
+    if (v >= 1 && v <= SP_MAX) {
+      int dup = 0;
+      for (int i = 0; i < nw; i++)
+        if (want[i] == v)
+          dup = 1;
+      if (!dup)
+        want[nw++] = v;
+    }
+    while (*s && *s != ',')
+      s++;
+    if (*s == ',')
+      s++;
+  }
+  if (!nw)
+    return;
+  cJSON *out = cJSON_CreateArray();
+  if (!out)
+    return;
+  int used[SP_MAX + 1] = { 0 };
+  for (int i = 0; i < nw; i++) {
+    const cJSON *r = find_row(want[i]);
+    if (r) {
+      cJSON_AddItemToArray(out, cJSON_Duplicate(r, 1));
+      used[want[i]] = 1;
+    }
+  }
+  const cJSON *p;
+  cJSON_ArrayForEach(p, cur) {
+    int id = (int)js_num(p, "i", 0);
+    if (id >= 1 && id <= SP_MAX && !used[id]) {
+      cJSON_AddItemToArray(out, cJSON_Duplicate(p, 1));
+      used[id] = 1;
+    }
+  }
+  if (cJSON_GetArraySize(out) == n)
+    store_set_node("spProfiles", out);
+  else
+    cJSON_Delete(out);
+}
+int sp_move_slot(int fromSlot, int toSlot) { /* CUSTOM_FORK: move a profile tile left/right locally on this TV */
+  const cJSON *cur = list();
+  int n = cJSON_GetArraySize(cur);
+  if (fromSlot < 0 || fromSlot >= n || toSlot < 0 || toSlot >= n || fromSlot == toSlot)
+    return 0;
+  cJSON *items[SP_MAX];
+  int k = 0;
+  const cJSON *p;
+  cJSON_ArrayForEach(p, cur) {
+    if (k < SP_MAX)
+      items[k++] = cJSON_Duplicate(p, 1);
+  }
+  if (k != n) {
+    for (int i = 0; i < k; i++)
+      cJSON_Delete(items[i]);
+    return 0;
+  }
+  cJSON *moved = items[fromSlot];
+  if (fromSlot < toSlot) {
+    for (int i = fromSlot; i < toSlot; i++)
+      items[i] = items[i + 1];
+  } else {
+    for (int i = fromSlot; i > toSlot; i--)
+      items[i] = items[i - 1];
+  }
+  items[toSlot] = moved;
+  cJSON *out = cJSON_CreateArray();
+  if (!out) {
+    for (int i = 0; i < k; i++)
+      cJSON_Delete(items[i]);
+    return 0;
+  }
+  for (int i = 0; i < k; i++)
+    cJSON_AddItemToArray(out, items[i]);
+  store_set_node("spProfiles", out);
+  save_local_order_from(list());
+  return 1;
+}
 int sp_pin_check(int id, const char *pin) {
   const char *h = js_str(find_row(id), "pin", "");
   if (!*h)

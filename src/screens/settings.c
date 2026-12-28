@@ -2090,7 +2090,7 @@ static void build(void) {
   set_s(&playBase[10], "instantSeek", "Instant seeking", "Seek on each press instead of waiting for more presses", OO,
         2, "false");
   set_s(&playBase[16], "seekPreview", "Seek previews",
-        "Show frames while seeking in supported files. Uses extra data and memory.", OO, 2, "false");
+        "Show frames while seeking in supported files. Uses extra data and memory.", OO, 2, "true");
   set_s(&playBase[1], "bingeWatch", "Auto-play next episode", "When an episode ends, the next one starts", OO, 2,
         "true");
   set_s(&playBase[8], "autoSkipIntro", "Skip intros by themselves",

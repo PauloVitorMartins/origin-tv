@@ -21,6 +21,7 @@
 #include "core/best.h"
 #include "core/iptv.h"
 #include "core/tmdb.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: Trakt Watchlist, 1-10 ratings & personal lists directly from Details */
 #include "core/trailer.h"
 #include "ui/shared.h"
 #include "ui/gfx.h"
@@ -479,8 +480,8 @@ static void play_best(void) {
   play_best_vid(vid);
 }
 
-/* ---- buttons: Play (best stream on), Trailer, Similar, Library, Reviews, the watched eye ---- */
-enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, B_SYNOPSIS, B_SHUFFLE, B_SOURCES, NB_KIND };
+/* ---- buttons: Play (best stream on), Trailer, Similar, Library, Sources, Trakt, Reviews, the watched eye ---- */
+enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, B_SYNOPSIS, B_SHUFFLE, B_SOURCES, B_TRAKT, NB_KIND };
 static const char *desc_text(void);
 static int desc_cut(void);
 static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
@@ -500,6 +501,10 @@ static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   case B_SOURCES:
     *icon = "p_src";
     snprintf(out, cap, "%s", T("Sources"));
+    break;
+  case B_TRAKT:
+    *icon = "g_star";
+    snprintf(out, cap, "%s", T("Trakt"));
     break;
   case B_SHUFFLE:
     *icon = "shuffle";
@@ -609,6 +614,8 @@ static void make_btns(void) {
   kinds[n++] = B_SIMILAR;
   kinds[n++] = B_LIB;
   kinds[n++] = B_SOURCES; /* CUSTOM_FORK: always show Sources button beside Library & Similar */
+  if (traktrows_available() && imdb_of(im, sizeof im)[0])
+    kinds[n++] = B_TRAKT; /* CUSTOM_FORK: direct Trakt Watchlist, Rating (1-10) & Custom Lists */
   if (imdb_of(im, sizeof im)[0])
     kinds[n++] = B_REVIEWS;
   kinds[n++] = B_EYE;
@@ -696,6 +703,138 @@ static int eye_ep(const char **lbl, const char **icon, float *w) {
   *w = text_width(*lbl, 26, 600, 0);
   return 1;
 }
+/* CUSTOM_FORK: Direct Trakt action modal (Watchlist, 1-10 Star Rating, Add to Personal Trakt Lists) */
+static struct {
+  int open, idx, rating, busy;
+  char imdb[32];
+  char type[16];
+} TK;
+static void on_tk_done(int ok, void *ud) {
+  int kind = (int)(intptr_t)ud;
+  TK.busy = 0;
+  if (!ok) {
+    toast(T("Trakt request failed"), 3000, NULL);
+    return;
+  }
+  board_trakt_stale();
+  if (kind == 1)
+    toast(T("Saved to Trakt Watchlist!"), 2600, NULL);
+  else if (kind == 2)
+    toast(T("Removed from Trakt Watchlist"), 2600, NULL);
+  else if (kind == 3)
+    toast(T("Trakt rating saved!"), 2600, NULL);
+  else if (kind == 4)
+    toast(T("Trakt rating removed"), 2600, NULL);
+  else
+    toast(T("Added to Trakt list!"), 2600, NULL);
+}
+static void trakt_menu_open(void) {
+  char im[32];
+  if (!traktrows_available() || !imdb_of(im, sizeof im)[0])
+    return;
+  TK.open = 1;
+  TK.idx = 0;
+  TK.busy = 0;
+  if (TK.rating <= 0 || TK.rating > 10)
+    TK.rating = 8;
+  snprintf(TK.imdb, sizeof TK.imdb, "%s", im);
+  snprintf(TK.type, sizeof TK.type, "%s", is_series() ? "series" : "movie");
+  traktrows_refresh_lists(NULL);
+}
+static int trakt_menu_rows(void) {
+  return 3 + traktrows_user_list_count();
+}
+static int trakt_menu_key(int k) {
+  if (!TK.open)
+    return 0;
+  int rows = trakt_menu_rows();
+  if (TK.idx >= rows)
+    TK.idx = rows - 1;
+  if (k == K_BACK) {
+    TK.open = 0;
+    return 1;
+  }
+  if (k == K_UP && TK.idx > 0) {
+    TK.idx--;
+    sound_focus();
+  } else if (k == K_DOWN && TK.idx < rows - 1) {
+    TK.idx++;
+    sound_focus();
+  } else if (TK.idx == 2 && (k == K_LEFT || k == K_RIGHT)) {
+    if (k == K_LEFT)
+      TK.rating = TK.rating > 0 ? TK.rating - 1 : 10;
+    else
+      TK.rating = TK.rating < 10 ? TK.rating + 1 : 0;
+    sound_focus();
+  } else if (k == K_OK && !TK.busy) {
+    TK.busy = 1;
+    sound_play(SND_TOGGLE);
+    if (TK.idx == 0) {
+      TK.open = 0;
+      traktrows_watchlist_set(TK.type, TK.imdb, 1, on_tk_done, (void *)(intptr_t)1);
+    } else if (TK.idx == 1) {
+      TK.open = 0;
+      traktrows_watchlist_set(TK.type, TK.imdb, 0, on_tk_done, (void *)(intptr_t)2);
+    } else if (TK.idx == 2) {
+      int rt = TK.rating;
+      TK.open = 0;
+      traktrows_rate(TK.type, TK.imdb, rt, on_tk_done, (void *)(intptr_t)(rt > 0 ? 3 : 4));
+    } else {
+      char nm[72], slug[96];
+      if (traktrows_user_list_get(TK.idx - 3, nm, sizeof nm, slug, sizeof slug)) {
+        TK.open = 0;
+        traktrows_list_add(slug, TK.type, TK.imdb, on_tk_done, (void *)(intptr_t)5);
+      } else
+        TK.busy = 0;
+    }
+  }
+  return 1;
+}
+static void trakt_menu_draw(void) {
+  if (!TK.open)
+    return;
+  int rows = trakt_menu_rows();
+  if (TK.idx >= rows)
+    TK.idx = rows - 1;
+  float mw = 600, rh = 62, gap = 8, pad = 28;
+  float mh = pad * 2 + 54 + rows * (rh + gap) + 26;
+  if (mh > SB_H - 120)
+    mh = SB_H - 120;
+  float mx = SB_W / 2 - mw / 2, my = SB_H / 2 - mh / 2;
+  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(170));
+  gfx_shadow(mx, my + 12, mw, mh, 22, 48, BLACK_A(190));
+  gfx_rrect(mx, my, mw, mh, 22, RGBA(18, 18, 24, 248));
+  gfx_ring(mx, my, mw, mh, 22, 1.5f, WHITE_A(40));
+  char head[128];
+  snprintf(head, sizeof head, "Trakt  \xc2\xb7  %s", mname());
+  text_draw(head, mx + pad, my + pad, 28, 700, WHITE_A(250), -0.3f, mw - pad * 2, ALIGN_LEFT);
+  float ry = my + pad + 52;
+  for (int i = 0; i < rows && ry + rh < my + mh - 24; i++) {
+    int foc = i == TK.idx;
+    gfx_rrect(mx + pad, ry, mw - pad * 2, rh, 14, foc ? WHITE_A(240) : WHITE_A(18));
+    char lbl[160];
+    if (i == 0)
+      snprintf(lbl, sizeof lbl, "+  %s", T("Add to Trakt Watchlist"));
+    else if (i == 1)
+      snprintf(lbl, sizeof lbl, "\xe2\x88\x92  %s", T("Remove from Trakt Watchlist"));
+    else if (i == 2) {
+      if (TK.rating > 0)
+        snprintf(lbl, sizeof lbl, "%s:   \xe2\x97\x80  \xe2\x98\x85 %d / 10  \xe2\x96\xb6", T("Rate on Trakt"), TK.rating);
+      else
+        snprintf(lbl, sizeof lbl, "%s:   \xe2\x97\x80  %s  \xe2\x96\xb6", T("Rate on Trakt"), T("Remove rating"));
+    } else {
+      char nm[72], slug[96];
+      traktrows_user_list_get(i - 3, nm, sizeof nm, slug, sizeof slug);
+      snprintf(lbl, sizeof lbl, "+  %s", T1("Add to list: {s}", "s", nm));
+    }
+    text_draw(lbl, mx + pad + 20, ry + rh / 2 - text_line_height(24) / 2, 24, foc ? 700 : 500,
+              foc ? RGB(10, 10, 16) : WHITE_A(232), 0, mw - pad * 2 - 40, ALIGN_LEFT);
+    ry += rh + gap;
+  }
+  text_draw(T("Left / Right to pick rating  \xc2\xb7  OK to confirm  \xc2\xb7  Back to close"), SB_W / 2, my + mh - 32, 17, 400,
+            WHITE_A(130), 0, mw - 32, ALIGN_CENTER);
+}
+
 static void btn_act(int kind) {
   if (kind == B_PLAY) {
     if (best_on() || is_live())
@@ -712,6 +851,8 @@ static void btn_act(int kind) {
       detail_open_streams(vid);
     else
       detail_open_streams(film_vid());
+  } else if (kind == B_TRAKT) {
+    trakt_menu_open();
   } else if (kind == B_LIB && live_page()) {
     Item it = meta_item();
     sound_play(SND_TOGGLE);
@@ -1558,6 +1699,7 @@ static void enter(const void *pp) {
   tween_set(&D.epRingA, 0);
   tween_set(&D.pRingA, 0);
   D.posterSeen = D.logoSeen = 0;
+  TK.open = 0; /* CUSTOM_FORK */
   D.posterLate = D.logoLate = 0;
   D.posterPh = 0;
   D.moreWait = 0;
@@ -2542,6 +2684,98 @@ static void draw(void) {
     }
     y += flh;
   }
+  /* CUSTOM_FORK: Series (total + current season) & Movie watched progress bars */
+  if (is_series() && D.nseasons > 0) {
+    int totW = 0, totA = 0, seaW = 0, seaA = 0, seaNum = 0;
+    for (int s = 0; s < D.nseasons; s++) {
+      int curS = s == D.seasonIdx;
+      if (curS)
+        seaNum = D.seasons[s].n;
+      for (int e = 0; e < D.seasons[s].neps; e++) {
+        const cJSON *ev = D.seasons[s].eps[e];
+        if (unreleased(ev))
+          continue;
+        int w = ep_watched(ev);
+        if (D.seasons[s].n > 0) {
+          totA++;
+          if (w)
+            totW++;
+        }
+        if (curS) {
+          seaA++;
+          if (w)
+            seaW++;
+        }
+      }
+    }
+    if (totA > 0 || seaA > 0) {
+      y += 14;
+      float bw = 310, bh = 6, gap = 30;
+      float bx = lx;
+      for (int slot = 0; slot < 2; slot++) {
+        int w = slot == 0 ? totW : seaW;
+        int a = slot == 0 ? totA : seaA;
+        if (a <= 0)
+          continue;
+        float frac = clampf((float)w / (float)a, 0.0f, 1.0f);
+        int pct = (int)(frac * 100.0f + 0.5f);
+        char lbl[96], snb[12];
+        if (slot == 0) {
+          snprintf(lbl, sizeof lbl, "%s  \xc2\xb7  %d/%d (%d%%)", T("Series progress"), w, a, pct);
+        } else if (seaNum == 0) {
+          snprintf(lbl, sizeof lbl, "%s  \xc2\xb7  %d/%d (%d%%)", T("Specials"), w, a, pct);
+        } else {
+          snprintf(snb, sizeof snb, "%d", seaNum);
+          snprintf(lbl, sizeof lbl, "%s  \xc2\xb7  %d/%d (%d%%)", T1("Season {n} progress", "n", snb), w, a, pct);
+        }
+        float x0 = rtl ? bx - bw : bx;
+        text_draw(lbl, bx, y, 18, 600, WHITE_A(205), 0, bw, al);
+        float ty = y + text_line_height(18) + 6;
+        gfx_rrect(x0, ty, bw, bh, 3, WHITE_A(36));
+        if (frac > 0.005f) {
+          float fw = bw * frac;
+          if (fw < 6)
+            fw = 6;
+          uint32_t fillCol = w >= a ? RGB(0x10, 0xb9, 0x81) : ACC;
+          gfx_rrect(rtl ? x0 + bw - fw : x0, ty, fw, bh, 3, fillCol);
+        }
+        bx += (rtl ? -1 : 1) * (bw + gap);
+      }
+      y += text_line_height(18) + 6 + bh + 2;
+    }
+  } else if (!is_series() && !live_page()) {
+    cJSON *lb = lib_get(ID());
+    const cJSON *st = js_obj(lb, "state");
+    double off = js_num(st, "timeOffset", 0), dur = js_num(st, "duration", 0);
+    int w = watched_now();
+    if (w || (off > 10000 && dur > 0)) {
+      y += 14;
+      float bw = 380, bh = 6;
+      float frac = w ? 1.0f : clampf((float)(off / dur), 0.0f, 1.0f);
+      int pct = (int)(frac * 100.0f + 0.5f);
+      char lbl[96], mb[12];
+      if (w)
+        snprintf(lbl, sizeof lbl, "%s  \xc2\xb7  100%%", T("Completed"));
+      else if (dur > off) {
+        int remMin = (int)((dur - off) / 60000.0 + 0.5);
+        snprintf(mb, sizeof mb, "%d", remMin > 0 ? remMin : 1);
+        snprintf(lbl, sizeof lbl, "%d%% %s  \xc2\xb7  %s", pct, T("watched"), T1("{m} min left", "m", mb));
+      } else {
+        snprintf(lbl, sizeof lbl, "%d%% %s", pct, T("watched"));
+      }
+      float x0 = rtl ? lx - bw : lx;
+      text_draw(lbl, lx, y, 18, 600, WHITE_A(205), 0, bw + 60, al);
+      float ty = y + text_line_height(18) + 6;
+      gfx_rrect(x0, ty, bw, bh, 3, WHITE_A(36));
+      if (frac > 0.005f) {
+        float fw = bw * frac;
+        if (fw < 6)
+          fw = 6;
+        gfx_rrect(rtl ? x0 + bw - fw : x0, ty, fw, bh, 3, w ? RGB(0x10, 0xb9, 0x81) : ACC);
+      }
+      y += text_line_height(18) + 6 + bh + 2;
+    }
+  }
   /* more: the synopsis, then the people; they wait for the details and fade up together */
   float moreTop = y;
   if (D.moreA.v > 0.001f && !D.moreWait) {
@@ -2783,6 +3017,7 @@ static void draw(void) {
       gfx_offset_pop();
     }
   }
+  trakt_menu_draw(); /* CUSTOM_FORK */
 }
 /* where the next screen grows out of: the focused button, or the focused face */
 static int origin(float *x, float *y) {
@@ -2818,6 +3053,8 @@ static void out(float k) {
 /* every move on the page taps: the buttons, the faces, the seasons, the episodes (the focus point does not always move)
  */
 static int key(int k) {
+  if (trakt_menu_key(k)) /* CUSTOM_FORK */
+    return 1;
   int z = D.zone, b = D.btnIdx, p = D.pIdx, se = D.seasonIdx, e = D.epIdx, r = key_in(k);
   if (z != D.zone || b != D.btnIdx || p != D.pIdx || se != D.seasonIdx || e != D.epIdx)
     sound_focus();

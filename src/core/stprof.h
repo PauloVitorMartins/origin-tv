@@ -25,6 +25,8 @@ void sp_ensure_main(const char *mainName); /* CUSTOM_FORK: always ensure profile
 int sp_rename(int id, const char *name); /* 0: no name, or another profile has it */
 void sp_set_color(int id, unsigned rgb);
 void sp_set_avatar(int id, const char *url); /* CUSTOM_FORK: custom avatar URL for Stremio profiles */
+void sp_apply_local_order(void); /* CUSTOM_FORK: apply this TV's local profile order (not synced to cloud) */
+int sp_move_slot(int fromSlot, int toSlot); /* CUSTOM_FORK: reorder profile tile locally on this TV */
 int sp_remove(int id); /* its data goes. 0 for the account's own, the one in use, or one that is not there */
 void sp_select(int id); /* the one in use's data set aside, this one's put back: instant, nothing downloaded */
 int sp_pin_check(int id, const char *pin); /* 1: no PIN is set, or it is this one */

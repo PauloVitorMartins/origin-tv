@@ -129,6 +129,7 @@ static void apply_remote_profiles(const cJSON *arr) {
   }
   if (count > 0) {
     store_set_node("spProfiles", out);
+    sp_apply_local_order(); /* CUSTOM_FORK: keep this TV's local profile order intact */
     if (sp_current() <= 0) {
       char buf[16];
       snprintf(buf, sizeof buf, "%d", (int)js_num(cJSON_GetArrayItem(store_node("spProfiles"), 0), "i", 1));
