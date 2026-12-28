@@ -130,8 +130,96 @@ const char *sb_auth_key(void) {
   return store_get("authKey", NULL);
 }
 static int acctGen;
+static int traktCheckedGen = -1; /* CUSTOM_FORK: check /api/getUser once per account session for Stremio Trakt */
 int acct_is_nuvio(void) {
   return !strcmp(store_get("acctKind", ""), "nuvio");
+}
+/* CUSTOM_FORK: Detect Stremio's built-in Trakt addon so it is discarded in favor of Origin+ per-profile Trakt */
+static int is_stremio_trakt_addon(const cJSON *a) {
+  if (!a)
+    return 0;
+  const char *tu = js_str(a, "transportUrl", "");
+  if (tu && strstr(tu, "strem.io/trakt/addon"))
+    return 1;
+  const char *id = js_str(js_obj(a, "manifest"), "id", "");
+  if (id && (!strcmp(id, "org.stremio.trakt") || strstr(id, "stremio.trakt")))
+    return 1;
+  return 0;
+}
+static void on_save_user_trakt(int st, const unsigned char *b, size_t n, void *ud) {
+  (void)b;
+  (void)n;
+  (void)ud;
+  fprintf(stderr, "[trakt] Stremio /api/saveUser unlink status=%d\n", st);
+}
+/* CUSTOM_FORK: If the Stremio account has Trakt linked (user.trakt != null), disconnect & discard it via
+   official Stremio /api/saveUser so all profiles exclusively use Origin+'s isolated per-profile Trakt! */
+static int sb_strip_stremio_trakt(void) {
+  if (acct_is_nuvio())
+    return 0;
+  const char *ak = sb_auth_key();
+  const cJSON *u = store_node("user");
+  if (!ak || !*ak || !cJSON_IsObject(u))
+    return 0;
+  const cJSON *tk = cJSON_GetObjectItemCaseSensitive(u, "trakt");
+  if (!tk || cJSON_IsNull(tk))
+    return 0;
+  cJSON *clean = cJSON_Duplicate(u, 1);
+  if (!clean)
+    return 0;
+  cJSON_DeleteItemFromObjectCaseSensitive(clean, "trakt");
+  cJSON_AddNullToObject(clean, "trakt");
+  store_set_node("user", cJSON_Duplicate(clean, 1));
+  store_flush();
+  cJSON_DeleteItemFromObjectCaseSensitive(clean, "type");
+  cJSON_DeleteItemFromObjectCaseSensitive(clean, "authKey");
+  cJSON_AddStringToObject(clean, "type", "SaveUser");
+  cJSON_AddStringToObject(clean, "authKey", ak);
+  char *body = cJSON_PrintUnformatted(clean);
+  cJSON_Delete(clean);
+  if (body) {
+    fprintf(stderr, "[trakt] Detected Stremio account Trakt link -> disconnecting via /api/saveUser\n");
+    net_post_json(STREMIO_API "/api/saveUser", body, on_save_user_trakt, NULL);
+    free(body);
+    toast("Trakt do Stremio desconectado — use Connect Trakt por perfil", 4800, "stremioTraktOff");
+    return 1;
+  }
+  return 0;
+}
+static void on_check_user_trakt(int st, const unsigned char *b, size_t n, void *ud) {
+  (void)n;
+  int gen = (int)(intptr_t)ud;
+  if (st != 200 || gen != acctGen || acct_is_nuvio())
+    return;
+  cJSON *j = net_json(b);
+  const cJSON *r = js_obj(j, "result");
+  if (r) {
+    store_set_node("user", cJSON_Duplicate(r, 1));
+    sb_strip_stremio_trakt();
+  }
+  net_json_free(j);
+}
+static void sb_check_stremio_trakt_once(void) {
+  if (acct_is_nuvio())
+    return;
+  if (sb_strip_stremio_trakt()) {
+    traktCheckedGen = acctGen;
+    return;
+  }
+  if (traktCheckedGen == acctGen)
+    return;
+  const char *ak = sb_auth_key();
+  if (!ak || !*ak)
+    return;
+  traktCheckedGen = acctGen;
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddStringToObject(o, "authKey", ak);
+  char *body = cJSON_PrintUnformatted(o);
+  cJSON_Delete(o);
+  if (body) {
+    net_post_json(STREMIO_API "/api/getUser", body, on_check_user_trakt, (void *)(intptr_t)acctGen);
+    free(body);
+  }
 }
 int sb_signed_in(void) {
   if (acct_is_nuvio())
@@ -168,6 +256,7 @@ static void on_login(int st, const unsigned char *b, size_t n, void *ud) {
     const cJSON *u = js_obj(r, "user");
     if (u)
       store_set_node("user", cJSON_Duplicate(u, 1));
+    sb_strip_stremio_trakt(); /* CUSTOM_FORK: discard Stremio account Trakt link */
     store_flush();
     x->cb(1, NULL, x->ud);
   } else {
@@ -200,8 +289,10 @@ static void on_user(int st, const unsigned char *b, size_t n, void *ud) {
   CbBox *x = ud;
   cJSON *j = st == 200 && x->gen == acctGen ? net_json(b) : NULL; /* (not once another account is in) */
   const cJSON *r = js_obj(j, "result");
-  if (r)
+  if (r) {
     store_set_node("user", cJSON_Duplicate(r, 1));
+    sb_strip_stremio_trakt(); /* CUSTOM_FORK: discard Stremio account Trakt link */
+  }
   store_flush();
   net_json_free(j);
   x->cb(1, NULL, x->ud);
@@ -281,6 +372,8 @@ void sb_addon_key(const cJSON *a, char *out, size_t cap) {
   copy_str(out, cap, id && *id ? id : js_str(a, "transportUrl", ""));
 }
 int sb_addon_on(const cJSON *a) {
+  if (is_stremio_trakt_addon(a)) /* CUSTOM_FORK: discard Stremio's built-in Trakt addon */
+    return 0;
   if (anime_addon_is_local(a))
     return 1;
   char k[300], sk[320];
@@ -305,14 +398,22 @@ static void on_addons(int st, const unsigned char *b, size_t n, void *ud) {
   const cJSON *got = js_arr(js_obj(j, "result"), "addons");
   int changed = 0;
   if (got && cJSON_GetArraySize(got)) {
-    char *next = cJSON_PrintUnformatted(got);
+    /* CUSTOM_FORK: strip Stremio's legacy Trakt addon so it never clashes with Origin+ per-profile Trakt */
+    cJSON *filt = cJSON_CreateArray();
+    const cJSON *ad;
+    cJSON_ArrayForEach(ad, got) {
+      if (!is_stremio_trakt_addon(ad))
+        cJSON_AddItemToArray(filt, cJSON_Duplicate(ad, 1));
+    }
+    char *next = cJSON_PrintUnformatted(filt);
     cJSON *cur = sb_addons_account();
     char *curs = cur ? cJSON_PrintUnformatted(cur) : NULL;
     if (!curs || strcmp(curs, next)) {
-      store_set_node("addons", cJSON_Duplicate(got, 1));
+      store_set_node("addons", filt);
       store_flush();
       changed = 1;
-    }
+    } else
+      cJSON_Delete(filt);
     free(next);
     free(curs);
   }
@@ -326,6 +427,7 @@ void sb_sync_addons(void (*cb)(int, void *), void *ud) {
     nv_sync_addons(cb, ud);
     return;
   }
+  sb_check_stremio_trakt_once(); /* CUSTOM_FORK: auto-disconnect Stremio Trakt on existing sessions too */
   const char *ak = sb_auth_key();
   if (!ak) {
     if (cb)
