@@ -1,0 +1,370 @@
+/* CUSTOM_FORK: Private Cloudflare Worker Cloud Sync for Stremio profiles, custom avatars, Trakt keys, and themes */
+#include "core/cloudsync.h"
+#include "core/app.h"
+#include "core/json.h"
+#include "core/net.h"
+#include "core/prof.h"
+#include "core/stprof.h"
+#include "core/stremio.h"
+#include "core/store.h"
+#include "core/tmdb.h"
+#include "screens/board.h"
+#include <SDL2/SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define CS_POLL_MS 300000U   /* pull every 5 minutes */
+#define CS_PUSH_DEBOUNCE 8000U
+
+static struct {
+  int pulling, pushing, pairing;
+  Uint32 lastPull, lastPush, dirtyAt;
+  unsigned lastSerial;
+  int lastProf;
+  void (*pairCb)(int ok, const char *msg);
+  char status[128];
+} CS;
+
+static void trim_url(char *dst, size_t cap, const char *src) {
+  snprintf(dst, cap, "%s", src ? src : "");
+  size_t n = strlen(dst);
+  while (n > 0 && (dst[n - 1] == '/' || dst[n - 1] == ' ' || dst[n - 1] == '\r' || dst[n - 1] == '\n'))
+    dst[--n] = 0;
+}
+
+int cloudsync_connected(void) {
+  return *store_get("cloudSyncUrl", "") != 0 && *store_get("cloudSyncToken", "") != 0;
+}
+
+const char *cloudsync_status_text(void) {
+  if (!cloudsync_connected())
+    return "Not connected (pair with your Cloudflare Web Panel)";
+  return CS.status[0] ? CS.status : "Connected";
+}
+
+/* Write Trakt app credentials delivered privately by the user's Cloudflare Worker into history-apps.json
+   so upstream src/core/history.c enables per-profile Connect Trakt with zero secrets in the APK! */
+static void apply_trakt_credentials(const cJSON *trakt) {
+  if (!cJSON_IsObject(trakt))
+    return;
+  const char *cid = js_str(trakt, "client_id", "");
+  const char *sec = js_str(trakt, "client_secret", "");
+  if (!*cid || !*sec)
+    return;
+  cJSON *obj = cJSON_CreateObject();
+  if (!obj)
+    return;
+  cJSON_AddStringToObject(obj, "trakt_client_id", cid);
+  cJSON_AddStringToObject(obj, "trakt_client_secret", sec);
+  char *out = cJSON_PrintUnformatted(obj);
+  cJSON_Delete(obj);
+  if (!out)
+    return;
+  char path[1440];
+  snprintf(path, sizeof path, "%s/history-apps.json", store_data_dir());
+  store_write_atomic(path, out, strlen(out));
+  free(out);
+}
+
+static unsigned parse_hex_color(const char *s, unsigned fallback) {
+  if (!s || !*s)
+    return fallback;
+  if (*s == '#')
+    s++;
+  char *end = NULL;
+  unsigned long v = strtoul(s, &end, 16);
+  return end && end != s ? (unsigned)(v & 0xFFFFFF) : fallback;
+}
+
+static void apply_remote_profiles(const cJSON *arr) {
+  if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) == 0)
+    return;
+  cJSON *out = cJSON_CreateArray();
+  if (!out)
+    return;
+  const cJSON *item;
+  int count = 0;
+  cJSON_ArrayForEach(item, arr) {
+    if (count >= SP_MAX || !cJSON_IsObject(item))
+      continue;
+    int id = (int)js_num(item, "id", count + 1);
+    if (id < 1 || id > SP_MAX)
+      continue;
+    const char *name = js_str(item, "name", "");
+    if (!*name)
+      continue;
+    cJSON *row = cJSON_CreateObject();
+    cJSON_AddNumberToObject(row, "i", id);
+    cJSON_AddStringToObject(row, "name", name);
+    const char *colStr = js_str(item, "color", "");
+    unsigned col = *colStr ? parse_hex_color(colStr, 0x1E88E5) : (unsigned)js_num(item, "color", 0x1E88E5);
+    cJSON_AddNumberToObject(row, "color", col & 0xFFFFFF);
+    const char *av = js_str(item, "avatar", "");
+    if (*av)
+      cJSON_AddStringToObject(row, "avatar", av);
+    const char *pin = js_str(item, "pin", "");
+    if (*pin) {
+      /* Hash plaintext 4-digit PIN from web panel with Origin's scoped digest format */
+      char scope[160], digest[24];
+      sp_scope(id, scope, sizeof scope);
+      sp_pin_digest(scope, pin, digest, sizeof digest);
+      cJSON_AddStringToObject(row, "pin", digest);
+    }
+    cJSON_AddNumberToObject(row, "made", js_num(item, "made", (double)time(NULL)));
+    cJSON_AddItemToArray(out, row);
+    count++;
+  }
+  if (count > 0) {
+    store_set_node("spProfiles", out);
+    if (sp_current() <= 0) {
+      char buf[16];
+      snprintf(buf, sizeof buf, "%d", (int)js_num(cJSON_GetArrayItem(store_node("spProfiles"), 0), "i", 1));
+      store_set("spProfile", buf);
+    }
+  } else {
+    cJSON_Delete(out);
+  }
+}
+
+static void apply_remote_profile_state(int curId, const cJSON *states) {
+  if (curId < 1 || !cJSON_IsObject(states))
+    return;
+  char key[16];
+  snprintf(key, sizeof key, "%d", curId);
+  const cJSON *st = cJSON_GetObjectItemCaseSensitive(states, key);
+  if (!cJSON_IsObject(st))
+    return;
+  double remoteTs = js_num(st, "updatedAt", 0);
+  char tsKey[32];
+  snprintf(tsKey, sizeof tsKey, "csProfTs_%d", curId);
+  double localTs = atof(store_get(tsKey, "0"));
+  if (remoteTs <= localTs)
+    return;
+
+  int changed = 0;
+  const char *syncKeys[] = { "lib", "cwDismissed", "homeRows", "catalogueRows" };
+  for (int i = 0; i < 4; i++) {
+    const cJSON *node = cJSON_GetObjectItemCaseSensitive(st, syncKeys[i]);
+    if (node && !cJSON_IsNull(node)) {
+      store_set_node(syncKeys[i], cJSON_Duplicate(node, 1));
+      changed = 1;
+    }
+  }
+  if (changed) {
+    char tsBuf[32];
+    snprintf(tsBuf, sizeof tsBuf, "%.0f", remoteTs);
+    store_set(tsKey, tsBuf);
+    lib_invalidate();
+    board_invalidate();
+  }
+}
+
+static void on_pull_done(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  int manual = (int)(intptr_t)ud;
+  CS.pulling = 0;
+  CS.lastPull = SDL_GetTicks();
+  if (status != 200 || !body) {
+    snprintf(CS.status, sizeof CS.status, "Sync error (HTTP %d)", status);
+    if (manual)
+      toast(CS.status, 3000, NULL);
+    return;
+  }
+  cJSON *root = net_json(body);
+  if (!cJSON_IsObject(root)) {
+    net_json_free(root);
+    return;
+  }
+  if (!acct_is_nuvio() && sb_signed_in())
+    apply_remote_profiles(cJSON_GetObjectItemCaseSensitive(root, "profiles"));
+
+  const char *theme = js_str(root, "theme", "");
+  if (*theme && strcmp(store_get("seasonalTheme", "auto"), theme) != 0)
+    store_set("seasonalTheme", theme);
+
+  apply_trakt_credentials(cJSON_GetObjectItemCaseSensitive(root, "trakt"));
+
+  const char *tmdbKey = js_str(root, "tmdbApiKey", "");
+  if (*tmdbKey)
+    tmdb_key_offer(tmdbKey, 1);
+
+  if (!acct_is_nuvio() && sb_signed_in())
+    apply_remote_profile_state(sp_current(), cJSON_GetObjectItemCaseSensitive(root, "profileStates"));
+
+  CS.lastSerial = store_serial();
+  snprintf(CS.status, sizeof CS.status, "Synced (%d profiles)", sp_count());
+  if (manual)
+    toast("Cloud Sync updated!", 2500, NULL);
+  net_json_free(root);
+}
+
+void cloudsync_pull_now(int manual) {
+  if (!cloudsync_connected() || CS.pulling)
+    return;
+  char base[320], url[400], hdr[320];
+  trim_url(base, sizeof base, store_get("cloudSyncUrl", ""));
+  snprintf(url, sizeof url, "%s/api/state", base);
+  snprintf(hdr, sizeof hdr, "Authorization: Bearer %s", store_get("cloudSyncToken", ""));
+  CS.pulling = 1;
+  net_get_hdr(url, hdr, on_pull_done, (void *)(intptr_t)manual);
+}
+
+static void on_push_done(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)body;
+  (void)len;
+  (void)ud;
+  CS.pushing = 0;
+  CS.lastPush = SDL_GetTicks();
+  if (status >= 200 && status < 300)
+    snprintf(CS.status, sizeof CS.status, "Synced (%d profiles)", sp_count());
+}
+
+void cloudsync_push_profile_now(int profileId) {
+  if (!cloudsync_connected() || acct_is_nuvio() || !sb_signed_in() || profileId < 1 || CS.pushing)
+    return;
+  cJSON *payload = cJSON_CreateObject();
+  if (!payload)
+    return;
+  double nowSec = (double)time(NULL);
+  cJSON_AddNumberToObject(payload, "updatedAt", nowSec);
+  const char *syncKeys[] = { "lib", "cwDismissed", "homeRows", "catalogueRows" };
+  for (int i = 0; i < 4; i++) {
+    cJSON *node = store_node(syncKeys[i]);
+    if (node)
+      cJSON_AddItemToObject(payload, syncKeys[i], cJSON_Duplicate(node, 1));
+  }
+  char *json = cJSON_PrintUnformatted(payload);
+  cJSON_Delete(payload);
+  if (!json)
+    return;
+
+  char tsKey[32], tsBuf[32];
+  snprintf(tsKey, sizeof tsKey, "csProfTs_%d", profileId);
+  snprintf(tsBuf, sizeof tsBuf, "%.0f", nowSec);
+  store_set(tsKey, tsBuf);
+
+  char base[320], url[420], hdr[384];
+  trim_url(base, sizeof base, store_get("cloudSyncUrl", ""));
+  snprintf(url, sizeof url, "%s/api/profile/%d/state", base, profileId);
+  snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\nContent-Type: application/json",
+           store_get("cloudSyncToken", ""));
+  CS.pushing = 1;
+  net_send("PUT", url, hdr, json, strlen(json), 15000, on_push_done, NULL);
+  free(json);
+}
+
+void cloudsync_on_profile_switch(int oldId, int newId) {
+  if (!cloudsync_connected() || acct_is_nuvio())
+    return;
+  if (oldId > 0)
+    cloudsync_push_profile_now(oldId);
+  CS.lastProf = newId;
+  cloudsync_pull_now(0);
+}
+
+static void on_pair_done(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  char *base = (char *)ud;
+  CS.pairing = 0;
+  void (*cb)(int, const char *) = CS.pairCb;
+  CS.pairCb = NULL;
+  if (status != 200 || !body) {
+    free(base);
+    if (cb)
+      cb(0, "Pairing failed: check URL and code");
+    return;
+  }
+  cJSON *j = net_json(body);
+  const char *tok = js_str(j, "token", "");
+  if (!*tok) {
+    net_json_free(j);
+    free(base);
+    if (cb)
+      cb(0, "Invalid pairing response");
+    return;
+  }
+  store_set("cloudSyncUrl", base);
+  store_set("cloudSyncToken", tok);
+  net_json_free(j);
+  free(base);
+  cloudsync_pull_now(1);
+  if (cb)
+    cb(1, "Cloud Sync paired!");
+}
+
+void cloudsync_configure(const char *input, void (*done)(int ok, const char *msg)) {
+  if (!input || !*input) {
+    if (done)
+      done(0, "Enter Worker URL#CODE");
+    return;
+  }
+  /* Accept format: https://origin-sync.xxx.workers.dev#PAIRCODE  (or #long_sync_token) */
+  const char *hash = strchr(input, '#');
+  if (!hash || hash == input || !hash[1]) {
+    if (done)
+      done(0, "Format: https://your-worker.workers.dev#CODE");
+    return;
+  }
+  char base[320], code[160];
+  size_t blen = (size_t)(hash - input);
+  if (blen >= sizeof base)
+    blen = sizeof base - 1;
+  memcpy(base, input, blen);
+  base[blen] = 0;
+  trim_url(base, sizeof base, base);
+  snprintf(code, sizeof code, "%s", hash + 1);
+
+  /* Long bearer token (>= 24 chars): save directly without calling /api/pair */
+  if (strlen(code) >= 24) {
+    store_set("cloudSyncUrl", base);
+    store_set("cloudSyncToken", code);
+    cloudsync_pull_now(1);
+    if (done)
+      done(1, "Cloud Sync connected!");
+    return;
+  }
+
+  /* Short pairing code: exchange at POST /api/pair */
+  char url[400], body[256];
+  snprintf(url, sizeof url, "%s/api/pair", base);
+  snprintf(body, sizeof body, "{\"code\":\"%s\"}", code);
+  CS.pairing = 1;
+  CS.pairCb = done;
+  net_post_json(url, body, on_pair_done, strdup(base));
+}
+
+void cloudsync_disconnect(void) {
+  store_remove("cloudSyncUrl");
+  store_remove("cloudSyncToken");
+  CS.status[0] = 0;
+}
+
+void cloudsync_init(void) {
+  memset(&CS, 0, sizeof CS);
+  CS.lastSerial = store_serial();
+  CS.lastProf = sp_current();
+  if (cloudsync_connected())
+    cloudsync_pull_now(0);
+}
+
+void cloudsync_tick(void) {
+  if (!cloudsync_connected() || acct_is_nuvio() || !sb_signed_in())
+    return;
+  Uint32 now = SDL_GetTicks();
+  if (!CS.pulling && (CS.lastPull == 0 || now - CS.lastPull >= CS_POLL_MS))
+    cloudsync_pull_now(0);
+
+  unsigned ser = store_serial();
+  if (ser != CS.lastSerial) {
+    CS.lastSerial = ser;
+    CS.dirtyAt = now | 1;
+  }
+  if (CS.dirtyAt && !CS.pushing && now - CS.dirtyAt >= CS_PUSH_DEBOUNCE) {
+    CS.dirtyAt = 0;
+    int cur = sp_current();
+    if (cur > 0)
+      cloudsync_push_profile_now(cur);
+  }
+}

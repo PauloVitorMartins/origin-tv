@@ -1,4 +1,6 @@
 #include "core/partyapp.h"
+#include "core/themes.h" /* CUSTOM_FORK */
+#include "core/cloudsync.h" /* CUSTOM_FORK */
 #include "core/app.h"
 #include "platform/plat.h"
 #include "core/bgtrailer.h"
@@ -2925,6 +2927,8 @@ void app_init(void) {
   accent_apply();
   accent_tick(0);
   sync_init();
+  themes_init(); /* CUSTOM_FORK */
+  cloudsync_init(); /* CUSTOM_FORK */
   recs_set_no_anime(app_anime_on()); /* (the stored choice; a change of it rebuilds the pages, none: nothing) */
   if (app_anime_on())
     anime_addon_set(1); /* the Anime Kitsu addon, kept on this device: its manifest from the disk (7 days) or the net */
@@ -3089,6 +3093,8 @@ void app_tick(float dt) {
   if (!restricted)
     tick_regular_input_and_page(dt);
   sync_tick();
+  themes_tick(dt); /* CUSTOM_FORK */
+  cloudsync_tick(); /* CUSTOM_FORK */
   partyapp_tick();
   recs_tick();
   anilist_tick();
@@ -3300,6 +3306,7 @@ static void page_draw(void) {
     phone_bars_draw();
   else if (!skip || !strstr(skip, "bar"))
     topnav_draw();
+  themes_draw(); /* CUSTOM_FORK: seasonal theme ambient bar & particles */
   for (int k = 0; k < nseenOv; k++)
     if (seenOv[k] != app_overlay && seenOv[k]->draw)
       seenOv[k]->draw(); /* closing ones (they draw nothing once gone) */

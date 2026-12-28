@@ -390,7 +390,17 @@ int profile_avatar_draw(const char *av, float x, float y, float D) {
   return profile_avatar_draw_r(av, x, y, D, D / 2);
 }
 int profile_avatar_draw_r(const char *av, float x, float y, float D, float r) {
-  GLuint t = av && *av ? img_get_shaped(av, (int)D, (int)D, r, 1) : 0;
+  /* CUSTOM_FORK: decode avatars at 2x resolution (up to 512px) for crisp rendering and zoom */
+  int reqD = (int)D;
+  float reqR = r;
+  if (reqD > 0 && strcmp(store_get("highQualityArt", "true"), "false") != 0) {
+    float mult = reqD * 2 <= 512 ? 2.0f : (512.0f / (float)reqD);
+    if (mult > 1.0f) {
+      reqD = (int)(D * mult + 0.5f);
+      reqR = r * mult;
+    }
+  }
+  GLuint t = av && *av ? img_get_shaped(av, reqD, reqD, reqR, 1) : 0;
   if (t)
     gfx_image(t, x, y, D, D, 0, WHITE_A(255), 0, 0, 1, 1);
   return t != 0;

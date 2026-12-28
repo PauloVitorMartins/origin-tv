@@ -6,3 +6,6 @@ dist/
 /packaging/tizen/**/obj/
 __pycache__/
 *.pyc
+
+worker/node_modules/
+worker/.wrangler/

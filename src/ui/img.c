@@ -1095,6 +1095,12 @@ static Img *request_as(const char *key, const char *src, int w, int h, int fit, 
     h = (int)(h * drawScale + 0.999f);
     radius *= drawScale;
   }
+  /* CUSTOM_FORK: supersample shaped poster cards & thumbnails (1.25x) so focus zoom stays razor sharp in RGBA */
+  if (fit >= 0 && w > 0 && h > 0 && w <= 420 && h <= 560 && strcmp(store_get("highQualityArt", "true"), "false") != 0) {
+    w = (int)(w * 1.25f + 0.5f);
+    h = (int)(h * 1.25f + 0.5f);
+    radius *= 1.25f;
+  }
   im = calloc(1, sizeof *im);
   if (im) {
     im->url = strdup(key);
@@ -1192,6 +1198,10 @@ int img_back_shaped(const char *url, int w, int h, float radius, int fit) {
     sw = (int)(w * drawScale + 0.999f);
     sh = (int)(h * drawScale + 0.999f);
   } /* (as request_as sizes it: the small copy's name has the size) */
+  if (fit >= 0 && sw > 0 && sh > 0 && sw <= 420 && sh <= 560 && strcmp(store_get("highQualityArt", "true"), "false") != 0) {
+    sw = (int)(sw * 1.25f + 0.5f);
+    sh = (int)(sh * 1.25f + 0.5f);
+  }
   char sk[2400];
   int ok = 0; /* (cache_known: the index in memory, never the disk: this runs while drawing, and a stat of a missing file waited seconds on the TV) */
   if (gfx_etc_caps()) { /* (the compressed copy first: it is what is written when ETC is in use) */

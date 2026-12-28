@@ -1,5 +1,6 @@
 /* The profiles of the account in use: Nuvio's, or a Stremio account's own on this device (see prof.h). */
 #include "core/prof.h"
+#include "core/cloudsync.h" /* CUSTOM_FORK */
 #include "core/stprof.h"
 #include "core/stremio.h"
 #include "core/recs.h"
@@ -29,9 +30,11 @@ void prof_select(int index) {
     nv_profile_select(index);
     return;
   }
-  if (index == sp_current())
+  int prev = sp_current();
+  if (index == prev)
     return;
   sp_select(index);
+  cloudsync_on_profile_switch(prev, index); /* CUSTOM_FORK */
   sb_account_moved(); /* (anything still out for the old profile is dropped) */
   lib_invalidate();
   recs_account_changed();
@@ -88,5 +91,11 @@ int prof_color_set(int index, unsigned rgb) {
   if (!prof_local())
     return 0;
   sp_set_color(index, rgb);
+  return 1;
+}
+int prof_avatar_set(int index, const char *url) { /* CUSTOM_FORK */
+  if (!prof_local())
+    return 0;
+  sp_set_avatar(index, url);
   return 1;
 }

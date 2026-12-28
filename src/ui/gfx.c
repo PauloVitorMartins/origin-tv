@@ -2,6 +2,7 @@
 #include "ui/atlas.h"
 #include "ui/etc.h"
 #include "ui/layout.h"
+#include "core/store.h" /* CUSTOM_FORK: highQualityArt setting */
 #include "platform/plat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1292,6 +1293,9 @@ static int etc_wanted(void) {
   const char *ev = getenv("SB_TEXC");
   if (ev && (!strcmp(ev, "0") || !strcmp(ev, "1")))
     return ev[0] == '1';
+  /* CUSTOM_FORK: High quality uncompressed RGBA artwork by default (eliminates ETC1/ETC2 blockiness & gradient banding) */
+  if (strcmp(store_get("highQualityArt", "true"), "false") != 0)
+    return 0;
 #if SB_WEBOS
   if (plat_mem_total_mb() > 2560)
     return 0;

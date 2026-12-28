@@ -27,12 +27,11 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
 #include <time.h>
 #include <unistd.h>
 #ifndef SB_APP_ID
-#define SB_APP_ID "io.github.betterstremio.origin"
+#define SB_APP_ID "io.github.paulovitormartins.origin"
 #endif
-/* the id 3.0.0 and later ship under. A build under the old id (the 2.1.12 bridge) also accepts packages named with it,
-   so existing installs move over; a build already under the new id behaves as it always did. */
+/* CUSTOM_FORK: Origin+ self-updates from PauloVitorMartins/origin-tv GitHub Releases */
 #ifndef SB_NEW_APP_ID
-#define SB_NEW_APP_ID "io.github.betterstremio.origin"
+#define SB_NEW_APP_ID "io.github.paulovitormartins.origin"
 #endif
 #define SB_BRIDGE (strcmp(SB_APP_ID, SB_NEW_APP_ID) != 0)
 /* this build's own package kind among the release's files: <appid>_<x.y.z><PKG_KIND> */
@@ -40,16 +39,11 @@ float key_hint(float x, float y, int key, const char *label, uint32_t col,
 #define PKG_KIND_LEN (sizeof PKG_KIND - 1)
 
 #define UPD_GH                                                                                                 \
-  "https://api.github.com/repos/betterstremio/origin/releases?per_page=5" /* one tag per version, one file per \
-                                                                             platform: PKG_KIND picks ours */
-/* the website's manifest (tools/webos-feed.sh, written by every release) is asked first: GitHub's API allows 60 calls
-   an hour per address without an account, and a home's TV shares that with every other device there. It names only the
-   webOS IPK; every other package has its own file in the same form (from 3.0.9: updates/<appid>/<kind>.json, e.g.
-   windows_setup.exe.json). The release list is asked only when the website has nothing for this package. */
+  "https://api.github.com/repos/PauloVitorMartins/origin-tv/releases?per_page=5" /* CUSTOM_FORK */
 #define UPD_PAGE \
-  "https://github.com/betterstremio/origin/releases/tag/v%s" /* a release's page: its files, setup and portable zip */
-#define UPD_MAN "https://betterstremio.github.io/webos/api/apps/" SB_APP_ID "/manifest.json"
-#define UPD_PKG "https://betterstremio.github.io/updates/" SB_APP_ID "/%s.json" /* %s: PKG_KIND without its "_" */
+  "https://github.com/PauloVitorMartins/origin-tv/releases/tag/v%s" /* CUSTOM_FORK */
+#define UPD_MAN ""
+#define UPD_PKG ""
 typedef struct {
   char ver[24], url[512], sha[72];
   char notes[5][256];
@@ -446,11 +440,8 @@ void update_check(int manual) {
   changed();
   const char *mf =
       getenv("SB_UPD_MAN"); /* development: another manifest; SB_UPD_GH alone tests the release list by itself */
-  static char pkgMan[256];
-  snprintf(pkgMan, sizeof pkgMan, UPD_PKG, PKG_KIND + 1);
-  if (mf || !gh) /* the website first (webOS: the Homebrew manifest; the others: their package's own file) */
-    net_get_timeout(mf ? mf : !strcmp(PKG_KIND, "_arm.ipk") ? UPD_MAN : pkgMan, 15000, on_manifest,
-                    (void *)(size_t)manual);
+  if (mf) /* CUSTOM_FORK: query our GitHub Releases directly unless SB_UPD_MAN is set for dev tests */
+    net_get_timeout(mf, 15000, on_manifest, (void *)(size_t)manual);
   else
     net_get_timeout(gh ? gh : UPD_GH, 15000, on_releases, (void *)(size_t)manual);
 }

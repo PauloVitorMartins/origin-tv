@@ -15,13 +15,7 @@
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
-    <!-- the old app (tv.stremioorigin.app, 2.1.12) serves its settings and sign-ins through its ExportProvider
-         (authority tv.stremioorigin.app.export: never declare it here, the install would fail); only our own key holds
-         this permission, declared by both apps -->
-    <permission android:name="tv.stremioorigin.app.permission.EXPORT" android:protectionLevel="signature" />
-    <uses-permission android:name="tv.stremioorigin.app.permission.EXPORT" />
-    <!-- (Android 11+ hides other packages: the first run reads the old app and offers to remove it) -->
-    <!-- (... and the video players Settings > Playback > Player can hand a stream to: MainActivity.uiPlayExternal) -->
+    <!-- CUSTOM_FORK: removed legacy tv.stremioorigin.app.permission.EXPORT so Origin+ installs cleanly side-by-side with official Origin -->
     <queries>
         <package android:name="tv.stremioorigin.app" />
         <provider android:authorities="android.media.tv" />
@@ -35,7 +29,7 @@
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
 
     <application
-        android:label="Origin"
+        android:label="Origin+"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"
         android:allowBackup="false"

@@ -38,6 +38,8 @@ int sp_get(int i, NvProfile *o) {
   snprintf(o->name, sizeof o->name, "%s", js_str(p, "name", ""));
   o->color = (unsigned)js_num(p, "color", 0x1E88E5);
   o->pin = *js_str(p, "pin", "") != 0;
+  /* CUSTOM_FORK: load custom avatar URL (e.g. GitHub raw PNG / Gravatar) for Stremio profiles */
+  snprintf(o->avatar, sizeof o->avatar, "%s", js_str(p, "avatar", ""));
   return 1;
 }
 int sp_current(void) {
@@ -197,6 +199,15 @@ void sp_set_color(int id, unsigned rgb) {
     return;
   cJSON_DeleteItemFromObjectCaseSensitive(r, "color");
   cJSON_AddNumberToObject(r, "color", rgb & 0xFFFFFF);
+  store_set_node("spProfiles", (cJSON *)list());
+}
+void sp_set_avatar(int id, const char *url) { /* CUSTOM_FORK */
+  cJSON *r = find_row(id);
+  if (!r)
+    return;
+  cJSON_DeleteItemFromObjectCaseSensitive(r, "avatar");
+  if (url && *url)
+    cJSON_AddStringToObject(r, "avatar", url);
   store_set_node("spProfiles", (cJSON *)list());
 }
 int sp_pin_check(int id, const char *pin) {

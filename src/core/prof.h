@@ -23,4 +23,5 @@ int prof_remove(int index); /* 1: gone, with its data */
 int prof_pin_set(int index, const char *pin); /* "" or NULL: no PIN. 1: done */
 int prof_rename(int index, const char *name); /* 0: empty, or another profile has that name */
 int prof_color_set(int index, unsigned rgb);
+int prof_avatar_set(int index, const char *url); /* CUSTOM_FORK */
 #endif

@@ -3,6 +3,7 @@
    row to row; switches flip with OK, choices drill in (the settings slide out to the left, the choices come in
    from the right); the accent blobs drift behind (app.c, shared with Search); a key-hint bar at the bottom. */
 #include "core/partyapp.h"
+#include "core/cloudsync.h" /* CUSTOM_FORK */
 #include "core/a11y.h"
 #include "core/seekpreview.h"
 #include "core/subedge.h"
@@ -434,6 +435,12 @@ static const OrdC ORDC[6] = { { "lang", "Audio language", "Language" },
 #define ADDONS_LATER_DS "Counts first when it is on top in Advanced ranking"
 #define ORD_LANGFIRST "lang,res,quality,size,direct,addon"
 static const Opt ASPECT[] = { { "fit", "Original" }, { "fill", "Fill the screen" }, { "zoom", "Zoom" } };
+/* CUSTOM_FORK: seasonal theme options */
+static const Opt SEASONAL_THEMES[] = { { "auto", "Auto (Seasonal)" },
+                                       { "off", "Off" },
+                                       { "christmas", "Christmas" },
+                                       { "newyear", "New Year" },
+                                       { "halloween", "Halloween" } };
 /* the subtitles' size, smallest first; the values are core/subsize.h's ids (0..6 the first sizes, 7.. 10 % steps) */
 static const Opt SIZES[] = { { "0", "72%" },   { "1", "80%" },   { "7", "90%" },   { "2", "100%" }, { "8", "110%" },
                              { "3", "120%" },  { "9", "130%" },  { "4", "140%" },  { "10", "150%" }, { "5", "160%" },
@@ -518,7 +525,7 @@ static Setting playBase[22], playS[23]; /* (and the Trailer row) */
 static Setting subsS[16];
 static Setting audS[5];
 static Setting
-    lookS[13]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher row: 13) */
+    lookS[16]; /* CUSTOM_FORK: room for highQualityArt + seasonalTheme */
 static Setting upcomingBase; /* Upcoming episodes' row */
 static Setting videosBase; /* the Videos tab's switch */
 static Setting tabS[8]; /* (after the six switches: what a channel opens, not on a phone, and the Live TV addon, with
@@ -535,7 +542,7 @@ static Setting keyS[9 + 2 * IPTV_MAX_LISTS + 4];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
 static Setting supS[8];
-static Setting profS[24];
+static Setting profS[28]; /* CUSTOM_FORK: room for Cloud Sync + Avatar URL */
 static const Opt KIDS_AGES[] = {{"0", "0+"}, {"6", "6+"}, {"7", "7+"}, {"10", "10+"},
                                 {"12", "12+"}, {"13", "13+"}, {"14", "14+"}, {"16", "16+"}};
 static Opt liveOpts[ADDONS_MAX + 1];
@@ -1953,6 +1960,7 @@ static int prof_opts(void) {
         if (prof_get(i, &p) && p.index == cur)
           locked = p.pin;
       set_act(&profS[nprof++], "__profrename", "Rename profile", "");
+      set_act(&profS[nprof++], "__profavatar", "Profile avatar URL", "Direct PNG/JPG URL or manage from Web Panel");
       set_s(&profS[nprof++], "__profcolor", "Profile colour", "", PROFCOL, 6, "1E88E5");
       set_act(&profS[nprof++], "__profpin", T(locked ? "Change PIN" : "Set a PIN"),
               T1("For {s}: asked before it opens", "s", prof_name()));
@@ -1969,6 +1977,15 @@ static int prof_opts(void) {
           profS[nprof - 1].raw = 1;
         }
     }
+  }
+  /* CUSTOM_FORK: Private Cloudflare Worker Cloud Sync (profiles, avatars, Trakt keys, themes) */
+  if (cloudsync_connected()) {
+    set_act(&profS[nprof], "__cloudsyncnow", "Cloud Sync: Sync now", cloudsync_status_text());
+    profS[nprof++].raw = 1;
+    set_act(&profS[nprof++], "__cloudsyncoff", "Disconnect Cloud Sync", "");
+  } else {
+    set_act(&profS[nprof++], "__cloudsync", "Connect Cloud Sync",
+            "Pair with your Cloudflare Web Panel (URL#CODE) for profiles, avatars and Trakt");
   }
   int sync = history_service();
   if (sync)
@@ -2184,6 +2201,12 @@ static void build(void) {
   int nlook = 0;
   set_s(&lookS[nlook++], "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20,
         "logo");
+  /* CUSTOM_FORK: high quality RGBA artwork toggle (disables lossy ETC1/ETC2 compression) */
+  set_s(&lookS[nlook++], "highQualityArt", "High quality artwork",
+        "Uncompressed RGBA posters, previews and avatars (restart to apply)", OO, 2, "true");
+  /* CUSTOM_FORK: seasonal themes (Christmas, New Year, Halloween) */
+  set_s(&lookS[nlook++], "seasonalTheme", "Seasonal theme",
+        "Christmas, New Year and Halloween effects (Auto follows the calendar)", SEASONAL_THEMES, 5, "auto");
   if (!form_touch()) /* (a phone's cards are the addons' posters) */
     set_s(&lookS[nlook++], "posterCards", "Poster cards",
           "The posters your addons give, or each title\xe2\x80\x99s wide picture cut to fit the card", POSC, 2,
@@ -2876,6 +2899,8 @@ static void set_val(Setting *o, const char *v, int dir) {
     board_cw_stale();
   if (!strcmp(o->k, "homeMyList"))
     board_invalidate();
+  if (!strcmp(o->k, "highQualityArt"))
+    toast(T("Restart Origin+ to apply artwork quality"), 3500, NULL);
   if (!strcmp(o->k, "reduceMotion") && !strcmp(v, app_system_motion_reduced() ? "true" : "false"))
     store_set("reduceMotion", NULL); /* (the same as the system's: it follows the system again) */
   if (!strcmp(o->k, "reduceMotion"))
@@ -3565,6 +3590,28 @@ static int apply_party(const char *draft) {
   return 1;
 }
 static const TextField partyField = { "Join party", "Party code or invite link", "Join party", KB_TEXT, 1, apply_party };
+/* CUSTOM_FORK: Cloud Sync pairing & manual avatar URL editors */
+static void on_cloudsync_paired(int ok, const char *msg) {
+  toast(msg ? msg : (ok ? "Cloud Sync connected" : "Cloud Sync failed"), 3500, NULL);
+  prof_refresh();
+}
+static int apply_cloudsync(const char *draft) {
+  cloudsync_configure(draft, on_cloudsync_paired);
+  return 1;
+}
+static const TextField cloudSyncField = { "Connect Cloud Sync", "https://origin-sync.your.workers.dev#CODE", "Connect",
+                                          KB_TEXT, 1, apply_cloudsync };
+static int apply_avatar_url(const char *draft) {
+  int cur = prof_current();
+  if (cur > 0) {
+    prof_avatar_set(cur, draft);
+    toast(*draft ? "Profile avatar updated" : "Profile avatar cleared", 2500, NULL);
+    prof_refresh();
+  }
+  return 1;
+}
+static const TextField avatarUrlField = { "Profile avatar URL", "https://raw.githubusercontent.com/.../avatar.png",
+                                          "Save", KB_TEXT, 0, apply_avatar_url };
 /* Live TV playlists: a link in one step; an Xtream login in three (server, username, password), each opened by the
    one before */
 static char xtServer[300], xtUser[130];
@@ -4162,7 +4209,25 @@ static int key(int k) {
         profiles_open_add();
       else if (!strcmp(op->k, "__profrename"))
         profiles_open_rename();
-      else if (!strcmp(op->k, "__profpin"))
+      else if (!strcmp(op->k, "__profavatar")) {
+        NvProfile p;
+        char curAv[400] = "";
+        for (int i = 0; i < prof_count(); i++)
+          if (prof_get(i, &p) && p.index == prof_current())
+            snprintf(curAv, sizeof curAv, "%s", p.avatar);
+        editor_open(&avatarUrlField, curAv);
+      } else if (!strcmp(op->k, "__cloudsync")) {
+        editor_open(&cloudSyncField, store_get("cloudSyncUrl", ""));
+      } else if (!strcmp(op->k, "__cloudsyncnow")) {
+        cloudsync_pull_now(1);
+        if (prof_current() > 0)
+          cloudsync_push_profile_now(prof_current());
+        prof_refresh();
+      } else if (!strcmp(op->k, "__cloudsyncoff")) {
+        cloudsync_disconnect();
+        toast("Cloud Sync disconnected", 2500, NULL);
+        prof_refresh();
+      } else if (!strcmp(op->k, "__profpin"))
         profiles_open_set_pin();
       else if (!strcmp(op->k, "__profpinoff")) {
         prof_pin_set(prof_current(), "");

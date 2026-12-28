@@ -1,10 +1,10 @@
 {
-  "id": "io.github.betterstremio.origin",
+  "id": "io.github.paulovitormartins.origin",
   "version": "0.0.0",
-  "vendor": "Origin",
+  "vendor": "Origin+",
   "type": "native",
   "main": "stremioorigin",
-  "title": "Origin",
+  "title": "Origin+",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "bgColor": "#121214",

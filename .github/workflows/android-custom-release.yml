@@ -1,0 +1,68 @@
+name: Android Custom Release (Origin+)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 3.3.15). Leave blank to use VERSION file."
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK packages
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.2" \
+            "build-tools;37.0.0" \
+            "ndk;30.0.16248370"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build cmake python3-pil nasm
+
+      - name: Restore release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_JKS_B64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_RELEASE_PASS }}
+        run: |
+          mkdir -p "$HOME/origin-build/keys"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$HOME/origin-build/keys/android-release.jks"
+            printf '%s' "$KEYSTORE_PASS" > "$HOME/origin-build/keys/android-release.pass"
+            chmod 600 "$HOME/origin-build/keys/android-release.pass"
+          fi
+
+      - name: Build Android native deps (arm64 + armv7)
+        run: ABIS="arm64-v8a armeabi-v7a" bash tools/android/build-deps.sh
+
+      - name: Build signed Origin+ APKs
+        env:
+          SB_VERSION: ${{ inputs.version }}
+        run: |
+          VER="${SB_VERSION:-$(cat VERSION)}"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          SB_VERSION="$VER" ABIS="arm64-v8a armeabi-v7a" bash tools/android/build-apk.sh --clean
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${VER}" \
+            build/android/apk/*.apk \
+            --title "Origin+ v${VER}" \
+            --notes "Build customizado Origin+ (RGBA sem compressão ETC2, avatares personalizados, Cloud Sync, Trakt por perfil e temas sazonais)." \
+            --latest
