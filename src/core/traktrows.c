@@ -1,6 +1,7 @@
 /* CUSTOM_FORK: Per-profile Trakt tab rows (Watch Next, Watchlist, Watched History, Recommendations, Personal Lists) */
 #include "core/traktrows.h"
 #include "core/history.h"
+#include "core/i18n.h"
 #include "core/json.h"
 #include "core/net.h"
 #include "core/store.h"
@@ -69,17 +70,17 @@ int traktrows_defs(CatalogDef *out, int max) {
   if (!traktrows_available())
     return 0;
   int n = 0;
-  add_def(out, &n, max, "Trakt Continue Watching", "movie", "trakt:playback");
-  add_def(out, &n, max, "Trakt Watch Next (Shows)", "series", "trakt:upnext");
-  add_def(out, &n, max, "Trakt Watchlist \xe2\x80\x94 Movies", "movie", "trakt:watchlist/movies");
-  add_def(out, &n, max, "Trakt Watchlist \xe2\x80\x94 Series", "series", "trakt:watchlist/shows");
-  add_def(out, &n, max, "Trakt History \xe2\x80\x94 Movies", "movie", "trakt:history/movies");
-  add_def(out, &n, max, "Trakt History \xe2\x80\x94 Series", "series", "trakt:history/shows");
-  add_def(out, &n, max, "Trakt For You \xe2\x80\x94 Movies", "movie", "trakt:recommendations/movies");
-  add_def(out, &n, max, "Trakt For You \xe2\x80\x94 Series", "series", "trakt:recommendations/shows");
+  add_def(out, &n, max, T("Trakt Continue Watching"), "movie", "trakt:playback");
+  add_def(out, &n, max, T("Trakt Watch Next (Shows)"), "series", "trakt:upnext");
+  add_def(out, &n, max, T("Trakt Watchlist \xe2\x80\x94 Movies"), "movie", "trakt:watchlist/movies");
+  add_def(out, &n, max, T("Trakt Watchlist \xe2\x80\x94 Series"), "series", "trakt:watchlist/shows");
+  add_def(out, &n, max, T("Trakt History \xe2\x80\x94 Movies"), "movie", "trakt:history/movies");
+  add_def(out, &n, max, T("Trakt History \xe2\x80\x94 Series"), "series", "trakt:history/shows");
+  add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Movies"), "movie", "trakt:recommendations/movies");
+  add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Series"), "series", "trakt:recommendations/shows");
   for (int i = 0; i < nUserLists && n < max; i++) {
     char title[96], url[160];
-    snprintf(title, sizeof title, "Trakt List: %s", userLists[i].name);
+    snprintf(title, sizeof title, "%s", T1("Trakt List: {s}", "s", userLists[i].name));
     snprintf(url, sizeof url, "trakt:list/%s", userLists[i].slug);
     add_def(out, &n, max, title, "movie", url);
   }

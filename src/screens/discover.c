@@ -285,11 +285,11 @@ static void picker_label(int i, char *out, size_t cap) {
   }
   const DiscCat *dc = &D.cats[D.catIdx];
   if (dc->genreReq)
-    snprintf(out, cap, "%s", i < dc->ngenres ? dc->genres[i] : T("All"));
+    snprintf(out, cap, "%s", i < dc->ngenres ? T(dc->genres[i]) : T("All"));
   else if (i == 0)
     snprintf(out, cap, "%s", T("All genres"));
   else
-    snprintf(out, cap, "%s", (i - 1) < dc->ngenres ? dc->genres[i - 1] : "");
+    snprintf(out, cap, "%s", (i - 1) < dc->ngenres ? T(dc->genres[i - 1]) : "");
 }
 
 static void open_picker(void) {
@@ -474,21 +474,22 @@ static void draw(void) {
   float sx = 92.0f, sy = 128.0f, ph = 58.0f, gap = 22.0f;
   float pw[3] = { 240.0f, 520.0f, 320.0f };
   char labels[3][140];
-  snprintf(labels[0], sizeof labels[0], "Type: %s", D.ntypes > 0 ? type_label(D.types[D.typeIdx]) : "—");
+  snprintf(labels[0], sizeof labels[0], "%s: %s", T("Type"), D.ntypes > 0 ? type_label(D.types[D.typeIdx]) : "—");
   if (D.ncats > 0)
     snprintf(labels[1], sizeof labels[1], "%s (%s)", D.cats[D.catIdx].name, D.cats[D.catIdx].addon);
   else
-    snprintf(labels[1], sizeof labels[1], "No catalogs");
+    snprintf(labels[1], sizeof labels[1], "%s", T("No catalogs"));
 
-  char gCur[64] = "All genres";
+  char gCur[64];
+  snprintf(gCur, sizeof gCur, "%s", T("All genres"));
   if (D.ncats > 0) {
     const DiscCat *dc = &D.cats[D.catIdx];
     if (dc->genreReq && dc->ngenres > 0)
-      snprintf(gCur, sizeof gCur, "%s", dc->genres[D.genreIdx < dc->ngenres ? D.genreIdx : 0]);
+      snprintf(gCur, sizeof gCur, "%s", T(dc->genres[D.genreIdx < dc->ngenres ? D.genreIdx : 0]));
     else if (!dc->genreReq && D.genreIdx > 0 && D.genreIdx - 1 < dc->ngenres)
-      snprintf(gCur, sizeof gCur, "%s", dc->genres[D.genreIdx - 1]);
+      snprintf(gCur, sizeof gCur, "%s", T(dc->genres[D.genreIdx - 1]));
   }
-  snprintf(labels[2], sizeof labels[2], "Genre: %s", gCur);
+  snprintf(labels[2], sizeof labels[2], "%s: %s", T("Genre"), gCur);
 
   float x = sx;
   for (int i = 0; i < 3; i++) {
@@ -527,7 +528,7 @@ static void draw(void) {
   if (D.loading && D.items.n == 0) {
     text_draw(T("Loading\xe2\x80\xa6"), SB_W * 0.5f, SB_H * 0.52f, 30, 500, WHITE_A(170), 0, 0, ALIGN_CENTER);
   } else if (D.empty) {
-    text_draw("No titles found for this filter", SB_W * 0.5f, SB_H * 0.52f, 30, 500, WHITE_A(170), 0, 0, ALIGN_CENTER);
+    text_draw(T("No titles found for this filter"), SB_W * 0.5f, SB_H * 0.52f, 30, 500, WHITE_A(170), 0, 0, ALIGN_CENTER);
   } else {
     gfx_clip_push(0, 200.0f, SB_W, SB_H - 200.0f);
     float scroll = D.gridY.v;
@@ -571,7 +572,7 @@ static void draw(void) {
     float dx = SB_W * 0.5f - dw * 0.5f, dy = SB_H * 0.5f - dh * 0.5f;
     gfx_rrect(dx, dy, dw, dh, 24.0f, RGBA(20, 22, 32, 248));
     gfx_ring(dx, dy, dw, dh, 24.0f, 1.5f, WHITE_A(55));
-    const char *hdr = D.pillIdx == 0 ? "Choose type" : D.pillIdx == 1 ? "Choose catalog" : "Choose genre";
+    const char *hdr = D.pillIdx == 0 ? T("Choose type") : D.pillIdx == 1 ? T("Choose catalog") : T("Choose genre");
     text_draw(hdr, dx + 36.0f, dy + 28.0f, 32, 700, WHITE_A(245), 0, dw - 72.0f, ALIGN_LEFT);
 
     int start = 0;

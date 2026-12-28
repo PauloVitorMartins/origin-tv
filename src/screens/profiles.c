@@ -550,17 +550,17 @@ static void draw(void) {
           fy = ph ? bar + PH_TOPBAR / 2 + 12 : 270, fh = ph ? 52 : 92;
     char shown[272];
     snprintf(shown, sizeof shown, "%s|", P.addName);
-    text_draw(P.syncMode ? "Connect Cloud Sync" : (P.rename ? T("Rename profile") : T("Add profile")), SB_W / 2,
+    text_draw(P.syncMode ? T("Connect Cloud Sync") : (P.rename ? T("Rename profile") : T("Add profile")), SB_W / 2,
               ph ? bar - text_line_height(22) / 2.0f : 130, ph ? 22 : 60, 700, WHITE_A(255), -0.5f, ph ? SB_W - 128 : 0,
               ALIGN_CENTER);
     if (P.syncMode)
-      text_draw("Enter 6-digit code from your Web Panel (or URL#CODE)", SB_W / 2,
+      text_draw(T("Enter 6-digit code from your Web Panel (or URL#CODE)"), SB_W / 2,
                 ph ? fy - 24 : fy - 42, ph ? 13 : 24, 500, WHITE_A(170), 0, SB_W - 64, ALIGN_CENTER);
     gfx_rrect(fx, fy, kw, fh, ph ? 12 : 20, WHITE_A(26));
     text_draw(shown, SB_W / 2, fy + fh / 2 - text_line_height(ph ? 18 : 38) / 2, ph ? 18 : 38, 600, WHITE_A(240), 0,
               kw - 40, ALIGN_CENTER);
     if (P.busy || P.err[0])
-      text_draw(P.busy ? (P.syncMode ? "Connecting\xe2\x80\xa6" : T("Adding\xe2\x80\xa6")) : P.err, SB_W / 2,
+      text_draw(P.busy ? (P.syncMode ? T("Connecting\xe2\x80\xa6") : T("Adding\xe2\x80\xa6")) : P.err, SB_W / 2,
                 fy + fh + 14, ph ? 14 : 26, 500, P.busy ? WHITE_A(190) : RGB(0xff, 0x9a, 0x9a), 0, SB_W - 32,
                 ALIGN_CENTER);
     if (!ph)
@@ -611,10 +611,10 @@ static void draw(void) {
       gfx_rrect(bx, by, bw, bh, 34, P.syncBtn ? WHITE_A(240) : WHITE_A(24));
       if (!P.syncBtn)
         gfx_ring(bx, by, bw, bh, 34, 2, WHITE_A(70));
-      text_draw(conn ? "Sync Cloud Profiles" : "Connect Cloud Sync", SB_W / 2,
+      text_draw(conn ? T("Sync Cloud Profiles") : T("Connect Cloud Sync"), SB_W / 2,
                 by + bh / 2 - text_line_height(26) / 2, 26, 600, P.syncBtn ? RGB(10, 10, 16) : WHITE_A(230), 0,
                 bw - 40, ALIGN_CENTER);
-      text_draw(conn ? cloudsync_status_text() : "Optional: pair with your 6-digit code to load cloud profiles & avatars",
+      text_draw(conn ? cloudsync_status_text() : T("Optional: pair with your 6-digit code to load cloud profiles & avatars"),
                 SB_W / 2, by + bh + 16, 20, 400, WHITE_A(135), 0, 960, ALIGN_CENTER);
       if (P.open)
         hit_add(bx, by, bw, bh, h_sync_foc, h_sync_act, 0, 0);

@@ -13,5 +13,6 @@ void cloudsync_configure(const char *input, void (*done)(int ok, const char *msg
 void cloudsync_disconnect(void);
 int cloudsync_connected(void);
 const char *cloudsync_status_text(void);
+int cloudsync_save_trakt_app(const char *client_id, const char *client_secret);
 
 #endif

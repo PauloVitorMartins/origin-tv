@@ -506,7 +506,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "blue", "Blue" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
-#define NCAT 18 /* CUSTOM_FORK: dedicated Profiles & Cloud Sync category separate from Stremio Account */
+#define NCAT 19 /* CUSTOM_FORK: separate Profiles, Trakt & Cloud Sync, and Stremio Account categories */
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_ADDONS, AB_N };
@@ -543,7 +543,8 @@ static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
 static Setting supS[8];
 static Setting acctInfoS[6]; /* CUSTOM_FORK: Stremio/Nuvio account only */
-static Setting profS[28]; /* CUSTOM_FORK: dedicated Profiles, Avatars, Cloud Sync & Trakt per profile */
+static Setting traktSyncS[8]; /* CUSTOM_FORK: dedicated Trakt per profile & Cloud Sync category */
+static Setting profS[24]; /* CUSTOM_FORK: dedicated Profiles, Avatars & PINs category */
 static const Opt KIDS_AGES[] = {{"0", "0+"}, {"6", "6+"}, {"7", "7+"}, {"10", "10+"},
                                 {"12", "12+"}, {"13", "13+"}, {"14", "14+"}, {"16", "16+"}};
 static Opt liveOpts[ADDONS_MAX + 1];
@@ -1943,6 +1944,41 @@ static int acct_info_opts(void) { /* CUSTOM_FORK: Account-only section (Stremio/
   }
   return n;
 }
+static int trakt_sync_opts(void) { /* CUSTOM_FORK: clean, intuitive Trakt (per profile) + Cloud Sync page */
+  int n = 0;
+  int sync = history_service();
+  int reg = history_registered(HISTORY_TRAKT);
+  const char *pnm = prof_name();
+  if (sync == HISTORY_TRAKT) {
+    set_act(&traktSyncS[n], "__historyOff",
+            *pnm ? T1("Trakt connected ({s})", "s", pnm) : T("Trakt connected"),
+            T("Trakt tab active on the top bar. Press OK to disconnect this profile"));
+    traktSyncS[n++].raw = 1;
+  } else if (sync == HISTORY_SIMKL) {
+    set_act(&traktSyncS[n++], "__historyOff", "Disconnect Simkl", "");
+  } else {
+    set_act(&traktSyncS[n], "__historyTrakt",
+            *pnm ? T1("Connect Trakt ({s})", "s", pnm) : T("Connect Trakt"),
+            reg ? T("Opens QR code at trakt.tv/activate (Watch Next, lists & history for this profile)")
+                : T("Press OK to configure Trakt Client ID & Secret, or pair Cloud Sync below"));
+    traktSyncS[n++].raw = 1;
+  }
+  set_act(&traktSyncS[n++], "__traktapp", "Trakt API keys",
+          reg ? "Configured — press OK to update Client ID & Secret"
+              : "Not configured — enter Client ID & Secret from trakt.tv/oauth/applications");
+  if (!acct_is_nuvio() && sb_signed_in()) {
+    if (cloudsync_connected()) {
+      set_act(&traktSyncS[n], "__cloudsyncnow", T("Cloud Sync: Sync now"), cloudsync_status_text());
+      traktSyncS[n++].raw = 1;
+      set_act(&traktSyncS[n++], "__cloudsyncoff", "Disconnect Cloud Sync",
+              "Stops syncing profiles, avatars and Trakt API keys with your Web Panel");
+    } else {
+      set_act(&traktSyncS[n++], "__cloudsync", "Connect Cloud Sync",
+              "Enter the 6-digit code from your Web Panel to sync profiles, avatars & Trakt keys");
+    }
+  }
+  return n;
+}
 static int prof_opts(void) {
   int nprof = 0;
   if (acct_is_nuvio()) {
@@ -1951,15 +1987,7 @@ static int prof_opts(void) {
           "Off: straight into the last profile", OO, 2, "true");
     if (prof_current() > 0 && !form_touch())
       nprof = kids_options(nprof, 1);
-  } else if (sb_signed_in()) { /* CUSTOM_FORK: Origin+ Profiles & Cloud Sync (isolated history, Trakt, recs & prefs per profile) */
-    if (cloudsync_connected()) {
-      set_act(&profS[nprof], "__cloudsyncnow", "Cloud Sync: Sync now", cloudsync_status_text());
-      profS[nprof++].raw = 1;
-      set_act(&profS[nprof++], "__cloudsyncoff", "Disconnect Cloud Sync", "");
-    } else {
-      set_act(&profS[nprof++], "__cloudsync", "Connect Cloud Sync",
-              "Enter 6-digit code from your Web Panel to sync profiles, avatars & Trakt");
-    }
+  } else if (sb_signed_in()) { /* CUSTOM_FORK: clean Profiles-only page (Trakt & Cloud Sync live in their own category) */
     int np = prof_count(), cur = prof_current();
     if (np) {
       set_act(&profS[nprof++], "__profiles", "Switch profile", "See who\xe2\x80\x99s watching");
@@ -1995,35 +2023,24 @@ static int prof_opts(void) {
         }
     }
   }
-  int sync = history_service();
-  const char *pnm = prof_name();
-  static char traktLbl[96], simklLbl[96];
-  snprintf(traktLbl, sizeof traktLbl, *pnm ? "Connect Trakt (%s)" : "Connect Trakt", pnm);
-  snprintf(simklLbl, sizeof simklLbl, *pnm ? "Connect Simkl (%s)" : "Connect Simkl", pnm);
-  if (sync)
-    set_act(&profS[nprof++], "__historyOff", "Disconnect watch history", sync == HISTORY_TRAKT ? "Trakt" : "Simkl");
-  else {
-    if (history_registered(HISTORY_TRAKT)) {
-      set_act(&profS[nprof], "__historyTrakt", traktLbl, "Separate Trakt sync for this profile");
-      profS[nprof++].raw = 1;
-    }
-    if (history_registered(HISTORY_SIMKL)) {
-      set_act(&profS[nprof], "__historySimkl", simklLbl, "Separate Simkl sync for this profile");
-      profS[nprof++].raw = 1;
-    }
-  }
   return nprof;
 }
-static void prof_refresh(void) { /* the profiles changed: the Account page's rows again */
+static void prof_refresh(void) { /* the profiles or Trakt/Cloud Sync changed: refresh both pages */
   traktrows_forget(); /* CUSTOM_FORK */
   board_trakt_stale(); /* CUSTOM_FORK */
   topnav_relayout(); /* CUSTOM_FORK */
   int pc = cat_of(profS);
-  if (pc < 0)
-    return;
-  cats[pc].n = prof_opts();
-  if (S.cat == pc && S.idx >= cats[pc].n)
-    S.idx = cats[pc].n - 1;
+  if (pc >= 0) {
+    cats[pc].n = prof_opts();
+    if (S.cat == pc && S.idx >= cats[pc].n && cats[pc].n > 0)
+      S.idx = cats[pc].n - 1;
+  }
+  int tc = cat_of(traktSyncS);
+  if (tc >= 0) {
+    cats[tc].n = trakt_sync_opts();
+    if (S.cat == tc && S.idx >= cats[tc].n && cats[tc].n > 0)
+      S.idx = cats[tc].n - 1;
+  }
   S.dirty = 1;
 }
 static void prof_remove_asked(int yes, void *ud) {
@@ -2324,6 +2341,7 @@ static void build(void) {
   set_act(&acctS[0], "__logout", "Log out", S.acct);
   acctS[0].raw = 1;
   int nacct = acct_info_opts();
+  int ntrakt = trakt_sync_opts();
   int nprof = prof_opts();
   int nab = about_opts();
   /* grouped by task: what you watch, what the screens look like, account and system; Log out on its own, last */
@@ -2344,7 +2362,8 @@ static void build(void) {
       rowsPg[ROWS_CATALOGUE].n, 0 },
     { "Screens", "Search", "ph_search", "Where the results come from, and their language", NULL, searchS, nsearch, 0 },
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
-    { "Account and system", "Profiles & Sync", "set_acct", "Profiles, avatars, Cloud Sync & Trakt", NULL, profS, nprof, 0 },
+    { "Account and system", "Profiles", "set_acct", "Switch, add, rename, avatars & PINs", NULL, profS, nprof, 0 },
+    { "Account and system", "Trakt & Cloud Sync", "set_keys", "Connect Trakt per profile & Cloud Sync", NULL, traktSyncS, ntrakt, 0 },
     { "Account and system", "Stremio Account", "set_acct", "Your Stremio account & addon sync", NULL, acctInfoS, nacct, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
     { "Account and system", "Keys", "set_keys", "Titles in your language, ratings and reviews", "keys", keyS, nk, 0 },
@@ -3612,22 +3631,55 @@ static int apply_party(const char *draft) {
   return 1;
 }
 static const TextField partyField = { "Join party", "Party code or invite link", "Join party", KB_TEXT, 1, apply_party };
-/* CUSTOM_FORK: Cloud Sync pairing & manual avatar URL editors */
+/* CUSTOM_FORK: Cloud Sync pairing, Trakt API 2-step setup & manual avatar URL editors */
+static char traktDraftId[160];
+static int traktConnectAfter;
+static int apply_trakt_secret(const char *draft) {
+  if (!*draft) {
+    toast(T("Enter the Trakt Client Secret"), 3000, NULL);
+    return 0;
+  }
+  if (!cloudsync_save_trakt_app(traktDraftId, draft)) {
+    toast(T("Could not save Trakt API keys"), 3000, NULL);
+    return 0;
+  }
+  memset(traktDraftId, 0, sizeof traktDraftId);
+  toast(T("Trakt API keys saved!"), 2500, NULL);
+  prof_refresh();
+  if (traktConnectAfter) {
+    traktConnectAfter = 0;
+    history_connect(HISTORY_TRAKT, prof_refresh);
+  }
+  return 1;
+}
+static const TextField traktSecretField = { "Trakt Client Secret", "Paste Client Secret from trakt.tv/oauth/applications",
+                                            "Save", KB_SECRET, 0, apply_trakt_secret };
+static int apply_trakt_id(const char *draft) {
+  if (!*draft) {
+    toast(T("Enter the Trakt Client ID"), 3000, NULL);
+    return 0;
+  }
+  snprintf(traktDraftId, sizeof traktDraftId, "%s", draft);
+  editorNext = &traktSecretField;
+  return 1;
+}
+static const TextField traktIdField = { "Trakt Client ID", "Paste Client ID from trakt.tv/oauth/applications",
+                                        "Next", KB_TEXT, 0, apply_trakt_id };
 static void on_cloudsync_paired(int ok, const char *msg) {
-  toast(msg ? msg : (ok ? "Cloud Sync connected" : "Cloud Sync failed"), 3500, NULL);
+  toast(msg ? T(msg) : T(ok ? "Cloud Sync connected" : "Cloud Sync failed"), 3500, NULL);
   prof_refresh();
 }
 static int apply_cloudsync(const char *draft) {
   cloudsync_configure(draft, on_cloudsync_paired);
   return 1;
 }
-static const TextField cloudSyncField = { "Connect Cloud Sync", "https://origin-sync.your.workers.dev#CODE", "Connect",
+static const TextField cloudSyncField = { "Connect Cloud Sync", "6-digit code from your Web Panel", "Connect",
                                           KB_TEXT, 1, apply_cloudsync };
 static int apply_avatar_url(const char *draft) {
   int cur = prof_current();
   if (cur > 0) {
     prof_avatar_set(cur, draft);
-    toast(*draft ? "Profile avatar updated" : "Profile avatar cleared", 2500, NULL);
+    toast(T(*draft ? "Profile avatar updated" : "Profile avatar cleared"), 2500, NULL);
     prof_refresh();
   }
   return 1;
@@ -4188,10 +4240,25 @@ static int key(int k) {
       if (!strcmp(op->k, "__historyOff")) {
         history_disconnect();
         prof_refresh();
+        toast(T("Trakt disconnected for this profile"), 2500, NULL);
         return 1;
       }
-      if (!strcmp(op->k, "__historyTrakt") || !strcmp(op->k, "__historySimkl")) {
-        history_connect(!strcmp(op->k, "__historyTrakt") ? HISTORY_TRAKT : HISTORY_SIMKL, prof_refresh);
+      if (!strcmp(op->k, "__historyTrakt")) { /* CUSTOM_FORK: always available — guides through API keys if needed */
+        if (history_registered(HISTORY_TRAKT)) {
+          history_connect(HISTORY_TRAKT, prof_refresh);
+        } else {
+          traktConnectAfter = 1;
+          editor_open(&traktIdField, "");
+        }
+        return 1;
+      }
+      if (!strcmp(op->k, "__traktapp")) {
+        traktConnectAfter = 0;
+        editor_open(&traktIdField, "");
+        return 1;
+      }
+      if (!strcmp(op->k, "__historySimkl")) {
+        history_connect(HISTORY_SIMKL, prof_refresh);
         return 1;
       }
       if (!strcmp(op->k, "__trakt")) {
@@ -4239,7 +4306,7 @@ static int key(int k) {
             snprintf(curAv, sizeof curAv, "%s", p.avatar);
         editor_open(&avatarUrlField, curAv);
       } else if (!strcmp(op->k, "__cloudsync")) {
-        editor_open(&cloudSyncField, store_get("cloudSyncUrl", ""));
+        editor_open(&cloudSyncField, "");
       } else if (!strcmp(op->k, "__cloudsyncnow")) {
         cloudsync_pull_now(1);
         if (prof_current() > 0)
@@ -4247,7 +4314,7 @@ static int key(int k) {
         prof_refresh();
       } else if (!strcmp(op->k, "__cloudsyncoff")) {
         cloudsync_disconnect();
-        toast("Cloud Sync disconnected", 2500, NULL);
+        toast(T("Cloud Sync disconnected"), 2500, NULL);
         prof_refresh();
       } else if (!strcmp(op->k, "__profpin"))
         profiles_open_set_pin();

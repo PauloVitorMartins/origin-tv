@@ -1,6 +1,7 @@
 /* CUSTOM_FORK: Private Cloudflare Worker Cloud Sync for Stremio profiles, custom avatars, Trakt keys, and themes */
 #include "core/cloudsync.h"
 #include "core/app.h"
+#include "core/i18n.h"
 #include "core/json.h"
 #include "core/net.h"
 #include "core/prof.h"
@@ -41,8 +42,27 @@ int cloudsync_connected(void) {
 
 const char *cloudsync_status_text(void) {
   if (!cloudsync_connected())
-    return "Not connected (pair with your Cloudflare Web Panel)";
-  return CS.status[0] ? CS.status : "Connected";
+    return T("Not connected (pair with your Web Panel)");
+  return CS.status[0] ? CS.status : T("Connected");
+}
+
+int cloudsync_save_trakt_app(const char *cid, const char *sec) {
+  if (!cid || !*cid || !sec || !*sec)
+    return 0;
+  cJSON *obj = cJSON_CreateObject();
+  if (!obj)
+    return 0;
+  cJSON_AddStringToObject(obj, "trakt_client_id", cid);
+  cJSON_AddStringToObject(obj, "trakt_client_secret", sec);
+  char *out = cJSON_PrintUnformatted(obj);
+  cJSON_Delete(obj);
+  if (!out)
+    return 0;
+  char path[1440];
+  snprintf(path, sizeof path, "%s/history-apps.json", store_data_dir());
+  int ok = store_write_atomic(path, out, strlen(out));
+  free(out);
+  return ok;
 }
 
 /* Write Trakt app credentials delivered privately by the user's Cloudflare Worker into history-apps.json
@@ -54,19 +74,7 @@ static void apply_trakt_credentials(const cJSON *trakt) {
   const char *sec = js_str(trakt, "client_secret", "");
   if (!*cid || !*sec)
     return;
-  cJSON *obj = cJSON_CreateObject();
-  if (!obj)
-    return;
-  cJSON_AddStringToObject(obj, "trakt_client_id", cid);
-  cJSON_AddStringToObject(obj, "trakt_client_secret", sec);
-  char *out = cJSON_PrintUnformatted(obj);
-  cJSON_Delete(obj);
-  if (!out)
-    return;
-  char path[1440];
-  snprintf(path, sizeof path, "%s/history-apps.json", store_data_dir());
-  store_write_atomic(path, out, strlen(out));
-  free(out);
+  cloudsync_save_trakt_app(cid, sec);
 }
 
 static unsigned parse_hex_color(const char *s, unsigned fallback) {
