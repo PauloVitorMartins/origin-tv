@@ -10,6 +10,7 @@
 #include "core/stremio.h"
 #include "core/store.h"
 #include "core/tmdb.h"
+#include "core/trakt.h" /* CUSTOM_FORK: sync Trakt Reviews Client ID automatically */
 #include "core/traktrows.h"
 #include "screens/board.h"
 #include "screens/player.h"
@@ -68,16 +69,18 @@ int cloudsync_save_trakt_app(const char *cid, const char *sec) {
   return ok;
 }
 
-/* Write Trakt app credentials delivered privately by the user's Cloudflare Worker into history-apps.json
-   so upstream src/core/history.c enables per-profile Connect Trakt with zero secrets in the APK! */
+/* Write Trakt app credentials delivered privately by the user's Cloudflare Worker:
+   1) Always pass client_id to trakt_key_offer() so Trakt Reviews & Ratings work automatically on all TVs (even for PKCE apps with no client_secret!).
+   2) Also write history-apps.json when client_secret is present for legacy device-code sign-in. */
 static void apply_trakt_credentials(const cJSON *trakt) {
   if (!cJSON_IsObject(trakt))
     return;
   const char *cid = js_str(trakt, "client_id", "");
   const char *sec = js_str(trakt, "client_secret", "");
-  if (!*cid || !*sec)
-    return;
-  cloudsync_save_trakt_app(cid, sec);
+  if (*cid)
+    trakt_key_offer(cid, 1);
+  if (*cid && *sec)
+    cloudsync_save_trakt_app(cid, sec);
 }
 
 static unsigned parse_hex_color(const char *s, unsigned fallback) {
@@ -320,12 +323,28 @@ static void push_profile(int profileId, int force) {
   else
     cJSON_AddNullToObject(payload, "watchHistoryGrant");
   const char *prefKeys[] = {
-    "recsLang1",    "recsLang2",   "recsOn",           "recsNoAnime",   "recsRegion",   "accent",
-    "subsLang",     "subsLang2",   "subsSize",         "subsPos",       "subsColor",    "subsBg",
-    "subsForced",   "defaultAudioTrack", "forceOrigAudio", "autoPlayNext", "skipIntro", "skipRecap",
-    "prefRes",      "homeMyList",  "homeLayout",       "posterCards",   "cwCards",      "heroSource",
-    "discoverTab",  "showsTab",    "moviesTab",        "animeTab",      "catalogueTab", "liveTab",
-    "videosTab",    "inheritStremioAddons"
+    /* Recommendations & language */
+    "recsOn", "recsPaused", "recsHideCinema", "recsNoAnime", "recsRegion",
+    "recsLang1", "recsLang2", "recsLang3", "recsLang4", "recsLang5", "recsLang6", "recsLang7", "recsLang8",
+    /* Subtitles (complete set matching settings.c!) */
+    "subsLang", "subsLang2", "subtitleSize", "subsPos", "subsColor", "subsBgStyle", "subsEdge", "subsFont",
+    "subsOpacity", "subsOutlineColor", "subsHdrOpacity", "subsAssStyle", "subsAutoSync", "subsFileFirst",
+    "subsForced", "subsOpenSubtitles", "subsProvider", "subsShown",
+    /* Audio */
+    "defaultAudioTrack", "enableDefaultAudioTrack", "forceOrigAudio", "audioStereo", "dtsMode", "truehdMode",
+    /* Player & playback */
+    "seekStep", "instantSeek", "seekPreview", "bingeWatch", "enableNextVideo", "autoSkipIntro", "bufferAhead",
+    "aspectMode", "matchFrameRate", "dvPrefer", "dv5Convert", "dv7Convert", "holdToBoost", "sleepTimer",
+    "externalPlayer", "pictureInPicture", "pipAuto", "autoBest", "autoBestMode", "autoBestNoLang",
+    "autoBestOrder", "autoBestWait", "preserveAddonOrder", "prefRes", "prefQuality", "prefStreamType",
+    "streamOnly", "ownConnectionFirst",
+    /* Interface, Home & Tabs */
+    "uiLang", "uiScale", "uiSound", "uiSoundVol", "screenFit", "accent", "highQualityArt", "seasonalTheme",
+    "homeLayout", "homeMyList", "homeCollections", "heroSource", "posterCards", "posterShine", "cwCards",
+    "cwUpcoming", "cardDelay", "cardGrow", "bgTrailer", "bgTrailerVol", "bgAudio", "trailerLang",
+    "reduceMotion", "ssDelay", "iconTitle", "titleHide", "watchNextRow", "askProfile", "updAuto",
+    "discoverTab", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab",
+    "inheritStremioAddons", "addonMeta", "liveAddon", "liveOpen", "searchFrom", "sugLang"
   };
   cJSON *prefs = cJSON_CreateObject();
   if (prefs) {

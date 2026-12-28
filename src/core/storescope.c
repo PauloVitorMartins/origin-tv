@@ -381,11 +381,14 @@ static const char *const SEEN_KEYS[] = {
   "addonMeta",               "videosTab",      "cwUpcoming",
   /* CUSTOM_FORK: full per-profile isolation for preferences, subtitles, audio, playback, recommendations & accent */
   "recsPaused",              "recsHideCinema", "recsRegion",    "accent",           "posterCards",
-  "cwCards",                 "subsLang",       "subsLang2",     "subsSize",         "subsPos",
-  "subsColor",               "subsBg",         "subsFont",      "subsEdge",         "subsBold",
-  "subsOpacity",             "subsForced",     "subsProvider",  "defaultAudioTrack","enableDefaultAudioTrack",
-  "forceOrigAudio",          "autoPlayNext",   "skipIntro",     "skipRecap",        "prefRes",
-  "prefQuality",             "prefStreamType", "streamOnly"
+  "cwCards",                 "subsLang",       "subsLang2",     "subtitleSize",     "subsPos",
+  "subsColor",               "subsBgStyle",    "subsFont",      "subsEdge",         "subsOutlineColor",
+  "subsOpacity",             "subsHdrOpacity", "subsAssStyle",  "subsAutoSync",     "subsFileFirst",
+  "subsForced",              "subsProvider",   "subsShown",     "subsOpenSubtitles",
+  "defaultAudioTrack",       "enableDefaultAudioTrack",         "forceOrigAudio",   "bingeWatch",
+  "enableNextVideo",         "autoSkipIntro",  "seekStep",      "instantSeek",      "seekPreview",
+  "aspectMode",              "bufferAhead",    "prefRes",       "prefQuality",      "prefStreamType",
+  "streamOnly",              "autoBest",       "autoBestMode",  "preserveAddonOrder"
 };
 static int seen_key(const char *k) {
   for (unsigned i = 0; k && i < sizeof SEEN_KEYS / sizeof *SEEN_KEYS; i++) {

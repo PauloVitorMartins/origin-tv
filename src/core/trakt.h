@@ -8,6 +8,7 @@ void trakt_init(void); /* after store_init; otherwise done on first use */
 int trakt_has_key(void); /* the built-in id or the user's */
 int trakt_builtin(void); /* this build carries the app's own id: nobody needs to add one */
 void trakt_key_clear(void); /* "Remove the Trakt id" */
+void trakt_key_offer(const char *raw, int persist); /* CUSTOM_FORK: sync Trakt Reviews client_id from Cloud Sync */
 unsigned trakt_generation(void); /* bumps when the id comes or goes: what was fetched without it is asked again */
 /* a GET of api.trakt.tv<path> with the id's headers, the answer on the main thread; 0 when there is no id */
 unsigned trakt_request(const char *path, NetCb cb, void *ud);

@@ -115,6 +115,21 @@ void trakt_key_clear(void) {
   key[0] = 0;
   gen++;
 }
+void trakt_key_offer(const char *raw, int persist) { /* CUSTOM_FORK: populate Trakt Reviews client_id from Cloud Sync */
+  if (!inited)
+    trakt_init();
+  drain();
+  if (!raw || !*raw)
+    return;
+  char k[80];
+  strip_ws(raw, k, sizeof k);
+  if (!key_ok(k) || !strcmp(key, k))
+    return;
+  snprintf(key, sizeof key, "%s", k);
+  if (persist && keyPath[0])
+    write_file(keyPath, k, strlen(k));
+  gen++;
+}
 unsigned trakt_generation(void) {
   drain();
   return gen;
