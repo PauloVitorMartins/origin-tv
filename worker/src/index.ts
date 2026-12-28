@@ -172,7 +172,7 @@ function renderPanelHtml(repo: string): string {
         <button onclick="genPair()">Gerar código de 6 dígitos (15 min)</button>
         <span id="pairOut" class="pill hidden"></span>
       </div>
-      <p class="sub" style="margin:8px 0 0">No Origin+ da TV, vá em <b>Settings → Account → Connect Cloud Sync</b> e digite exatamente o endereço acima.</p>
+      <p class="sub" style="margin:8px 0 0">No Origin+ da TV, clique em <b>Connect Cloud Sync</b> na tela <b>Quem está assistindo?</b> e digite apenas esse <b>código de 6 dígitos</b>.</p>
     </div>
 
     <div class="card">
@@ -297,10 +297,12 @@ async function saveAll(){
 async function genPair(){
   const r = await api('/api/admin/pair-code', {method:'POST'});
   const el = document.getElementById('pairOut');
-  el.textContent = location.origin + '#' + r.code;
+  el.textContent = r.code;
+  el.style.fontSize = '24px';
+  el.style.letterSpacing = '4px';
   el.classList.remove('hidden');
-  navigator.clipboard?.writeText(el.textContent).catch(()=>{});
-  toast('Código copiado!');
+  navigator.clipboard?.writeText(r.code).catch(()=>{});
+  toast('Código copiado: ' + r.code + ' — digite só ele na TV!');
 }
 
 async function loadGhGallery(){

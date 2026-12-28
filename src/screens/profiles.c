@@ -1,6 +1,7 @@
 /* "Who's watching?" (see profiles.h). At launch it sits over a Home already built for the last profile, so choosing
    that one again costs one press and nothing else; another profile comes back from this device's kept copy. */
 #include "core/kids.h"
+#include "core/cloudsync.h" /* CUSTOM_FORK */
 #include "core/kidslock.h"
 #include "core/stprof.h"
 #include "core/recs.h"
@@ -40,8 +41,8 @@
 #define MAXP 8
 static struct {
   int open, was, mode, idx, pinMode, addMode, pad, busy;
-  int direct, setPin, rename; /* opened straight on the add form, or on the pad that chooses the PIN (Settings) */
-  char addName[24];
+  int direct, setPin, rename, syncMode, syncBtn; /* CUSTOM_FORK: syncMode (6-digit Cloud Sync pair) & syncBtn (focus on Cloud Sync pill) */
+  char addName[256];
   Osk osk;
   double at, outAt;
   char pin[12], pinFirst[12], err[96]; /* pinFirst: the PIN being chosen, typed once and waiting to be typed again */
@@ -148,7 +149,42 @@ static void on_added(int ok, const char *err, void *ud) {
     if (prof_get(i, &p) && !strcasecmp(p.name, P.addName))
       P.idx = i;
 }
+static void on_sync_paired(int ok, const char *msg) { /* CUSTOM_FORK */
+  P.busy = 0;
+  if (!P.open || !P.syncMode)
+    return;
+  if (!ok) {
+    snprintf(P.err, sizeof P.err, "%s", msg ? msg : "Cloud Sync failed");
+    return;
+  }
+  P.syncMode = 0;
+  P.addMode = 0;
+  P.syncBtn = 0;
+  P.idx = 0;
+  P.err[0] = 0;
+  osk_close(&P.osk);
+  if (osk_system())
+    nkb_close();
+  toast(msg ? msg : "Cloud Sync connected!", 3000, NULL);
+}
+static void sync_open(void) { /* CUSTOM_FORK */
+  if (cloudsync_connected()) {
+    cloudsync_pull_now(1);
+    return;
+  }
+  P.syncMode = 1;
+  P.addMode = 1;
+  P.addName[0] = 0;
+  P.err[0] = 0;
+  if (osk_system()) {
+    osk_system_open(P.addName, KB_TEXT);
+    return;
+  }
+  osk_open(&P.osk);
+  P.osk.shift = 1;
+}
 static void add_open(void) {
+  P.syncMode = 0;
   P.addMode = 1;
   P.addName[0] = 0;
   P.err[0] = 0;
@@ -163,6 +199,15 @@ static void add_submit(void) {
   size_t n = strlen(P.addName);
   while (n && P.addName[n - 1] == ' ')
     P.addName[--n] = 0;
+  if (P.syncMode) { /* CUSTOM_FORK: pair Cloud Sync with 6-digit code or URL#CODE */
+    if (!n) {
+      snprintf(P.err, sizeof P.err, "%s", "Enter 6-digit code");
+      return;
+    }
+    P.busy = 1;
+    cloudsync_configure(P.addName, on_sync_paired);
+    return;
+  }
   if (!n) {
     snprintf(P.err, sizeof P.err, "%s", T("Enter a name"));
     return;
@@ -265,6 +310,7 @@ static int key(int k) {
       return 1;
     if (k == K_BACK && (!P.addName[0] || osk_system() || !P.osk.open)) { /* (no keys drawn: Escape cancels) */
       P.addMode = 0;
+      P.syncMode = 0;
       P.err[0] = 0;
       osk_close(&P.osk);
       if (osk_system())
@@ -275,7 +321,7 @@ static int key(int k) {
     }
     if (osk_system()) {
       if (k == K_OK && nkb_on() && !SDL_IsTextInputActive() && (!P.addName[0] || P.err[0]))
-        osk_system_open(P.addName, KB_NAME); /* OK reopens the field after a validation or server error. */
+        osk_system_open(P.addName, P.syncMode ? KB_TEXT : KB_NAME); /* OK reopens the field after a validation or server error. */
       else if (k == K_OK) {
         if (nkb_on())
           nkb_close();
@@ -292,7 +338,7 @@ static int key(int k) {
     } /* a keyboard's Enter: done (a click types the key under it) */
 #endif
     P.err[0] = 0;
-    if (osk_key(&P.osk, k, P.addName, 21) == 2)
+    if (osk_key(&P.osk, k, P.addName, P.syncMode ? sizeof P.addName - 1 : 21) == 2)
       add_submit();
     return 1;
   }
@@ -320,7 +366,20 @@ static int key(int k) {
     return 1;
   }
   int n = tile_count();
-  if (k == K_LEFT && P.idx > 0)
+  if (P.idx >= n && n > 0)
+    P.idx = n - 1;
+  if (P.syncBtn) { /* CUSTOM_FORK: Cloud Sync button below profiles */
+    if (k == K_UP)
+      P.syncBtn = 0;
+    else if (k == K_OK)
+      sync_open();
+    else if (k == K_BACK)
+      P.syncBtn = 0;
+    return 1;
+  }
+  if (k == K_DOWN && prof_local())
+    P.syncBtn = 1;
+  else if (k == K_LEFT && P.idx > 0)
     P.idx--;
   else if (k == K_RIGHT && P.idx < n - 1)
     P.idx++;
@@ -343,13 +402,28 @@ static void tick(float dt) {
   osk_tick(&P.osk, dt);
   float a = dt * 14 > 1 ? 1 : dt * 14;
   for (int i = 0; i < MAXP; i++)
-    P.foc[i] += ((i == P.idx && !P.pinMode ? 1.0f : 0.0f) - P.foc[i]) * a;
+    P.foc[i] += ((i == P.idx && !P.pinMode && !P.syncBtn ? 1.0f : 0.0f) - P.foc[i]) * a;
+}
+static void h_sync_foc(int a, int b) { /* CUSTOM_FORK */
+  (void)a;
+  (void)b;
+  if (!P.pinMode && !P.addMode)
+    P.syncBtn = 1;
+}
+static void h_sync_act(int a, int b) { /* CUSTOM_FORK */
+  (void)a;
+  (void)b;
+  if (P.open && !P.pinMode && !P.addMode) {
+    P.syncBtn = 1;
+    sync_open();
+  }
 }
 static void h_foc(int i, int b) {
   (void)b;
-  if (!P.pinMode)
+  if (!P.pinMode) {
+    P.syncBtn = 0;
     P.idx = i;
-  else
+  } else
     P.pad = i;
 }
 static void h_back(int a, int b) {
@@ -474,16 +548,21 @@ static void draw(void) {
     float bar = phone_top_inset() + PH_TOPBAR / 2; /* (a phone: the title in the bar beside the way back) */
     float kw = ph ? fminf(SB_W - 32, 440) : 10 * 76 + 9 * 8, fx = SB_W / 2 - kw / 2,
           fy = ph ? bar + PH_TOPBAR / 2 + 12 : 270, fh = ph ? 52 : 92;
-    char shown[32];
+    char shown[272];
     snprintf(shown, sizeof shown, "%s|", P.addName);
-    text_draw(P.rename ? T("Rename profile") : T("Add profile"), SB_W / 2, ph ? bar - text_line_height(22) / 2.0f : 130,
-              ph ? 22 : 60, 700, WHITE_A(255), -0.5f, ph ? SB_W - 128 : 0, ALIGN_CENTER);
+    text_draw(P.syncMode ? "Connect Cloud Sync" : (P.rename ? T("Rename profile") : T("Add profile")), SB_W / 2,
+              ph ? bar - text_line_height(22) / 2.0f : 130, ph ? 22 : 60, 700, WHITE_A(255), -0.5f, ph ? SB_W - 128 : 0,
+              ALIGN_CENTER);
+    if (P.syncMode)
+      text_draw("Enter 6-digit code from your Web Panel (or URL#CODE)", SB_W / 2,
+                ph ? fy - 24 : fy - 42, ph ? 13 : 24, 500, WHITE_A(170), 0, SB_W - 64, ALIGN_CENTER);
     gfx_rrect(fx, fy, kw, fh, ph ? 12 : 20, WHITE_A(26));
     text_draw(shown, SB_W / 2, fy + fh / 2 - text_line_height(ph ? 18 : 38) / 2, ph ? 18 : 38, 600, WHITE_A(240), 0,
               kw - 40, ALIGN_CENTER);
     if (P.busy || P.err[0])
-      text_draw(P.busy ? T("Adding\xe2\x80\xa6") : P.err, SB_W / 2, fy + fh + 14, ph ? 14 : 26, 500,
-                P.busy ? WHITE_A(190) : RGB(0xff, 0x9a, 0x9a), 0, SB_W - 32, ALIGN_CENTER);
+      text_draw(P.busy ? (P.syncMode ? "Connecting\xe2\x80\xa6" : T("Adding\xe2\x80\xa6")) : P.err, SB_W / 2,
+                fy + fh + 14, ph ? 14 : 26, 500, P.busy ? WHITE_A(190) : RGB(0xff, 0x9a, 0x9a), 0, SB_W - 32,
+                ALIGN_CENTER);
     if (!ph)
       osk_draw(&P.osk, fx, fy + fh + 66, kw);
     else if (P.open) {
@@ -524,6 +603,21 @@ static void draw(void) {
         add_tile(px, y, D, P.foc[i]);
       if (P.open)
         hit_add(px, y, D, D, h_foc, h_act, i, 0);
+    }
+    /* CUSTOM_FORK: Cloud Sync button directly below profiles on TV ("Who's watching?") */
+    if (prof_local()) {
+      float bw = 420, bh = 68, bx = SB_W / 2 - bw / 2, by = y + D + 145;
+      int conn = cloudsync_connected();
+      gfx_rrect(bx, by, bw, bh, 34, P.syncBtn ? WHITE_A(240) : WHITE_A(24));
+      if (!P.syncBtn)
+        gfx_ring(bx, by, bw, bh, 34, 2, WHITE_A(70));
+      text_draw(conn ? "Sync Cloud Profiles" : "Connect Cloud Sync", SB_W / 2,
+                by + bh / 2 - text_line_height(26) / 2, 26, 600, P.syncBtn ? RGB(10, 10, 16) : WHITE_A(230), 0,
+                bw - 40, ALIGN_CENTER);
+      text_draw(conn ? cloudsync_status_text() : "Optional: pair with your 6-digit code to load cloud profiles & avatars",
+                SB_W / 2, by + bh + 16, 20, 400, WHITE_A(135), 0, 960, ALIGN_CENTER);
+      if (P.open)
+        hit_add(bx, by, bw, bh, h_sync_foc, h_sync_act, 0, 0);
     }
   } else {
     static const char *const L[12] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "<", "0", "OK" };
@@ -579,7 +673,8 @@ static void text_in(const char *u) {
   if ((unsigned char)u[0] < ' ')
     return;
   size_t m = strlen(u);
-  if (n + m >= 21)
+  size_t cap = P.syncMode ? sizeof P.addName - 2 : 21;
+  if (n + m >= cap)
     return;
   memcpy(P.addName + n, u, m + 1);
   P.osk.shift = 0;
@@ -591,7 +686,15 @@ void profiles_at_start(void) {
     return;
   if (!sb_signed_in())
     return;
-  if ((prof_count() > 1 && strcmp(store_get("askProfile", "true"), "false")) || current_locked())
+  /* CUSTOM_FORK: Always ensure at least profile #1 exists and open Netflix-style "Who's watching?" on startup */
+  if (prof_local() && prof_count() == 0) {
+    char mainName[64];
+    const char *e = sb_user_email(), *at = strchr(e, '@');
+    size_t len = at ? (size_t)(at - e) : strlen(e);
+    snprintf(mainName, sizeof mainName, "%.*s", (int)(len < 20 ? len : 20), e);
+    sp_ensure_main(mainName);
+  }
+  if ((prof_count() >= 1 && strcmp(store_get("askProfile", "true"), "false")) || current_locked())
     profiles_open(PF_START);
 }
 void profiles_open(int mode) {
@@ -599,7 +702,7 @@ void profiles_open(int mode) {
   P.open = 1;
   P.was = 1;
   P.back = NULL;
-  P.direct = P.setPin = P.rename = 0;
+  P.direct = P.setPin = P.rename = P.syncMode = P.syncBtn = 0;
   P.onPin = NULL;
   P.submit = NULL;
   P.kids = 0;

@@ -613,6 +613,7 @@ static void tick(float dt) {
       topNav.idx = NAV_HOME;
       app_go(SCR_HOME, NULL, 1);
       memset(&L, 0, sizeof L);
+      profiles_at_start(); /* CUSTOM_FORK: open Netflix-style profile & Cloud Sync screen right after sign-in */
     }
   }
 }

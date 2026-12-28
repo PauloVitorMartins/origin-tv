@@ -17,6 +17,7 @@
 
 #define CS_POLL_MS 300000U   /* pull every 5 minutes */
 #define CS_PUSH_DEBOUNCE 8000U
+#define CS_DEFAULT_URL "https://origin-plus-sync.stardew-modpack-license-worker.workers.dev"
 
 static struct {
   int pulling, pushing, pairing;
@@ -297,24 +298,38 @@ static void on_pair_done(int status, const unsigned char *body, size_t len, void
 void cloudsync_configure(const char *input, void (*done)(int ok, const char *msg)) {
   if (!input || !*input) {
     if (done)
-      done(0, "Enter Worker URL#CODE");
-    return;
-  }
-  /* Accept format: https://origin-sync.xxx.workers.dev#PAIRCODE  (or #long_sync_token) */
-  const char *hash = strchr(input, '#');
-  if (!hash || hash == input || !hash[1]) {
-    if (done)
-      done(0, "Format: https://your-worker.workers.dev#CODE");
+      done(0, "Enter 6-digit code or URL#CODE");
     return;
   }
   char base[320], code[160];
-  size_t blen = (size_t)(hash - input);
-  if (blen >= sizeof base)
-    blen = sizeof base - 1;
-  memcpy(base, input, blen);
-  base[blen] = 0;
-  trim_url(base, sizeof base, base);
-  snprintf(code, sizeof code, "%s", hash + 1);
+  /* Accept either plain 6-digit code (uses default Worker URL) OR "https://your-worker.workers.dev#CODE" */
+  const char *hash = strchr(input, '#');
+  if (hash && hash > input && hash[1]) {
+    size_t blen = (size_t)(hash - input);
+    if (blen >= sizeof base)
+      blen = sizeof base - 1;
+    memcpy(base, input, blen);
+    base[blen] = 0;
+    trim_url(base, sizeof base, base);
+    snprintf(code, sizeof code, "%s", hash + 1);
+  } else if (strstr(input, "://") == NULL) {
+    const char *saved = store_get("cloudSyncUrl", "");
+    trim_url(base, sizeof base, *saved ? saved : CS_DEFAULT_URL);
+    snprintf(code, sizeof code, "%s", input);
+  } else {
+    if (done)
+      done(0, "Format: 6-digit CODE or URL#CODE");
+    return;
+  }
+  /* Trim whitespace around code */
+  size_t clen = strlen(code);
+  while (clen > 0 && (code[clen - 1] == ' ' || code[clen - 1] == '\r' || code[clen - 1] == '\n'))
+    code[--clen] = 0;
+  if (!*code) {
+    if (done)
+      done(0, "Enter 6-digit code");
+    return;
+  }
 
   /* Long bearer token (>= 24 chars): save directly without calling /api/pair */
   if (strlen(code) >= 24) {

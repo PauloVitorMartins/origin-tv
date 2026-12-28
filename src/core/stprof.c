@@ -147,6 +147,16 @@ int sp_add(const char *name, const char *mainName) {
   store_scope_forget(s); /* (never an old profile's data in a freed slot) */
   return id;
 }
+void sp_ensure_main(const char *mainName) { /* CUSTOM_FORK */
+  if (sp_count() > 0)
+    return;
+  cJSON *a = cJSON_CreateArray();
+  if (!a)
+    return;
+  cJSON_AddItemToArray(a, row(SP_MAIN, mainName && *mainName ? mainName : "Main"));
+  if (store_set_node("spProfiles", a))
+    set_current(SP_MAIN);
+}
 void sp_select(int id) {
   int cur = sp_current();
   if (!cur || cur == id || !find_row(id) || device_kids_active())

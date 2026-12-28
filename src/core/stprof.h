@@ -21,6 +21,7 @@ int sp_local_only(void); /* the one in use is not the account's own: nothing of 
 /* one more profile. With no list yet, the account's own is made first, called mainName. Returns its id, or 0 (full, or
    no name). A name already there answers with that one's id */
 int sp_add(const char *name, const char *mainName);
+void sp_ensure_main(const char *mainName); /* CUSTOM_FORK: always ensure profile #1 exists for Netflix-style picker */
 int sp_rename(int id, const char *name); /* 0: no name, or another profile has it */
 void sp_set_color(int id, unsigned rgb);
 void sp_set_avatar(int id, const char *url); /* CUSTOM_FORK: custom avatar URL for Stremio profiles */
