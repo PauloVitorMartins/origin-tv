@@ -1,4 +1,4 @@
-/* CUSTOM_FORK: Per-profile Trakt tab rows (Continue Watching + Up Next matching Trakt Web, Watchlist, History, Recommendations, Lists) */
+/* CUSTOM_FORK: Per-profile Trakt tab rows, Home/Movies/Shows suggestions, Discover pagination + genres, Watchlist, ratings & lists */
 #include "core/traktrows.h"
 #include "core/history.h"
 #include "core/i18n.h"
@@ -9,10 +9,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define TRAKT_API "https://api.trakt.tv"
 #define MAX_CUSTOM_LISTS 10
 #define MAX_HIDDEN_SHOWS 128
+#define MAX_SEEDS 3
 #define MAX_ROW_ITEMS 100
 
 typedef struct {
@@ -20,12 +22,20 @@ typedef struct {
   char slug[96];
 } TraktUserList;
 
+typedef struct {
+  char title[80];
+  char imdb[24];
+} TraktSeed;
+
 static TraktUserList userLists[MAX_CUSTOM_LISTS];
 static int nUserLists;
 static int listsLoaded, listsLoading;
 static char hiddenImdb[MAX_HIDDEN_SHOWS][24];
 static int nHiddenShows;
 static int hiddenLoaded, hiddenLoading;
+static TraktSeed movieSeeds[MAX_SEEDS], showSeeds[MAX_SEEDS];
+static int nMovieSeeds, nShowSeeds;
+static int seedsLoaded, seedsLoading;
 static unsigned traktGen = 1;
 static void (*listsCb)(void);
 
@@ -65,6 +75,10 @@ void traktrows_forget(void) {
   nHiddenShows = 0;
   hiddenLoaded = 0;
   hiddenLoading = 0;
+  nMovieSeeds = 0;
+  nShowSeeds = 0;
+  seedsLoaded = 0;
+  seedsLoading = 0;
   listsCb = NULL;
 }
 
@@ -111,6 +125,71 @@ static void ensure_hidden_fetched(const char *tok, const char *cid) {
               (void *)(uintptr_t)traktGen);
 }
 
+static void parse_seeds(const unsigned char *body, const char *mediaKey, TraktSeed *dst, int *dstN) {
+  cJSON *arr = net_json(body);
+  if (!cJSON_IsArray(arr)) {
+    net_json_free(arr);
+    return;
+  }
+  *dstN = 0;
+  const cJSON *it;
+  cJSON_ArrayForEach(it, arr) {
+    if (*dstN >= MAX_SEEDS)
+      break;
+    const cJSON *m = js_obj(it, mediaKey);
+    const char *imdb = js_str(js_obj(m, "ids"), "imdb", "");
+    const char *title = js_str(m, "title", "");
+    if (!*imdb || !*title)
+      continue;
+    int dup = 0;
+    for (int j = 0; j < *dstN; j++)
+      if (!strcmp(dst[j].imdb, imdb))
+        dup = 1;
+    if (!dup) {
+      snprintf(dst[*dstN].title, sizeof dst[0].title, "%s", title);
+      snprintf(dst[*dstN].imdb, sizeof dst[0].imdb, "%s", imdb);
+      (*dstN)++;
+    }
+  }
+  net_json_free(arr);
+}
+
+static void on_movie_seeds(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != traktGen)
+    return;
+  if (st == 200 && body) {
+    parse_seeds(body, "movie", movieSeeds, &nMovieSeeds);
+    if (nMovieSeeds > 0 && listsCb)
+      listsCb();
+  }
+}
+
+static void on_show_seeds(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  seedsLoading = 0;
+  if (gen != traktGen)
+    return;
+  seedsLoaded = 1;
+  if (st == 200 && body) {
+    parse_seeds(body, "show", showSeeds, &nShowSeeds);
+    if (nShowSeeds > 0 && listsCb)
+      listsCb();
+  }
+}
+
+static void ensure_seeds_fetched(const char *tok, const char *cid) {
+  if (seedsLoaded || seedsLoading)
+    return;
+  seedsLoading = 1;
+  char hdr[768];
+  trakt_hdr(hdr, sizeof hdr, tok, cid);
+  net_get_hdr(TRAKT_API "/sync/history/movies?limit=8", hdr, on_movie_seeds, (void *)(uintptr_t)traktGen);
+  net_get_hdr(TRAKT_API "/sync/history/shows?limit=12", hdr, on_show_seeds, (void *)(uintptr_t)traktGen);
+}
+
 static void add_def(CatalogDef *out, int *n, int max, const char *title, const char *type, const char *url) {
   if (*n >= max)
     return;
@@ -129,17 +208,100 @@ int traktrows_defs(CatalogDef *out, int max) {
   int n = 0;
   add_def(out, &n, max, T("Trakt Continue Watching"), "movie", "trakt:playback");
   add_def(out, &n, max, T("Trakt Watch Next (Shows)"), "series", "trakt:upnext");
+  add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Movies"), "movie", "trakt:recommendations/movies");
+  add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Series"), "series", "trakt:recommendations/shows");
+  for (int i = 0; i < nMovieSeeds && i < 2 && n < max; i++) {
+    char t[128], u[96];
+    snprintf(t, sizeof t, "%s", T1("Because you watched {s}", "s", movieSeeds[i].title));
+    snprintf(u, sizeof u, "trakt:related/movies/%s", movieSeeds[i].imdb);
+    add_def(out, &n, max, t, "movie", u);
+  }
+  for (int i = 0; i < nShowSeeds && i < 2 && n < max; i++) {
+    char t[128], u[96];
+    snprintf(t, sizeof t, "%s", T1("Because you watched {s}", "s", showSeeds[i].title));
+    snprintf(u, sizeof u, "trakt:related/shows/%s", showSeeds[i].imdb);
+    add_def(out, &n, max, t, "series", u);
+  }
+  add_def(out, &n, max, T("Trakt Trending \xe2\x80\x94 Movies"), "movie", "trakt:trending/movies");
+  add_def(out, &n, max, T("Trakt Trending \xe2\x80\x94 Series"), "series", "trakt:trending/shows");
+  add_def(out, &n, max, T("Trakt Most Watched \xe2\x80\x94 Movies"), "movie", "trakt:watched/movies");
+  add_def(out, &n, max, T("Trakt Most Watched \xe2\x80\x94 Series"), "series", "trakt:watched/shows");
+  add_def(out, &n, max, T("Trakt Box Office"), "movie", "trakt:boxoffice");
+  add_def(out, &n, max, T("Trakt Top Favorited \xe2\x80\x94 Movies"), "movie", "trakt:favorited/movies");
+  add_def(out, &n, max, T("Trakt Top Favorited \xe2\x80\x94 Series"), "series", "trakt:favorited/shows");
+  add_def(out, &n, max, T("Trakt Anticipated \xe2\x80\x94 Movies"), "movie", "trakt:anticipated/movies");
+  add_def(out, &n, max, T("Trakt Anticipated \xe2\x80\x94 Series"), "series", "trakt:anticipated/shows");
   add_def(out, &n, max, T("Trakt Watchlist \xe2\x80\x94 Movies"), "movie", "trakt:watchlist/movies");
   add_def(out, &n, max, T("Trakt Watchlist \xe2\x80\x94 Series"), "series", "trakt:watchlist/shows");
   add_def(out, &n, max, T("Trakt History \xe2\x80\x94 Movies"), "movie", "trakt:history/movies");
   add_def(out, &n, max, T("Trakt History \xe2\x80\x94 Series"), "series", "trakt:history/shows");
-  add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Movies"), "movie", "trakt:recommendations/movies");
-  add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Series"), "series", "trakt:recommendations/shows");
   for (int i = 0; i < nUserLists && n < max; i++) {
     char title[96], url[160];
     snprintf(title, sizeof title, "%s", T1("Trakt List: {s}", "s", userLists[i].name));
     snprintf(url, sizeof url, "trakt:list/%s", userLists[i].slug);
     add_def(out, &n, max, title, "movie", url);
+  }
+  return n;
+}
+
+int traktrows_home_defs(CatalogDef *out, int max) {
+  if (!traktrows_available() || max <= 0)
+    return 0;
+  char tok[512], cid[128];
+  if (trakt_auth(tok, sizeof tok, cid, sizeof cid))
+    ensure_seeds_fetched(tok, cid);
+  int n = 0;
+  add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Movies"), "movie", "trakt:recommendations/movies");
+  add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Series"), "series", "trakt:recommendations/shows");
+  if (nMovieSeeds > 0 && n < max) {
+    char t[128], u[96];
+    snprintf(t, sizeof t, "%s", T1("Because you watched {s}", "s", movieSeeds[0].title));
+    snprintf(u, sizeof u, "trakt:related/movies/%s", movieSeeds[0].imdb);
+    add_def(out, &n, max, t, "movie", u);
+  }
+  if (nShowSeeds > 0 && n < max) {
+    char t[128], u[96];
+    snprintf(t, sizeof t, "%s", T1("Because you watched {s}", "s", showSeeds[0].title));
+    snprintf(u, sizeof u, "trakt:related/shows/%s", showSeeds[0].imdb);
+    add_def(out, &n, max, t, "series", u);
+  }
+  add_def(out, &n, max, T("Trakt Trending \xe2\x80\x94 Movies"), "movie", "trakt:trending/movies");
+  add_def(out, &n, max, T("Trakt Trending \xe2\x80\x94 Series"), "series", "trakt:trending/shows");
+  return n;
+}
+
+int traktrows_kind_defs(const char *type, CatalogDef *out, int max) {
+  if (!traktrows_available() || !type || max <= 0)
+    return 0;
+  char tok[512], cid[128];
+  if (trakt_auth(tok, sizeof tok, cid, sizeof cid))
+    ensure_seeds_fetched(tok, cid);
+  int isShow = !strcmp(type, "series");
+  int n = 0;
+  if (isShow) {
+    add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Series"), "series", "trakt:recommendations/shows");
+    if (nShowSeeds > 0 && n < max) {
+      char t[128], u[96];
+      snprintf(t, sizeof t, "%s", T1("Because you watched {s}", "s", showSeeds[0].title));
+      snprintf(u, sizeof u, "trakt:related/shows/%s", showSeeds[0].imdb);
+      add_def(out, &n, max, t, "series", u);
+    }
+    add_def(out, &n, max, T("Trakt Trending \xe2\x80\x94 Series"), "series", "trakt:trending/shows");
+    add_def(out, &n, max, T("Trakt Most Watched \xe2\x80\x94 Series"), "series", "trakt:watched/shows");
+    add_def(out, &n, max, T("Trakt Top Favorited \xe2\x80\x94 Series"), "series", "trakt:favorited/shows");
+    add_def(out, &n, max, T("Trakt Anticipated \xe2\x80\x94 Series"), "series", "trakt:anticipated/shows");
+  } else {
+    add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Movies"), "movie", "trakt:recommendations/movies");
+    if (nMovieSeeds > 0 && n < max) {
+      char t[128], u[96];
+      snprintf(t, sizeof t, "%s", T1("Because you watched {s}", "s", movieSeeds[0].title));
+      snprintf(u, sizeof u, "trakt:related/movies/%s", movieSeeds[0].imdb);
+      add_def(out, &n, max, t, "movie", u);
+    }
+    add_def(out, &n, max, T("Trakt Trending \xe2\x80\x94 Movies"), "movie", "trakt:trending/movies");
+    add_def(out, &n, max, T("Trakt Box Office"), "movie", "trakt:boxoffice");
+    add_def(out, &n, max, T("Trakt Most Watched \xe2\x80\x94 Movies"), "movie", "trakt:watched/movies");
+    add_def(out, &n, max, T("Trakt Top Favorited \xe2\x80\x94 Movies"), "movie", "trakt:favorited/movies");
   }
   return n;
 }
@@ -178,14 +340,29 @@ void traktrows_refresh_lists(void (*on_lists_ready)(void)) {
   char tok[512], cid[128];
   if (!trakt_auth(tok, sizeof tok, cid, sizeof cid))
     return;
+  if (on_lists_ready)
+    listsCb = on_lists_ready;
   ensure_hidden_fetched(tok, cid);
+  ensure_seeds_fetched(tok, cid);
   if (listsLoaded || listsLoading)
     return;
   listsLoading = 1;
-  listsCb = on_lists_ready;
   char hdr[768];
   trakt_hdr(hdr, sizeof hdr, tok, cid);
   net_get_hdr(TRAKT_API "/users/me/lists", hdr, on_user_lists, (void *)(uintptr_t)traktGen);
+}
+
+int traktrows_recent_seed(const char *type, int idx, char *title, size_t tcap, char *imdb, size_t icap) {
+  int isShow = type && !strcmp(type, "series");
+  int n = isShow ? nShowSeeds : nMovieSeeds;
+  const TraktSeed *arr = isShow ? showSeeds : movieSeeds;
+  if (idx < 0 || idx >= n)
+    return 0;
+  if (title && tcap)
+    snprintf(title, tcap, "%s", arr[idx].title);
+  if (imdb && icap)
+    snprintf(imdb, icap, "%s", arr[idx].imdb);
+  return 1;
 }
 
 typedef struct {
@@ -200,11 +377,13 @@ static int cmp_dated_desc(const void *a, const void *b) {
 }
 
 typedef struct {
-  char kind[128];
+  char kind[160];
   char tok[512];
   char cid[128];
   unsigned gen;
-  void (*cb)(ItemList *list, int cached, void *ud);
+  int pagedMode; /* 1 when called from traktrows_fetch_page (cb expects more flag) */
+  int pageSize;
+  void (*cb)(ItemList *list, int flag, void *ud);
   void *ud;
   DatedItem *merged;
   int nMerged;
@@ -256,8 +435,6 @@ static void fill_from_trakt_obj(Item *it, const cJSON *entry, const char *defTyp
   snprintf(it->logo, sizeof it->logo, "https://images.metahub.space/logo/medium/%s/img", imdb);
 }
 
-/* Count watched regular episodes (season > 0) and find the highest watched S:E for a /sync/watched/shows entry.
-   Returns 1 if the show still has unwatched aired episodes (matching Trakt Web's Continue Watching / Up Next). */
 static int watched_show_to_item(const cJSON *entry, Item *it, char *tsOut, size_t tsCap) {
   const cJSON *show = js_obj(entry, "show");
   if (!show)
@@ -274,7 +451,7 @@ static int watched_show_to_item(const cJSON *entry, Item *it, char *tsOut, size_
   cJSON_ArrayForEach(s, seasons) {
     int sn = (int)js_num(s, "number", 0);
     if (sn <= 0)
-      continue; /* ignore Specials (season 0), matching Trakt Web Up Next */
+      continue;
     const cJSON *eps = js_arr(s, "episodes"), *e;
     cJSON_ArrayForEach(e, eps) {
       watched++;
@@ -288,7 +465,6 @@ static int watched_show_to_item(const cJSON *entry, Item *it, char *tsOut, size_
         bestTs = ets;
     }
   }
-  /* Skip shows where every aired episode has already been watched */
   if (aired > 0 && watched >= aired)
     return 0;
 
@@ -393,7 +569,6 @@ static void on_playback_step1(int st, const unsigned char *body, size_t len, voi
     }
     net_json_free(arr);
   }
-  /* Step 2: merge all in-progress watched shows (matching Trakt Web Continue Watching!) */
   char hdr[768];
   trakt_hdr(hdr, sizeof hdr, r->tok, r->cid);
   net_get_hdr(TRAKT_API "/sync/watched/shows?extended=full", hdr, on_watched_shows_resp, r);
@@ -416,11 +591,10 @@ static void on_trakt_resp(int st, const unsigned char *body, size_t len, void *u
     free(r);
     return;
   }
-  int cap = cJSON_GetArraySize(arr);
-  if (cap > MAX_ROW_ITEMS)
-    cap = MAX_ROW_ITEMS;
+  int rawN = cJSON_GetArraySize(arr);
+  int cap = rawN > MAX_ROW_ITEMS ? MAX_ROW_ITEMS : rawN;
   list->items = calloc((size_t)(cap + 1), sizeof(Item));
-  list->total = cap;
+  list->total = rawN;
   const char *defType = strstr(r->kind, "shows") || strstr(r->kind, "upnext") ? "series" : "movie";
   if (list->items) {
     const cJSON *entry;
@@ -442,17 +616,142 @@ static void on_trakt_resp(int st, const unsigned char *body, size_t len, void *u
     }
   }
   net_json_free(arr);
-  r->cb(list, 0, r->ud);
+  int flag = r->pagedMode ? (r->pageSize > 0 && rawN >= r->pageSize - 5 ? 1 : 0) : 0;
+  r->cb(list, flag, r->ud);
   free(r);
 }
 
-void traktrows_fetch(const char *url, void (*cb)(ItemList *list, int cached, void *ud), void *ud) {
+static int build_trakt_endpoint(const char *k, int page, int limit, char *endpoint, size_t cap, int *canPage) {
+  *canPage = 0;
+  char base[160], genre[64] = "";
+  const char *q = strchr(k, '?');
+  if (q) {
+    size_t bl = (size_t)(q - k);
+    if (bl >= sizeof base)
+      bl = sizeof base - 1;
+    memcpy(base, k, bl);
+    base[bl] = 0;
+    const char *gp = strstr(q + 1, "genre=");
+    if (gp) {
+      gp += 6;
+      size_t gi = 0;
+      while (gp[gi] && gp[gi] != '&' && gi + 1 < sizeof genre) {
+        genre[gi] = gp[gi];
+        gi++;
+      }
+      genre[gi] = 0;
+    }
+  } else {
+    snprintf(base, sizeof base, "%s", k);
+  }
+  char gq[80] = "";
+  if (genre[0])
+    snprintf(gq, sizeof gq, "&genres=%s", genre);
+
+  if (!strcmp(base, "recommendations/movies")) {
+    snprintf(endpoint, cap, TRAKT_API "/recommendations/movies?limit=%d&ignore_collected=false&ignore_watchlisted=false",
+             limit > 0 ? limit : 60);
+    return 1;
+  }
+  if (!strcmp(base, "recommendations/shows")) {
+    snprintf(endpoint, cap, TRAKT_API "/recommendations/shows?limit=%d&ignore_collected=false&ignore_watchlisted=false",
+             limit > 0 ? limit : 60);
+    return 1;
+  }
+  if (!strncmp(base, "related/movies/", 15)) {
+    snprintf(endpoint, cap, TRAKT_API "/movies/%s/related?limit=36", base + 15);
+    return 1;
+  }
+  if (!strncmp(base, "related/shows/", 14)) {
+    snprintf(endpoint, cap, TRAKT_API "/shows/%s/related?limit=36", base + 14);
+    return 1;
+  }
+  if (!strcmp(base, "trending/movies")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/movies/trending?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "trending/shows")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/shows/trending?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "popular/movies")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/movies/popular?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "popular/shows")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/shows/popular?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "watched/movies")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/movies/watched/weekly?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "watched/shows")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/shows/watched/weekly?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "favorited/movies")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/movies/favorited/monthly?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "favorited/shows")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/shows/favorited/monthly?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "anticipated/movies")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/movies/anticipated?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "anticipated/shows")) {
+    *canPage = 1;
+    snprintf(endpoint, cap, TRAKT_API "/shows/anticipated?page=%d&limit=%d%s", page, limit, gq);
+    return 1;
+  }
+  if (!strcmp(base, "boxoffice")) {
+    snprintf(endpoint, cap, TRAKT_API "/movies/boxoffice");
+    return 1;
+  }
+  if (!strcmp(base, "watchlist/movies")) {
+    snprintf(endpoint, cap, TRAKT_API "/sync/watchlist/movies?limit=80");
+    return 1;
+  }
+  if (!strcmp(base, "watchlist/shows")) {
+    snprintf(endpoint, cap, TRAKT_API "/sync/watchlist/shows?limit=80");
+    return 1;
+  }
+  if (!strcmp(base, "history/movies")) {
+    snprintf(endpoint, cap, TRAKT_API "/sync/history/movies?limit=80");
+    return 1;
+  }
+  if (!strcmp(base, "history/shows")) {
+    snprintf(endpoint, cap, TRAKT_API "/sync/history/shows?limit=80");
+    return 1;
+  }
+  if (!strncmp(base, "list/", 5)) {
+    snprintf(endpoint, cap, TRAKT_API "/users/me/lists/%s/items?limit=80", base + 5);
+    return 1;
+  }
+  return 0;
+}
+
+static void fetch_internal(const char *url, int skip, int pagedMode, void (*cb)(ItemList *list, int flag, void *ud),
+                           void *ud) {
   char tok[512], cid[128];
   if (!traktrows_is(url) || !trakt_auth(tok, sizeof tok, cid, sizeof cid)) {
     cb(NULL, 0, ud);
     return;
   }
   ensure_hidden_fetched(tok, cid);
+  ensure_seeds_fetched(tok, cid);
   const char *k = url + 6; /* skip "trakt:" */
 
   TraktReq *r = calloc(1, sizeof *r);
@@ -464,6 +763,7 @@ void traktrows_fetch(const char *url, void (*cb)(ItemList *list, int cached, voi
   snprintf(r->tok, sizeof r->tok, "%s", tok);
   snprintf(r->cid, sizeof r->cid, "%s", cid);
   r->gen = traktGen;
+  r->pagedMode = pagedMode;
   r->cb = cb;
   r->ud = ud;
 
@@ -479,28 +779,25 @@ void traktrows_fetch(const char *url, void (*cb)(ItemList *list, int cached, voi
     return;
   }
 
-  char endpoint[256];
-  if (!strcmp(k, "watchlist/movies"))
-    snprintf(endpoint, sizeof endpoint, TRAKT_API "/sync/watchlist/movies?limit=80");
-  else if (!strcmp(k, "watchlist/shows"))
-    snprintf(endpoint, sizeof endpoint, TRAKT_API "/sync/watchlist/shows?limit=80");
-  else if (!strcmp(k, "history/movies"))
-    snprintf(endpoint, sizeof endpoint, TRAKT_API "/sync/history/movies?limit=80");
-  else if (!strcmp(k, "history/shows"))
-    snprintf(endpoint, sizeof endpoint, TRAKT_API "/sync/history/shows?limit=80");
-  else if (!strcmp(k, "recommendations/movies"))
-    snprintf(endpoint, sizeof endpoint, TRAKT_API "/recommendations/movies?limit=40");
-  else if (!strcmp(k, "recommendations/shows"))
-    snprintf(endpoint, sizeof endpoint, TRAKT_API "/recommendations/shows?limit=40");
-  else if (!strncmp(k, "list/", 5))
-    snprintf(endpoint, sizeof endpoint, TRAKT_API "/users/me/lists/%s/items?limit=80", k + 5);
-  else {
+  int pageSize = pagedMode ? 42 : 48;
+  int page = (skip / pageSize) + 1;
+  int canPage = 0;
+  char endpoint[320];
+  if (!build_trakt_endpoint(k, page, pageSize, endpoint, sizeof endpoint, &canPage)) {
     free(r);
     cb(NULL, 0, ud);
     return;
   }
-
+  r->pageSize = canPage ? pageSize : 0;
   net_get_hdr(endpoint, hdr, on_trakt_resp, r);
+}
+
+void traktrows_fetch(const char *url, void (*cb)(ItemList *list, int cached, void *ud), void *ud) {
+  fetch_internal(url, 0, 0, cb, ud);
+}
+
+void traktrows_fetch_page(const char *url, int skip, void (*cb)(ItemList *list, int more, void *ud), void *ud) {
+  fetch_internal(url, skip, 1, cb, ud);
 }
 
 int traktrows_user_list_count(void) {

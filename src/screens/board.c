@@ -1492,18 +1492,27 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     live_favourites(b);
     int room = MAXROWS - b->n;
     nd = sb_live_defs(defs, room < CATDEFS ? room : CATDEFS);
-  } else if (fy)
-    nd = 0;
-  else if (kb) {
+  } else if (fy) {
+    /* CUSTOM_FORK: also append personalized Trakt rows right below TMDB For You rows on Movies & Shows */
+    nd = traktrows_kind_defs(b->dtype == 1 ? "series" : "movie", defs, CATDEFS);
+  } else if (kb) {
     int mem = plat_mem_total_mb();
     int low = mem > 0 && mem <= 1200;
-    nd = sb_kind_defs(defs, (low ? 20 : 36) - b->n, b->dtype == 1 ? "series" : "movie", low);
+    int lim = (low ? 20 : 36) - b->n;
+    if (lim > CATDEFS)
+      lim = CATDEFS;
+    nd = traktrows_kind_defs(b->dtype == 1 ? "series" : "movie", defs, lim > 0 ? lim : 0);
+    if (lim > nd)
+      nd += sb_kind_defs(defs + nd, lim - nd, b->dtype == 1 ? "series" : "movie", low);
     for (int i = 0, hide = app_anime_on(); i < nd; i++)
       defs[i].noAnime = hide;
+  } else if (!disc) {
+    /* CUSTOM_FORK: inject personalized Trakt suggestions directly into Home too */
+    nd = traktrows_home_defs(defs, HOME_CATS);
+    if (HOME_CATS > nd)
+      nd += sb_home_defs_all(defs + nd, HOME_CATS - nd);
   } else
-    nd = !disc           ? sb_home_defs_all(defs, HOME_CATS)
-         : b->dtype == 3 ? sb_all_defs(defs, CATDEFS)
-                         : sb_disc_defs(defs, 12, NULL, 0);
+    nd = b->dtype == 3 ? sb_all_defs(defs, CATDEFS) : sb_disc_defs(defs, 12, NULL, 0);
   for (int d = 0; d < nd; d++) {
     Row *r = row_add(b, defs[d].title, 0, 0);
     if (!r)

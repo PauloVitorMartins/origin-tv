@@ -5,6 +5,7 @@
 #include "core/json.h"
 #include "core/net.h"
 #include "core/prof.h"
+#include "core/recs.h" /* CUSTOM_FORK: trigger personalized recs immediately when TMDB key syncs */
 #include "core/stprof.h"
 #include "core/stremio.h"
 #include "core/store.h"
@@ -240,8 +241,12 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
   apply_trakt_credentials(cJSON_GetObjectItemCaseSensitive(root, "trakt"));
 
   const char *tmdbKey = js_str(root, "tmdbApiKey", "");
-  if (*tmdbKey)
+  if (*tmdbKey) {
+    int hadTmdb = tmdb_has_key();
     tmdb_key_offer(tmdbKey, 1);
+    if (!hadTmdb && tmdb_has_key())
+      recs_refresh();
+  }
 
   if (!acct_is_nuvio() && sb_signed_in())
     apply_remote_profile_state(sp_current(), cJSON_GetObjectItemCaseSensitive(root, "profileStates"));
