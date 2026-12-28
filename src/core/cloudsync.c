@@ -9,6 +9,7 @@
 #include "core/stremio.h"
 #include "core/store.h"
 #include "core/tmdb.h"
+#include "core/traktrows.h"
 #include "screens/board.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
@@ -153,12 +154,25 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     return;
 
   int changed = 0;
-  const char *syncKeys[] = { "lib",           "cwDismissed", "homeRows",   "catalogueRows",
+  const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows", "catalogueRows",
                              "recsDismissed", "recsDismissedTT", "trackMem", "recentSearches" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     const cJSON *node = cJSON_GetObjectItemCaseSensitive(st, syncKeys[i]);
     if (node && !cJSON_IsNull(node)) {
       store_set_node(syncKeys[i], cJSON_Duplicate(node, 1));
+      changed = 1;
+    }
+  }
+  /* Sync per-profile Trakt/Simkl OAuth grant (connect OR disconnect across all TVs!) */
+  const cJSON *wh = cJSON_GetObjectItemCaseSensitive(st, "watchHistoryGrant");
+  if (wh) {
+    if (cJSON_IsNull(wh)) {
+      if (store_node("watchHistoryGrant")) {
+        store_remove("watchHistoryGrant");
+        changed = 1;
+      }
+    } else if (cJSON_IsObject(wh)) {
+      store_set_node("watchHistoryGrant", cJSON_Duplicate(wh, 1));
       changed = 1;
     }
   }
@@ -177,7 +191,10 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     snprintf(tsBuf, sizeof tsBuf, "%.0f", remoteTs);
     store_set(tsKey, tsBuf);
     lib_invalidate();
+    traktrows_forget();
+    board_trakt_stale();
     board_invalidate();
+    topnav_relayout();
   }
 }
 
@@ -249,24 +266,44 @@ void cloudsync_push_profile_now(int profileId) {
     return;
   double nowSec = (double)time(NULL);
   cJSON_AddNumberToObject(payload, "updatedAt", nowSec);
-  const char *syncKeys[] = { "lib",           "cwDismissed", "homeRows",   "catalogueRows",
+  const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows", "catalogueRows",
                              "recsDismissed", "recsDismissedTT", "trackMem", "recentSearches" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     cJSON *node = store_node(syncKeys[i]);
     if (node)
       cJSON_AddItemToObject(payload, syncKeys[i], cJSON_Duplicate(node, 1));
   }
-  const char *prefKeys[] = { "recsLang1",    "recsLang2",   "recsOn",           "recsNoAnime",
-                             "recsRegion",   "accent",      "subsLang",         "subsLang2",
-                             "subsSize",     "subsPos",     "subsColor",        "subsBg",
-                             "subsForced",   "defaultAudioTrack", "forceOrigAudio", "autoPlayNext",
-                             "skipIntro",    "skipRecap",   "prefRes",          "homeMyList" };
+  cJSON *wh = store_node("watchHistoryGrant");
+  if (wh)
+    cJSON_AddItemToObject(payload, "watchHistoryGrant", cJSON_Duplicate(wh, 1));
+  else
+    cJSON_AddNullToObject(payload, "watchHistoryGrant");
+  const char *prefKeys[] = {
+    "recsLang1",    "recsLang2",   "recsOn",           "recsNoAnime",   "recsRegion",   "accent",
+    "subsLang",     "subsLang2",   "subsSize",         "subsPos",       "subsColor",    "subsBg",
+    "subsForced",   "defaultAudioTrack", "forceOrigAudio", "autoPlayNext", "skipIntro", "skipRecap",
+    "prefRes",      "homeMyList",  "homeLayout",       "posterCards",   "cwCards",      "heroSource",
+    "discoverTab",  "showsTab",    "moviesTab",        "animeTab",      "catalogueTab", "liveTab",
+    "videosTab"
+  };
   cJSON *prefs = cJSON_CreateObject();
   if (prefs) {
     for (int i = 0; i < (int)(sizeof prefKeys / sizeof *prefKeys); i++) {
       const char *v = store_get(prefKeys[i], "");
       if (*v)
         cJSON_AddStringToObject(prefs, prefKeys[i], v);
+    }
+    /* Sync per-profile addon enable/disable toggles (adOn_<addonKey>) */
+    const cJSON *ads = sb_addons_account(), *ad;
+    cJSON_ArrayForEach(ad, ads) {
+      char k[300], sk[320];
+      sb_addon_key(ad, k, sizeof k);
+      if (!*k)
+        continue;
+      snprintf(sk, sizeof sk, "adOn_%s", k);
+      const char *v = store_get(sk, "");
+      if (*v)
+        cJSON_AddStringToObject(prefs, sk, v);
     }
     cJSON_AddItemToObject(payload, "prefs", prefs);
   }
