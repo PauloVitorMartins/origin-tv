@@ -17,9 +17,12 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
 
 ## Links Rápidos & Guias de Configuração
 
-| Recurso | Link direto | Para que serve |
+| Recurso | Link direto / Código | Para que serve |
 | :--- | :--- | :--- |
-| **Downloads (APKs Android TV)** | https://github.com/PauloVitorMartins/origin-tv/releases/latest | Baixar `_android-arm64.apk` (TVs 64-bit / TCL) ou `_android.apk` (universal) |
+| **Código Downloader (Android TV)** | **`6848700`** | Digite no app **Downloader** na TV para baixar **sempre a última versão** (`arm64`) do CinePaulo automaticamente |
+| **Link direto permanente (TV arm64)** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev/tv | Sempre redireciona para o APK `arm64` mais recente |
+| **Link direto permanente (Universal)** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev/apk | Sempre redireciona para o APK universal mais recente |
+| **Downloads (GitHub Releases)** | https://github.com/PauloVitorMartins/origin-tv/releases/latest | Baixar manualmente `_android-arm64.apk`, `_android-armv7.apk` ou `_android.apk` |
 | **Painel Web Cloud Sync** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev | Gerenciar perfis, avatares, temas, conectar Trakt por perfil e gerar código de 6 dígitos |
 | **Galeria de Avatares (GitHub)** | https://github.com/PauloVitorMartins/avatares-streaming | Suba PNG/JPG/WebP aqui e eles aparecem automaticamente na galeria do Painel Web |
 | **Criar App da API do Trakt** | https://trakt.tv/oauth/applications | Gerar `Client ID` (PKCE, 1 única vez para todos os perfis) |
@@ -56,8 +59,8 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
 
 ---
 
-### Guia 3: Parear uma TV Android / Google TV com o Cloud Sync
-1. Instale o APK mais recente em https://github.com/PauloVitorMartins/origin-tv/releases/latest (`_android-arm64.apk` ou `_android.apk`).
+### Guia 3: Instalar na TV Android / Google TV e Parear com o Cloud Sync
+1. Abra o app **Downloader** na TV, digite o código **`6848700`** e clique em **Go** (baixa automaticamente a última versão `arm64` do **CinePaulo** — ou baixe em https://github.com/PauloVitorMartins/origin-tv/releases/latest).
 2. Abra o **CinePaulo** e faça login com sua conta **Stremio** (para puxar seus addons).
 3. Na tela **Quem está assistindo?** (ou em **Configurações > Trakt e Cloud Sync > Conectar Cloud Sync**), clique em **Conectar Cloud Sync**.
 4. No Painel Web, clique em **Gerar código de 6 dígitos** e digite apenas os 6 caracteres na TV.
