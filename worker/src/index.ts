@@ -518,27 +518,23 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    // Permanent Downloader short links: /tv -> latest arm64 APK, /apk -> latest universal APK
+    // Permanent Downloader short links (zero GitHub API rate limit):
+    // /tv -> latest arm64 APK, /apk -> latest universal APK, /armv7 -> latest armv7 APK
     if ((request.method === "GET" || request.method === "HEAD") && (path === "/tv" || path === "/apk" || path === "/armv7")) {
-      const wantSuffix =
-        path === "/tv" ? "_android-arm64.apk" : path === "/armv7" ? "_android-armv7.apk" : "_android.apk";
+      const suffix = path === "/tv" ? "android-arm64.apk" : path === "/armv7" ? "android-armv7.apk" : "android.apk";
       try {
-        const gh = await fetch("https://api.github.com/repos/PauloVitorMartins/origin-tv/releases/latest", {
-          headers: { "user-agent": "CinePaulo-CloudSync/1.0", accept: "application/vnd.github+json" },
+        const latest = await fetch("https://github.com/PauloVitorMartins/origin-tv/releases/latest", {
+          redirect: "manual",
+          headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
         });
-        if (gh.ok) {
-          const rel = (await gh.json()) as {
-            html_url?: string;
-            assets?: { name: string; browser_download_url: string }[];
-          };
-          const asset =
-            rel.assets?.find((a) => a.name.endsWith(wantSuffix)) ||
-            rel.assets?.find((a) => a.name.endsWith("_android.apk")) ||
-            rel.assets?.[0];
-          if (asset?.browser_download_url) {
-            return Response.redirect(asset.browser_download_url, 302);
-          }
-          if (rel.html_url) return Response.redirect(rel.html_url, 302);
+        const loc = latest.headers.get("location") || "";
+        const m = loc.match(/\/releases\/tag\/v?([0-9]+\.[0-9]+\.[0-9]+[^\s/]*)$/);
+        if (m) {
+          const ver = m[1];
+          return Response.redirect(
+            `https://github.com/PauloVitorMartins/origin-tv/releases/download/v${ver}/io.github.paulovitormartins.origin_${ver}_${suffix}`,
+            302,
+          );
         }
       } catch {
         // fallback below
