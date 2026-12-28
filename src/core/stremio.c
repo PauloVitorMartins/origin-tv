@@ -357,9 +357,76 @@ int sb_forget_local(void) {
   return saved;
 }
 /* addons */
+/* CUSTOM_FORK: Per-profile addon isolation. Profile 1 (SP_MAIN) inherits Stremio account addons by default;
+   secondary profiles (2..6) default to NOT copying Stremio addons (keeping only Cinemeta + their own profileAddons),
+   with a per-profile toggle "inheritStremioAddons" configurable from Settings or the Cloud Sync Web Panel. */
+int sb_profile_inherit_addons(void) {
+  int prof = atoi(store_get("spProfile", "0"));
+  if (acct_is_nuvio() || prof <= 1)
+    return strcmp(store_get("inheritStremioAddons", "true"), "false") != 0;
+  return strcmp(store_get("inheritStremioAddons", "false"), "true") == 0;
+}
+static int is_core_cinemeta_addon(const cJSON *a) {
+  const char *id = js_str(js_obj(a, "manifest"), "id", "");
+  return !strcmp(id, "com.linvo.cinemeta");
+}
+static cJSON *effAddons, *effRawSeen, *effCustomSeen;
+static int effRawN, effCustomN, effAddonsProf = -1, effAddonsInh = -1;
 cJSON *sb_addons_account(void) {
-  cJSON *a = store_node("addons");
-  return cJSON_IsArray(a) ? a : NULL;
+  cJSON *raw = store_node("addons");
+  if (!cJSON_IsArray(raw))
+    raw = NULL;
+  if (acct_is_nuvio())
+    return raw;
+  int prof = atoi(store_get("spProfile", "0"));
+  int inh = sb_profile_inherit_addons();
+  cJSON *custom = store_node("profileAddons");
+  if (!cJSON_IsArray(custom))
+    custom = NULL;
+  if (inh && !custom)
+    return raw;
+  int rn = raw ? cJSON_GetArraySize(raw) : 0;
+  int cn = custom ? cJSON_GetArraySize(custom) : 0;
+  if (effAddons && effRawSeen == raw && effCustomSeen == custom && effRawN == rn && effCustomN == cn &&
+      effAddonsProf == prof && effAddonsInh == inh)
+    return effAddons;
+  cJSON_Delete(effAddons);
+  effAddons = cJSON_CreateArray();
+  effRawSeen = raw;
+  effCustomSeen = custom;
+  effRawN = rn;
+  effCustomN = cn;
+  effAddonsProf = prof;
+  effAddonsInh = inh;
+  if (!effAddons)
+    return raw;
+  const cJSON *ad;
+  if (raw) {
+    cJSON_ArrayForEach(ad, raw) {
+      if (is_stremio_trakt_addon(ad))
+        continue;
+      if (inh || is_core_cinemeta_addon(ad))
+        cJSON_AddItemToArray(effAddons, cJSON_Duplicate(ad, 1));
+    }
+  }
+  if (custom) {
+    cJSON_ArrayForEach(ad, custom) {
+      const char *tu = js_str(ad, "transportUrl", "");
+      if (!*tu || !cJSON_IsObject(js_obj(ad, "manifest")))
+        continue;
+      int dup = 0;
+      const cJSON *ex;
+      cJSON_ArrayForEach(ex, effAddons) {
+        if (!strcmp(js_str(ex, "transportUrl", ""), tu)) {
+          dup = 1;
+          break;
+        }
+      }
+      if (!dup)
+        cJSON_AddItemToArray(effAddons, cJSON_Duplicate(ad, 1));
+    }
+  }
+  return effAddons;
 }
 /* the account's addons, and (Anime tab on) the Anime Kitsu addon after them: kept on this device only */
 cJSON *sb_addons(void) {
@@ -406,8 +473,8 @@ static void on_addons(int st, const unsigned char *b, size_t n, void *ud) {
         cJSON_AddItemToArray(filt, cJSON_Duplicate(ad, 1));
     }
     char *next = cJSON_PrintUnformatted(filt);
-    cJSON *cur = sb_addons_account();
-    char *curs = cur ? cJSON_PrintUnformatted(cur) : NULL;
+    cJSON *cur = store_node("addons");
+    char *curs = cJSON_IsArray(cur) ? cJSON_PrintUnformatted(cur) : NULL;
     if (!curs || strcmp(curs, next)) {
       store_set_node("addons", filt);
       store_flush();

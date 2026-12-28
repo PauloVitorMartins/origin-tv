@@ -379,11 +379,19 @@ function renderAll(){
     const ts = TRAKT_STATUS[String(p.id)] || {};
     const div = document.createElement('div');
     div.className = 'prof';
-    const traktHtml = ts.connected
+      const traktHtml = ts.connected
       ? \`<span class="badge on">✓ Trakt conectado\${ts.username ? ' (@'+ts.username+')' : ''}</span>
          <button class="sec" style="padding:6px 12px;font-size:13px" onclick="disconnectTrakt(\${p.id})">Desconectar Trakt</button>\`
       : \`<span class="badge off">Trakt não conectado</span>
          <button class="ok" style="padding:6px 12px;font-size:13px" onclick="startTrakt(\${p.id})">Conectar Trakt deste perfil</button>\`;
+    const inh = ts.inheritAddons !== undefined ? !!ts.inheritAddons : (p.id === 1);
+    const pAddons = Array.isArray(ts.profileAddons) ? ts.profileAddons : [];
+    const addonsListHtml = pAddons.length
+      ? pAddons.map((a, ai) => \`<div class="row" style="justify-content:space-between;padding:5px 8px;border-radius:7px;background:#09090d;border:1px solid #23232c;margin-top:6px"><span style="font-size:12px"><b>\${a.name||a.id||'Addon'}</b> \${a.version?'<small style="color:var(--muted)">v'+a.version+'</small>':''}</span><button class="del" style="padding:3px 8px;font-size:11px" onclick="removeProfileAddon(\${p.id},\${ai})">Remover</button></div>\`).join('')
+      : \`<small style="color:var(--muted);display:block;margin-top:4px">\${inh ? 'Usando addons da conta Stremio.' : 'Apenas Cinemeta ativo — adicione URLs de addons exclusivos deste perfil abaixo.'}</small>\`;
+    const inhHtml = p.id === 1
+      ? \`<small style="color:var(--muted)">Perfil principal: herda os addons da conta Stremio.</small>\`
+      : \`<label style="display:inline-flex;align-items:center;gap:8px;margin:0;cursor:pointer;color:var(--txt);font-size:13px"><input type="checkbox" style="width:auto" \${inh?'checked':''} onchange="setInheritAddons(\${p.id}, this.checked)" /> Copiar addons da conta Stremio</label>\`;
     div.innerHTML = \`
       <div>\${p.avatar ? '<img class="av" src="'+p.avatar+'" />' : '<div class="av" style="background:'+(p.color||'#1E88E5')+'">'+(p.name||'?')[0].toUpperCase()+'</div>'}</div>
       <div>
@@ -399,6 +407,17 @@ function renderAll(){
         <div class="row" style="margin-top:10px;justify-content:space-between">
           <div class="row" style="gap:8px">\${traktHtml}</div>
           <button class="sec" style="padding:6px 10px;font-size:12px" onclick="clearHistory(\${p.id})">Limpar histórico (\${(TRAKT_STATUS[String(p.id)]?.libCount)||0})</button>
+        </div>
+        <div class="trakt-box" style="margin-top:10px">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px">
+            <b style="font-size:13px">Addons deste perfil</b>
+            \${inhHtml}
+          </div>
+          \${addonsListHtml}
+          <div class="row" style="margin-top:8px">
+            <input id="adUrl_\${p.id}" placeholder="https://.../manifest.json ou stremio://..." class="col" style="padding:7px 10px;font-size:13px" />
+            <button class="sec" style="padding:7px 12px;font-size:12px" onclick="addProfileAddon(\${p.id})">+ Instalar addon</button>
+          </div>
         </div>
         <div id="traktBox_\${p.id}" class="trakt-box hidden"></div>
       </div>\`;
@@ -463,11 +482,53 @@ async function clearHistory(pid){
   }
 }
 
+async function setInheritAddons(pid, inherit){
+  try{
+    await api('/api/admin/profile/'+pid+'/addons-inherit', {method:'PUT', body:JSON.stringify({inherit:!!inherit})});
+    TRAKT_STATUS[String(pid)] = { ...(TRAKT_STATUS[String(pid)]||{}), inheritAddons: !!inherit };
+    renderAll();
+    toast(inherit ? 'Addons da conta Stremio ativados neste perfil.' : 'Addons copiados do Stremio desativados neste perfil!');
+  }catch(e){
+    toast('Erro: '+e.message);
+  }
+}
+
+async function addProfileAddon(pid){
+  const inp = document.getElementById('adUrl_'+pid);
+  const url = (inp && inp.value || '').trim();
+  if(!url) return toast('Cole a URL manifest.json do addon!');
+  try{
+    const r = await api('/api/admin/profile/'+pid+'/addons', {method:'POST', body:JSON.stringify({url})});
+    TRAKT_STATUS[String(pid)] = { ...(TRAKT_STATUS[String(pid)]||{}), profileAddons: r.profileAddons || [] };
+    if(inp) inp.value = '';
+    renderAll();
+    toast('Addon instalado exclusivamente neste perfil!');
+  }catch(e){
+    toast('Erro ao instalar addon: '+e.message);
+  }
+}
+
+async function removeProfileAddon(pid, idx){
+  const list = (TRAKT_STATUS[String(pid)] && TRAKT_STATUS[String(pid)].profileAddons) || [];
+  const item = list[idx];
+  if(!item) return;
+  if(!confirm('Remover o addon "'+(item.name||item.id||item.transportUrl)+'" deste perfil?')) return;
+  try{
+    const r = await api('/api/admin/profile/'+pid+'/addons', {method:'DELETE', body:JSON.stringify({transportUrl:item.transportUrl})});
+    TRAKT_STATUS[String(pid)] = { ...(TRAKT_STATUS[String(pid)]||{}), profileAddons: r.profileAddons || [] };
+    renderAll();
+    toast('Addon removido deste perfil.');
+  }catch(e){
+    toast('Erro: '+e.message);
+  }
+}
+
 function addProfile(){
   if(CFG.profiles.length>=6) return toast('Máximo de 6 perfis');
   const used = new Set(CFG.profiles.map(p=>p.id));
   let id=1; while(used.has(id)) id++;
   CFG.profiles.push({id, name:'Perfil '+id, color:'#43A047', avatar:'', pin:'', made:Math.floor(Date.now()/1000)});
+  TRAKT_STATUS[String(id)] = { connected: false, libCount: 0, inheritAddons: false, profileAddons: [] };
   renderAll();
 }
 
@@ -669,18 +730,47 @@ export default {
       if (request.method === "GET" && path === "/api/admin/config") {
         const cfg = await getConfig(env);
         const states = await getProfileStates(env, cfg.profiles);
-        const traktStatus: Record<string, { connected: boolean; username?: string; libCount?: number }> = {};
+        const traktStatus: Record<
+          string,
+          {
+            connected: boolean;
+            username?: string;
+            libCount?: number;
+            inheritAddons?: boolean;
+            profileAddons?: Array<{ id?: string; name?: string; version?: string; transportUrl: string }>;
+          }
+        > = {};
         for (const p of cfg.profiles) {
           const st = states[String(p.id)] as
             | {
                 watchHistoryGrant?: { service?: string; token?: string } | null;
                 traktUser?: string;
                 lib?: Record<string, unknown>;
+                prefs?: Record<string, string>;
+                profileAddons?: Array<{ transportUrl?: string; manifest?: { id?: string; name?: string; version?: string } }>;
               }
             | undefined;
           const ok = !!(st?.watchHistoryGrant && st.watchHistoryGrant.service === "trakt" && st.watchHistoryGrant.token);
           const libCount = st?.lib && typeof st.lib === "object" ? Object.keys(st.lib).length : 0;
-          traktStatus[String(p.id)] = { connected: ok, username: ok ? st?.traktUser || "" : "", libCount };
+          const rawInh = st?.prefs?.inheritStremioAddons;
+          const inheritAddons = rawInh ? rawInh === "true" : p.id === 1;
+          const profileAddons = Array.isArray(st?.profileAddons)
+            ? st.profileAddons
+                .filter((a) => a && typeof a.transportUrl === "string")
+                .map((a) => ({
+                  id: a.manifest?.id || "",
+                  name: a.manifest?.name || "",
+                  version: a.manifest?.version || "",
+                  transportUrl: a.transportUrl as string,
+                }))
+            : [];
+          traktStatus[String(p.id)] = {
+            connected: ok,
+            username: ok ? st?.traktUser || "" : "",
+            libCount,
+            inheritAddons,
+            profileAddons,
+          };
         }
         return jsonResponse({ ...cfg, traktStatus });
       }
@@ -763,6 +853,82 @@ export default {
         await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
         return jsonResponse({ ok: true });
       }
+
+      const inhMatch = path.match(/^\/api\/admin\/profile\/([1-6])\/addons-inherit$/);
+      if (inhMatch && request.method === "PUT") {
+        const pid = inhMatch[1];
+        const body = (await request.json().catch(() => null)) as { inherit?: boolean } | null;
+        const inherit = !!body?.inherit;
+        const nowSec = Math.floor(Date.now() / 1000);
+        let st: Record<string, unknown> = {};
+        const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
+        if (prevRaw) {
+          try {
+            st = JSON.parse(prevRaw) as Record<string, unknown>;
+          } catch {
+            st = {};
+          }
+        }
+        const prefs = (st.prefs && typeof st.prefs === "object" ? st.prefs : {}) as Record<string, string>;
+        prefs.inheritStremioAddons = inherit ? "true" : "false";
+        st.prefs = prefs;
+        st.addonsUpdatedAt = nowSec;
+        st.updatedAt = nowSec;
+        await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
+        return jsonResponse({ ok: true, inherit });
+      }
+
+      const adMatch = path.match(/^\/api\/admin\/profile\/([1-6])\/addons$/);
+      if (adMatch && (request.method === "POST" || request.method === "DELETE")) {
+        const pid = adMatch[1];
+        const nowSec = Math.floor(Date.now() / 1000);
+        let st: Record<string, unknown> = {};
+        const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
+        if (prevRaw) {
+          try {
+            st = JSON.parse(prevRaw) as Record<string, unknown>;
+          } catch {
+            st = {};
+          }
+        }
+        const curList = (Array.isArray(st.profileAddons) ? st.profileAddons : []) as Array<{
+          transportUrl: string;
+          manifest: { id?: string; name?: string; version?: string };
+        }>;
+        if (request.method === "POST") {
+          const body = (await request.json().catch(() => null)) as { url?: string } | null;
+          let rawUrl = (body?.url || "").trim();
+          if (!rawUrl) return jsonResponse({ error: "Informe a URL do addon" }, 400);
+          if (rawUrl.startsWith("stremio://")) rawUrl = "https://" + rawUrl.slice("stremio://".length);
+          if (!/^https?:\/\//i.test(rawUrl)) return jsonResponse({ error: "URL inválida (use https:// ou stremio://)" }, 400);
+          if (!rawUrl.endsWith("/manifest.json")) rawUrl = rawUrl.replace(/\/+$/, "") + "/manifest.json";
+          const mr = await fetch(rawUrl, { headers: { "user-agent": "CinePaulo-CloudSync/1.0" } });
+          if (!mr.ok) return jsonResponse({ error: `Falha ao baixar manifest.json (HTTP ${mr.status})` }, 400);
+          const manifest = (await mr.json().catch(() => null)) as { id?: string; name?: string; version?: string } | null;
+          if (!manifest || typeof manifest !== "object" || !manifest.id || !manifest.name) {
+            return jsonResponse({ error: "manifest.json inválido (faltando id ou name)" }, 400);
+          }
+          const filtered = curList.filter((a) => a && a.transportUrl !== rawUrl);
+          filtered.push({ transportUrl: rawUrl, manifest });
+          st.profileAddons = filtered;
+        } else {
+          const body = (await request.json().catch(() => null)) as { transportUrl?: string } | null;
+          const tu = (body?.transportUrl || "").trim();
+          st.profileAddons = curList.filter((a) => a && a.transportUrl !== tu);
+        }
+        st.addonsUpdatedAt = nowSec;
+        st.updatedAt = nowSec;
+        await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
+        const summary = (st.profileAddons as Array<{ transportUrl: string; manifest?: { id?: string; name?: string; version?: string } }>).map(
+          (a) => ({
+            id: a.manifest?.id || "",
+            name: a.manifest?.name || "",
+            version: a.manifest?.version || "",
+            transportUrl: a.transportUrl,
+          }),
+        );
+        return jsonResponse({ ok: true, profileAddons: summary });
+      }
       return jsonResponse({ error: "not_found" }, 404);
     }
 
@@ -772,6 +938,20 @@ export default {
       const cfg = await getConfig(env);
       const redirectUri = `${url.origin}/api/trakt/callback`;
       const profileStates = await getProfileStates(env, cfg.profiles, cfg, redirectUri);
+      for (const p of cfg.profiles) {
+        if (p.id > 1) {
+          const k = String(p.id);
+          const existing = (profileStates[k] && typeof profileStates[k] === "object"
+            ? profileStates[k]
+            : { updatedAt: p.made || Math.floor(Date.now() / 1000) }) as Record<string, unknown>;
+          const prefs = (existing.prefs && typeof existing.prefs === "object" ? existing.prefs : {}) as Record<string, string>;
+          if (!prefs.inheritStremioAddons) {
+            prefs.inheritStremioAddons = "false";
+            existing.prefs = prefs;
+            profileStates[k] = existing;
+          }
+        }
+      }
       return jsonResponse({
         profiles: cfg.profiles,
         theme: cfg.theme,
@@ -819,7 +999,17 @@ export default {
         incoming.cwDismissed = {};
         incoming.historyResetAt = prevResetTs;
       }
-      incoming.updatedAt = Math.max(inTs, prevTraktTs, prevResetTs);
+      // Protect newer Web Panel exclusive addons / inheritStremioAddons toggle from a stale TV push
+      const prevAddonsTs = typeof prev.addonsUpdatedAt === "number" ? prev.addonsUpdatedAt : 0;
+      if (prevAddonsTs > inTs) {
+        incoming.profileAddons = prev.profileAddons ?? [];
+        const prevPrefs = (prev.prefs && typeof prev.prefs === "object" ? prev.prefs : {}) as Record<string, string>;
+        const inPrefs = (incoming.prefs && typeof incoming.prefs === "object" ? incoming.prefs : {}) as Record<string, string>;
+        if (prevPrefs.inheritStremioAddons) inPrefs.inheritStremioAddons = prevPrefs.inheritStremioAddons;
+        incoming.prefs = inPrefs;
+        incoming.addonsUpdatedAt = prevAddonsTs;
+      }
+      incoming.updatedAt = Math.max(inTs, prevTraktTs, prevResetTs, prevAddonsTs);
       await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(incoming));
       return jsonResponse({ ok: true, profileId: Number(pid) });
     }

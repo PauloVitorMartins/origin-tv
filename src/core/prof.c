@@ -3,6 +3,7 @@
 #include "core/app.h" /* CUSTOM_FORK */
 #include "core/cloudsync.h" /* CUSTOM_FORK */
 #include "core/traktrows.h" /* CUSTOM_FORK */
+#include "screens/board.h" /* CUSTOM_FORK */
 #include "screens/discover.h" /* CUSTOM_FORK */
 #include "core/stprof.h"
 #include "core/stremio.h"
@@ -40,6 +41,7 @@ void prof_select(int index) {
   sp_select(index);
   cloudsync_after_profile_switch(index); /* CUSTOM_FORK: reset dirty serial & pull incoming profile from cloud */
   traktrows_forget(); /* CUSTOM_FORK */
+  board_addons_changed(); /* CUSTOM_FORK: rebuild metadata/catalogs for new profile's addons */
   discover_invalidate(); /* CUSTOM_FORK */
   topnav_relayout(); /* CUSTOM_FORK */
   sb_account_moved(); /* (anything still out for the old profile is dropped) */

@@ -155,14 +155,15 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     return;
 
   int changed = 0;
-  const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows", "catalogueRows",
-                             "recsDismissed", "recsDismissedTT", "trackMem", "recentSearches" };
+  const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows",      "catalogueRows",
+                             "recsDismissed", "recsDismissedTT", "trackMem",      "recentSearches",
+                             "profileAddons" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     const cJSON *node = cJSON_GetObjectItemCaseSensitive(st, syncKeys[i]);
     if (node && !cJSON_IsNull(node)) {
       store_set_node(syncKeys[i], cJSON_Duplicate(node, 1));
       changed = 1;
-    } else if ((node && cJSON_IsNull(node)) || (i == 0 && !node)) {
+    } else if ((node && cJSON_IsNull(node)) || ((i == 0 || i == 8) && !node)) {
       if (store_node(syncKeys[i])) {
         store_remove(syncKeys[i]);
         changed = 1;
@@ -199,6 +200,8 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     lib_invalidate();
     traktrows_forget();
     board_trakt_stale();
+    board_addons_changed();
+    board_hero_changed();
     board_invalidate_all();
     topnav_relayout();
     if ((SCR == SCR_HOME || SCR == SCR_LIB) && !player_open())
@@ -293,14 +296,17 @@ static void push_profile(int profileId, int force) {
     return;
   double nowSec = (double)time(NULL);
   cJSON_AddNumberToObject(payload, "updatedAt", nowSec);
-  const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows", "catalogueRows",
-                             "recsDismissed", "recsDismissedTT", "trackMem", "recentSearches" };
+  const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows",      "catalogueRows",
+                             "recsDismissed", "recsDismissedTT", "trackMem",      "recentSearches",
+                             "profileAddons" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     cJSON *node = store_node(syncKeys[i]);
     if (node)
       cJSON_AddItemToObject(payload, syncKeys[i], cJSON_Duplicate(node, 1));
     else if (i == 0)
       cJSON_AddItemToObject(payload, "lib", cJSON_CreateObject());
+    else if (i == 8)
+      cJSON_AddItemToObject(payload, "profileAddons", cJSON_CreateArray());
   }
   cJSON *wh = store_node("watchHistoryGrant");
   if (wh)
@@ -313,7 +319,7 @@ static void push_profile(int profileId, int force) {
     "subsForced",   "defaultAudioTrack", "forceOrigAudio", "autoPlayNext", "skipIntro", "skipRecap",
     "prefRes",      "homeMyList",  "homeLayout",       "posterCards",   "cwCards",      "heroSource",
     "discoverTab",  "showsTab",    "moviesTab",        "animeTab",      "catalogueTab", "liveTab",
-    "videosTab"
+    "videosTab",    "inheritStremioAddons"
   };
   cJSON *prefs = cJSON_CreateObject();
   if (prefs) {
@@ -322,6 +328,8 @@ static void push_profile(int profileId, int force) {
       if (*v)
         cJSON_AddStringToObject(prefs, prefKeys[i], v);
     }
+    if (!cJSON_GetObjectItemCaseSensitive(prefs, "inheritStremioAddons"))
+      cJSON_AddStringToObject(prefs, "inheritStremioAddons", sb_profile_inherit_addons() ? "true" : "false");
     /* Sync per-profile addon enable/disable toggles (adOn_<addonKey>) */
     const cJSON *ads = sb_addons_account(), *ad;
     cJSON_ArrayForEach(ad, ads) {
