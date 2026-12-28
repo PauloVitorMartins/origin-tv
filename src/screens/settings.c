@@ -505,7 +505,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "blue", "Blue" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
-#define NCAT 17
+#define NCAT 18 /* CUSTOM_FORK: dedicated Profiles & Cloud Sync category separate from Stremio Account */
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_ADDONS, AB_N };
@@ -542,7 +542,8 @@ static Setting keyS[9 + 2 * IPTV_MAX_LISTS + 4];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
 static Setting supS[8];
-static Setting profS[28]; /* CUSTOM_FORK: room for Cloud Sync + Avatar URL */
+static Setting acctInfoS[6]; /* CUSTOM_FORK: Stremio/Nuvio account only */
+static Setting profS[28]; /* CUSTOM_FORK: dedicated Profiles, Avatars, Cloud Sync & Trakt per profile */
 static const Opt KIDS_AGES[] = {{"0", "0+"}, {"6", "6+"}, {"7", "7+"}, {"10", "10+"},
                                 {"12", "12+"}, {"13", "13+"}, {"14", "14+"}, {"16", "16+"}};
 static Opt liveOpts[ADDONS_MAX + 1];
@@ -1921,35 +1922,45 @@ static int kids_options(int n, int nuvio) {
           nuvio ? "Choose a parent PIN for this TV. Your Nuvio PIN stays unchanged." : "Use this profile's PIN to start or leave");
   return n;
 }
-static int prof_opts(void) {
-  int nprof = 0;
-  {
-    const char *svc = acct_is_nuvio() ? "Nuvio" : "Stremio",
-               *other = acct_is_nuvio() ? "Stremio" : "Nuvio"; /* which account is in use, and the way to the other */
-    set_act(&profS[nprof], "__acctinfo", T1("Using {s}", "s", svc), S.acct);
-    profS[nprof++].raw = 1;
-    if (nv_configured()) {
-      int kept = acct_other_kept();
-      set_act(&profS[nprof], kept ? "__acctswitch" : "__acctadd",
-              T1(kept ? "Switch to {s}" : "Add a {s} account", "s", other),
-              T(kept ? "Both stay signed in" : "This account stays signed in"));
-      profS[nprof++].raw = 1;
-    }
+static int acct_info_opts(void) { /* CUSTOM_FORK: Account-only section (Stremio/Nuvio account, separate from Profiles) */
+  int n = 0;
+  const char *svc = acct_is_nuvio() ? "Nuvio" : "Stremio",
+             *other = acct_is_nuvio() ? "Stremio" : "Nuvio";
+  set_act(&acctInfoS[n], "__acctinfo", T1("Using {s}", "s", svc), S.acct);
+  acctInfoS[n++].raw = 1;
+  set_act(&acctInfoS[n++], "__sync", "Sync Stremio addons & library", "Refresh addons from your Stremio account");
+  if (nv_configured()) {
+    int kept = acct_other_kept();
+    set_act(&acctInfoS[n], kept ? "__acctswitch" : "__acctadd",
+            T1(kept ? "Switch to {s}" : "Add a {s} account", "s", other),
+            T(kept ? "Both stay signed in" : "This account stays signed in"));
+    acctInfoS[n++].raw = 1;
   }
   if (acct_is_nuvio()) {
-    set_s(&profS[nprof++], "partyOn", "Watch Together", "Start a party from the player or join with a code", OO, 2, "false");
+    set_s(&acctInfoS[n++], "partyOn", "Watch Together", "Start a party from the player or join with a code", OO, 2, "false");
     if (partyapp_enabled())
-      set_act(&profS[nprof++], "__party", partyapp_active() ? "Leave party" : "Join party", "Watch Together");
+      set_act(&acctInfoS[n++], "__party", partyapp_active() ? "Leave party" : "Join party", "Watch Together");
+  }
+  return n;
+}
+static int prof_opts(void) {
+  int nprof = 0;
+  if (acct_is_nuvio()) {
     set_act(&profS[nprof++], "__profiles", "Switch profile", "See who\xe2\x80\x99s watching");
     set_s(&profS[nprof++], "askProfile", "Ask who\xe2\x80\x99s watching at start",
           "Off: straight into the last profile", OO, 2, "true");
     if (prof_current() > 0 && !form_touch())
       nprof = kids_options(nprof, 1);
-  } else if (sb_signed_in()) { /* Stremio has no profiles of its own: these are kept on this device */
+  } else if (sb_signed_in()) { /* CUSTOM_FORK: Origin+ Profiles & Cloud Sync (isolated history, Trakt, recs & prefs per profile) */
+    if (cloudsync_connected()) {
+      set_act(&profS[nprof], "__cloudsyncnow", "Cloud Sync: Sync now", cloudsync_status_text());
+      profS[nprof++].raw = 1;
+      set_act(&profS[nprof++], "__cloudsyncoff", "Disconnect Cloud Sync", "");
+    } else {
+      set_act(&profS[nprof++], "__cloudsync", "Connect Cloud Sync",
+              "Enter 6-digit code from your Web Panel to sync profiles, avatars & Trakt");
+    }
     int np = prof_count(), cur = prof_current();
-    if (np < SP_MAX)
-      set_act(&profS[nprof++], "__profadd", "Add a profile",
-              "Its own list, progress and remembered streams, kept on this device");
     if (np) {
       set_act(&profS[nprof++], "__profiles", "Switch profile", "See who\xe2\x80\x99s watching");
       set_s(&profS[nprof++], "askProfile", "Ask who\xe2\x80\x99s watching at start",
@@ -1969,6 +1980,12 @@ static int prof_opts(void) {
         nprof = kids_options(nprof, 0);
       if (locked)
         set_act(&profS[nprof++], "__profpinoff", "Remove PIN", "");
+    }
+    if (np < SP_MAX)
+      set_act(&profS[nprof++], "__profadd", "Add a profile",
+              "Separate history, Trakt, recommendations, subtitles & audio");
+    if (np) {
+      NvProfile p;
       for (int i = 0; i < np; i++)
         if (prof_get(i, &p) && p.index != SP_MAIN && p.index != cur) {
           snprintf(profKeys[p.index - 1], sizeof profKeys[0], "__profrm%d", p.index);
@@ -1978,23 +1995,22 @@ static int prof_opts(void) {
         }
     }
   }
-  /* CUSTOM_FORK: Private Cloudflare Worker Cloud Sync (profiles, avatars, Trakt keys, themes) */
-  if (cloudsync_connected()) {
-    set_act(&profS[nprof], "__cloudsyncnow", "Cloud Sync: Sync now", cloudsync_status_text());
-    profS[nprof++].raw = 1;
-    set_act(&profS[nprof++], "__cloudsyncoff", "Disconnect Cloud Sync", "");
-  } else {
-    set_act(&profS[nprof++], "__cloudsync", "Connect Cloud Sync",
-            "Pair with your Cloudflare Web Panel (URL#CODE) for profiles, avatars and Trakt");
-  }
   int sync = history_service();
+  const char *pnm = prof_name();
+  static char traktLbl[96], simklLbl[96];
+  snprintf(traktLbl, sizeof traktLbl, *pnm ? "Connect Trakt (%s)" : "Connect Trakt", pnm);
+  snprintf(simklLbl, sizeof simklLbl, *pnm ? "Connect Simkl (%s)" : "Connect Simkl", pnm);
   if (sync)
     set_act(&profS[nprof++], "__historyOff", "Disconnect watch history", sync == HISTORY_TRAKT ? "Trakt" : "Simkl");
   else {
-    if (history_registered(HISTORY_TRAKT)) /* (needs the user's own registration: docs/watch-history.md) */
-      set_act(&profS[nprof++], "__historyTrakt", "Connect Trakt", "Share new movie and episode completions");
-    if (history_registered(HISTORY_SIMKL))
-      set_act(&profS[nprof++], "__historySimkl", "Connect Simkl", "Share new movie and episode completions");
+    if (history_registered(HISTORY_TRAKT)) {
+      set_act(&profS[nprof], "__historyTrakt", traktLbl, "Separate Trakt sync for this profile");
+      profS[nprof++].raw = 1;
+    }
+    if (history_registered(HISTORY_SIMKL)) {
+      set_act(&profS[nprof], "__historySimkl", simklLbl, "Separate Simkl sync for this profile");
+      profS[nprof++].raw = 1;
+    }
   }
   return nprof;
 }
@@ -2303,6 +2319,7 @@ static void build(void) {
   int nl = lang_opts(), nk = keys_opts(), na = addon_opts(), nr = recs_opts();
   set_act(&acctS[0], "__logout", "Log out", S.acct);
   acctS[0].raw = 1;
+  int nacct = acct_info_opts();
   int nprof = prof_opts();
   int nab = about_opts();
   /* grouped by task: what you watch, what the screens look like, account and system; Log out on its own, last */
@@ -2323,7 +2340,8 @@ static void build(void) {
       rowsPg[ROWS_CATALOGUE].n, 0 },
     { "Screens", "Search", "ph_search", "Where the results come from, and their language", NULL, searchS, nsearch, 0 },
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
-    { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
+    { "Account and system", "Profiles & Sync", "set_acct", "Profiles, avatars, Cloud Sync & Trakt", NULL, profS, nprof, 0 },
+    { "Account and system", "Stremio Account", "set_acct", "Your Stremio account & addon sync", NULL, acctInfoS, nacct, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
     { "Account and system", "Keys", "set_keys", "Titles in your language, ratings and reviews", "keys", keyS, nk, 0 },
     { "Account and system", "About", "info", "Version, updates, logs and support", "about", supS, nab, 0 },

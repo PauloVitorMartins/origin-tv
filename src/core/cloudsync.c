@@ -145,12 +145,23 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     return;
 
   int changed = 0;
-  const char *syncKeys[] = { "lib", "cwDismissed", "homeRows", "catalogueRows" };
-  for (int i = 0; i < 4; i++) {
+  const char *syncKeys[] = { "lib",           "cwDismissed", "homeRows",   "catalogueRows",
+                             "recsDismissed", "recsDismissedTT", "trackMem", "recentSearches" };
+  for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     const cJSON *node = cJSON_GetObjectItemCaseSensitive(st, syncKeys[i]);
     if (node && !cJSON_IsNull(node)) {
       store_set_node(syncKeys[i], cJSON_Duplicate(node, 1));
       changed = 1;
+    }
+  }
+  const cJSON *prefs = cJSON_GetObjectItemCaseSensitive(st, "prefs");
+  if (cJSON_IsObject(prefs)) {
+    const cJSON *kv;
+    cJSON_ArrayForEach(kv, prefs) {
+      if (kv->string && cJSON_IsString(kv)) {
+        store_set(kv->string, kv->valuestring);
+        changed = 1;
+      }
     }
   }
   if (changed) {
@@ -230,11 +241,26 @@ void cloudsync_push_profile_now(int profileId) {
     return;
   double nowSec = (double)time(NULL);
   cJSON_AddNumberToObject(payload, "updatedAt", nowSec);
-  const char *syncKeys[] = { "lib", "cwDismissed", "homeRows", "catalogueRows" };
-  for (int i = 0; i < 4; i++) {
+  const char *syncKeys[] = { "lib",           "cwDismissed", "homeRows",   "catalogueRows",
+                             "recsDismissed", "recsDismissedTT", "trackMem", "recentSearches" };
+  for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     cJSON *node = store_node(syncKeys[i]);
     if (node)
       cJSON_AddItemToObject(payload, syncKeys[i], cJSON_Duplicate(node, 1));
+  }
+  const char *prefKeys[] = { "recsLang1",    "recsLang2",   "recsOn",           "recsNoAnime",
+                             "recsRegion",   "accent",      "subsLang",         "subsLang2",
+                             "subsSize",     "subsPos",     "subsColor",        "subsBg",
+                             "subsForced",   "defaultAudioTrack", "forceOrigAudio", "autoPlayNext",
+                             "skipIntro",    "skipRecap",   "prefRes",          "homeMyList" };
+  cJSON *prefs = cJSON_CreateObject();
+  if (prefs) {
+    for (int i = 0; i < (int)(sizeof prefKeys / sizeof *prefKeys); i++) {
+      const char *v = store_get(prefKeys[i], "");
+      if (*v)
+        cJSON_AddStringToObject(prefs, prefKeys[i], v);
+    }
+    cJSON_AddItemToObject(payload, "prefs", prefs);
   }
   char *json = cJSON_PrintUnformatted(payload);
   cJSON_Delete(payload);
