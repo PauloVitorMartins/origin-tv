@@ -79,8 +79,10 @@ static void leave_for(int index) {
     login_profile_go(index);
     return;
   }
-  if (index == prof_current())
+  if (index == prof_current()) {
+    cloudsync_pull_now(0); /* CUSTOM_FORK: pull latest cloud Continue Watching / Trakt for this profile */
     return; /* the one already behind */
+  }
   if (!prof_kept(index)) {
     static char arg[32];
     snprintf(arg, sizeof arg, "load:%d", index);

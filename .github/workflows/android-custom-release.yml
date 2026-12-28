@@ -63,6 +63,6 @@ jobs:
         run: |
           gh release create "v${VER}" \
             build/android/apk/*.apk \
-            --title "Origin+ v${VER}" \
-            --notes "Build customizado Origin+ (RGBA sem compressão ETC2, avatares personalizados, Cloud Sync, Trakt por perfil e temas sazonais)." \
+            --title "CinePaulo v${VER}" \
+            --notes "Build customizado CinePaulo (perfis isolados com Cloud Sync, Trakt individual por perfil, avatares personalizados, RGBA sem compressão ETC2 e temas sazonais)." \
             --latest

@@ -398,6 +398,7 @@ function renderAll(){
         </div>
         <div class="row" style="margin-top:10px;justify-content:space-between">
           <div class="row" style="gap:8px">\${traktHtml}</div>
+          <button class="sec" style="padding:6px 10px;font-size:12px" onclick="clearHistory(\${p.id})">Limpar histórico (\${(TRAKT_STATUS[String(p.id)]?.libCount)||0})</button>
         </div>
         <div id="traktBox_\${p.id}" class="trakt-box hidden"></div>
       </div>\`;
@@ -442,9 +443,21 @@ async function disconnectTrakt(pid){
   if(!confirm('Desconectar o Trakt deste perfil em todas as TVs?')) return;
   try{
     await api('/api/admin/profile/'+pid+'/trakt', {method:'DELETE'});
-    TRAKT_STATUS[String(pid)] = { connected: false };
+    TRAKT_STATUS[String(pid)] = { ...(TRAKT_STATUS[String(pid)]||{}), connected: false, username: '' };
     renderAll();
     toast('Trakt desconectado deste perfil.');
+  }catch(e){
+    toast('Erro: '+e.message);
+  }
+}
+
+async function clearHistory(pid){
+  if(!confirm('Limpar o Continuar Assistindo e o histórico local deste perfil em todas as TVs? (Não afeta outros perfis)')) return;
+  try{
+    await api('/api/admin/profile/'+pid+'/history', {method:'DELETE'});
+    TRAKT_STATUS[String(pid)] = { ...(TRAKT_STATUS[String(pid)]||{}), libCount: 0 };
+    renderAll();
+    toast('Histórico deste perfil limpo!');
   }catch(e){
     toast('Erro: '+e.message);
   }
@@ -630,6 +643,7 @@ export default {
       }
       st.watchHistoryGrant = grant;
       st.traktUser = username;
+      st.traktUpdatedAt = nowSec;
       st.updatedAt = nowSec;
       await env.SYNC_KV.put(`profile_state:${pkce.pid}`, JSON.stringify(st));
       return Response.redirect(`${url.origin}/?trakt=ok&u=${encodeURIComponent(username)}`, 302);
@@ -655,11 +669,18 @@ export default {
       if (request.method === "GET" && path === "/api/admin/config") {
         const cfg = await getConfig(env);
         const states = await getProfileStates(env, cfg.profiles);
-        const traktStatus: Record<string, { connected: boolean; username?: string }> = {};
+        const traktStatus: Record<string, { connected: boolean; username?: string; libCount?: number }> = {};
         for (const p of cfg.profiles) {
-          const st = states[String(p.id)] as { watchHistoryGrant?: { service?: string; token?: string } | null; traktUser?: string } | undefined;
+          const st = states[String(p.id)] as
+            | {
+                watchHistoryGrant?: { service?: string; token?: string } | null;
+                traktUser?: string;
+                lib?: Record<string, unknown>;
+              }
+            | undefined;
           const ok = !!(st?.watchHistoryGrant && st.watchHistoryGrant.service === "trakt" && st.watchHistoryGrant.token);
-          traktStatus[String(p.id)] = { connected: ok, username: ok ? st?.traktUser || "" : "" };
+          const libCount = st?.lib && typeof st.lib === "object" ? Object.keys(st.lib).length : 0;
+          traktStatus[String(p.id)] = { connected: ok, username: ok ? st?.traktUser || "" : "", libCount };
         }
         return jsonResponse({ ...cfg, traktStatus });
       }
@@ -716,6 +737,28 @@ export default {
         }
         st.watchHistoryGrant = null;
         delete st.traktUser;
+        st.traktUpdatedAt = nowSec;
+        st.updatedAt = nowSec;
+        await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
+        return jsonResponse({ ok: true });
+      }
+
+      const histDel = path.match(/^\/api\/admin\/profile\/([1-6])\/history$/);
+      if (histDel && request.method === "DELETE") {
+        const pid = histDel[1];
+        const nowSec = Math.floor(Date.now() / 1000);
+        let st: Record<string, unknown> = {};
+        const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
+        if (prevRaw) {
+          try {
+            st = JSON.parse(prevRaw) as Record<string, unknown>;
+          } catch {
+            st = {};
+          }
+        }
+        st.lib = {};
+        st.cwDismissed = {};
+        st.historyResetAt = nowSec;
         st.updatedAt = nowSec;
         await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
         return jsonResponse({ ok: true });
@@ -745,8 +788,39 @@ export default {
       const pid = profMatch[1];
       const text = await request.text();
       if (text.length > 512 * 1024) return jsonResponse({ error: "payload_too_large" }, 413);
-      JSON.parse(text); // validate JSON
-      await env.SYNC_KV.put(`profile_state:${pid}`, text);
+      const incoming = JSON.parse(text) as Record<string, unknown>;
+      const inTs = typeof incoming.updatedAt === "number" ? incoming.updatedAt : Math.floor(Date.now() / 1000);
+      let prev: Record<string, unknown> = {};
+      const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
+      if (prevRaw) {
+        try {
+          prev = JSON.parse(prevRaw) as Record<string, unknown>;
+        } catch {
+          prev = {};
+        }
+      }
+      // Protect newer Web Panel Trakt connect/disconnect & preserve traktUser display name
+      const prevTraktTs = typeof prev.traktUpdatedAt === "number" ? prev.traktUpdatedAt : 0;
+      if (prevTraktTs > inTs) {
+        incoming.watchHistoryGrant = prev.watchHistoryGrant ?? null;
+        if (prev.traktUser) incoming.traktUser = prev.traktUser;
+        incoming.traktUpdatedAt = prevTraktTs;
+      } else {
+        const prevGrant = prev.watchHistoryGrant as { token?: string } | null | undefined;
+        const inGrant = incoming.watchHistoryGrant as { token?: string } | null | undefined;
+        if (prev.traktUser && inGrant?.token && prevGrant?.token === inGrant.token) {
+          incoming.traktUser = prev.traktUser;
+        }
+      }
+      // Protect newer Web Panel history reset from a stale TV push
+      const prevResetTs = typeof prev.historyResetAt === "number" ? prev.historyResetAt : 0;
+      if (prevResetTs > inTs) {
+        incoming.lib = {};
+        incoming.cwDismissed = {};
+        incoming.historyResetAt = prevResetTs;
+      }
+      incoming.updatedAt = Math.max(inTs, prevTraktTs, prevResetTs);
+      await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(incoming));
       return jsonResponse({ ok: true, profileId: Number(pid) });
     }
 

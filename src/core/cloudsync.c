@@ -11,6 +11,7 @@
 #include "core/tmdb.h"
 #include "core/traktrows.h"
 #include "screens/board.h"
+#include "screens/player.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +23,7 @@
 #define CS_DEFAULT_URL "https://origin-plus-sync.stardew-modpack-license-worker.workers.dev"
 
 static struct {
-  int pulling, pushing, pairing;
+  int pulling, repull, pushing, pairing;
   Uint32 lastPull, lastPush, dirtyAt;
   unsigned lastSerial;
   int lastProf;
@@ -161,6 +162,11 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     if (node && !cJSON_IsNull(node)) {
       store_set_node(syncKeys[i], cJSON_Duplicate(node, 1));
       changed = 1;
+    } else if ((node && cJSON_IsNull(node)) || (i == 0 && !node)) {
+      if (store_node(syncKeys[i])) {
+        store_remove(syncKeys[i]);
+        changed = 1;
+      }
     }
   }
   /* Sync per-profile Trakt/Simkl OAuth grant (connect OR disconnect across all TVs!) */
@@ -193,8 +199,10 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     lib_invalidate();
     traktrows_forget();
     board_trakt_stale();
-    board_invalidate();
+    board_invalidate_all();
     topnav_relayout();
+    if ((SCR == SCR_HOME || SCR == SCR_LIB) && !player_open())
+      board_rebuild();
   }
 }
 
@@ -207,6 +215,10 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
     snprintf(CS.status, sizeof CS.status, "Sync error (HTTP %d)", status);
     if (manual)
       toast(CS.status, 3000, NULL);
+    if (CS.repull) {
+      CS.repull = 0;
+      cloudsync_pull_now(0);
+    }
     return;
   }
   cJSON *root = net_json(body);
@@ -231,15 +243,24 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
     apply_remote_profile_state(sp_current(), cJSON_GetObjectItemCaseSensitive(root, "profileStates"));
 
   CS.lastSerial = store_serial();
+  CS.dirtyAt = 0;
   snprintf(CS.status, sizeof CS.status, "Synced (%d profiles)", sp_count());
   if (manual)
     toast("Cloud Sync updated!", 2500, NULL);
   net_json_free(root);
+  if (CS.repull) {
+    CS.repull = 0;
+    cloudsync_pull_now(0);
+  }
 }
 
 void cloudsync_pull_now(int manual) {
-  if (!cloudsync_connected() || CS.pulling)
+  if (!cloudsync_connected())
     return;
+  if (CS.pulling) {
+    CS.repull = 1;
+    return;
+  }
   char base[320], url[400], hdr[320];
   trim_url(base, sizeof base, store_get("cloudSyncUrl", ""));
   snprintf(url, sizeof url, "%s/api/state", base);
@@ -252,14 +273,20 @@ static void on_push_done(int status, const unsigned char *body, size_t len, void
   (void)body;
   (void)len;
   (void)ud;
-  CS.pushing = 0;
+  if (CS.pushing > 0)
+    CS.pushing--;
   CS.lastPush = SDL_GetTicks();
   if (status >= 200 && status < 300)
     snprintf(CS.status, sizeof CS.status, "Synced (%d profiles)", sp_count());
 }
 
-void cloudsync_push_profile_now(int profileId) {
-  if (!cloudsync_connected() || acct_is_nuvio() || !sb_signed_in() || profileId < 1 || CS.pushing)
+static void push_profile(int profileId, int force) {
+  if (!cloudsync_connected() || acct_is_nuvio() || !sb_signed_in() || profileId < 1)
+    return;
+  /* Safety guard: NEVER push the currently loaded store under a different profile's ID! */
+  if (profileId != sp_current())
+    return;
+  if (!force && CS.pushing > 0)
     return;
   cJSON *payload = cJSON_CreateObject();
   if (!payload)
@@ -272,6 +299,8 @@ void cloudsync_push_profile_now(int profileId) {
     cJSON *node = store_node(syncKeys[i]);
     if (node)
       cJSON_AddItemToObject(payload, syncKeys[i], cJSON_Duplicate(node, 1));
+    else if (i == 0)
+      cJSON_AddItemToObject(payload, "lib", cJSON_CreateObject());
   }
   cJSON *wh = store_node("watchHistoryGrant");
   if (wh)
@@ -322,17 +351,29 @@ void cloudsync_push_profile_now(int profileId) {
   snprintf(url, sizeof url, "%s/api/profile/%d/state", base, profileId);
   snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\nContent-Type: application/json",
            store_get("cloudSyncToken", ""));
-  CS.pushing = 1;
+  CS.pushing++;
   net_send("PUT", url, hdr, json, strlen(json), 15000, on_push_done, NULL);
   free(json);
 }
 
-void cloudsync_on_profile_switch(int oldId, int newId) {
+void cloudsync_push_profile_now(int profileId) {
+  push_profile(profileId, 0);
+}
+
+void cloudsync_before_profile_switch(int oldId) {
   if (!cloudsync_connected() || acct_is_nuvio())
     return;
+  CS.dirtyAt = 0;
   if (oldId > 0)
-    cloudsync_push_profile_now(oldId);
+    push_profile(oldId, 1);
+}
+
+void cloudsync_after_profile_switch(int newId) {
+  if (!cloudsync_connected() || acct_is_nuvio())
+    return;
   CS.lastProf = newId;
+  CS.lastSerial = store_serial();
+  CS.dirtyAt = 0;
   cloudsync_pull_now(0);
 }
 
@@ -447,7 +488,7 @@ void cloudsync_tick(void) {
     CS.lastSerial = ser;
     CS.dirtyAt = now | 1;
   }
-  if (CS.dirtyAt && !CS.pushing && now - CS.dirtyAt >= CS_PUSH_DEBOUNCE) {
+  if (CS.dirtyAt && !CS.pushing && !CS.pulling && now - CS.dirtyAt >= CS_PUSH_DEBOUNCE) {
     CS.dirtyAt = 0;
     int cur = sp_current();
     if (cur > 0)

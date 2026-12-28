@@ -36,8 +36,9 @@ void prof_select(int index) {
   int prev = sp_current();
   if (index == prev)
     return;
+  cloudsync_before_profile_switch(prev); /* CUSTOM_FORK: push outgoing profile BEFORE store_scope_swap */
   sp_select(index);
-  cloudsync_on_profile_switch(prev, index); /* CUSTOM_FORK */
+  cloudsync_after_profile_switch(index); /* CUSTOM_FORK: reset dirty serial & pull incoming profile from cloud */
   traktrows_forget(); /* CUSTOM_FORK */
   discover_invalidate(); /* CUSTOM_FORK */
   topnav_relayout(); /* CUSTOM_FORK */
