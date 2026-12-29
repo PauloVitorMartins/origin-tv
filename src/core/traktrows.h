@@ -24,4 +24,12 @@ void traktrows_list_add(const char *slug, const char *type, const char *imdb, vo
 void traktrows_list_remove(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_list_create(const char *name, const char *privacy, void (*cb)(int ok, const char *slug, void *ud), void *ud);
 
+/* 2-way Trakt playback progress & watched-episode sync */
+void traktrows_warm_playback(void);
+void traktrows_remember_playback(const char *imdb, const char *type, const char *videoId, float progressPct, int forceFresh);
+float traktrows_playback_progress(const char *imdb, const char *videoId, double *pausedAtMs);
+int traktrows_show_paused_video(const char *imdb, char *outVid, size_t cap, float *outPct);
+int traktrows_ep_watched(const char *imdb, int season, int episode);
+void traktrows_scrobble_pause(const char *type, const char *imdb, const char *videoId, float progressPct);
+
 #endif

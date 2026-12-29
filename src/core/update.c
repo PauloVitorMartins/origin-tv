@@ -863,9 +863,15 @@ void update_tick(float dt) {
       toast(T("The update failed"), 2500, NULL);
       changed();
     } else if (m[0] && strcmp(tm, U.msg)) {
-      snprintf(U.msg, sizeof U.msg, "%s", tm);
-      fprintf(stderr, "[update] %s\n", m);
-      changed();
+      static double lastPctAt;
+      double now = app_now();
+      int isPct = st == 0 && strchr(m, '%') != NULL && strstr(m, "100%") == NULL;
+      if (!isPct || now - lastPctAt >= 0.25) {
+        lastPctAt = now;
+        snprintf(U.msg, sizeof U.msg, "%s", tm);
+        fprintf(stderr, "[update] %s\n", m);
+        changed();
+      }
     }
   }
 #endif

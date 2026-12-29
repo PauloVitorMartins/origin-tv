@@ -208,6 +208,7 @@ static const char *mname(void) {
 }
 
 /* ---- watched ---- */
+static const char *imdb_of(char *buf, size_t cap);
 static void load_watched(void) {
   D.ver++;
   free(D.watched);
@@ -220,9 +221,25 @@ static void load_watched(void) {
   const cJSON *st = js_obj(lib, "state");
   const cJSON *videos = js_arr(D.meta, "videos");
   int n = videos ? cJSON_GetArraySize(videos) : 0;
-  if (lib && n) {
-    D.watched = calloc(n, sizeof(int));
-    lib_ep_watched_map(lib, videos, D.watched);
+  if (n > 0) {
+    D.watched = calloc((size_t)n, sizeof(int));
+    if (D.watched) {
+      if (lib)
+        lib_ep_watched_map(lib, videos, D.watched);
+      /* CUSTOM_FORK: overlay Trakt watched episodes so progress bars & next-episode match Trakt */
+      char im[32];
+      if (traktrows_available() && imdb_of(im, sizeof im)[0]) {
+        int i = 0;
+        const cJSON *v;
+        cJSON_ArrayForEach(v, videos) {
+          int se = (int)js_num(v, "season", 0);
+          int ep = (int)js_num(v, "episode", js_num(v, "number", 0));
+          if (se > 0 && ep > 0 && traktrows_ep_watched(im, se, ep))
+            D.watched[i] = 1;
+          i++;
+        }
+      }
+    }
   }
   if (st) {
     const char *v = js_str(st, "video_id", "");
@@ -230,6 +247,16 @@ static void load_watched(void) {
     if (*v && d > 0) {
       snprintf(D.resVid, sizeof D.resVid, "%s", v);
       D.resPct = (float)(js_num(st, "timeOffset", 0) / d);
+    }
+  }
+  /* CUSTOM_FORK: if Trakt has a paused episode for this show, show its resume badge too */
+  {
+    char im[32], tkVid[64];
+    float tkPct = 0;
+    if (traktrows_available() && imdb_of(im, sizeof im)[0] &&
+        traktrows_show_paused_video(im, tkVid, sizeof tkVid, &tkPct) && tkPct > 0.01f) {
+      snprintf(D.resVid, sizeof D.resVid, "%s", tkVid);
+      D.resPct = tkPct;
     }
   }
 }
@@ -498,6 +525,17 @@ static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
     }
     cJSON *lb = lib_get(ID());
     int rs = js_num(js_obj(lb, "state"), "timeOffset", 0) > 60000;
+    if (!rs && traktrows_available()) { /* CUSTOM_FORK: show Resume when Trakt has paused playback */
+      char im[32], vid[80];
+      if (imdb_of(im, sizeof im)[0]) {
+        if (is_series()) {
+          if (play_target(vid, sizeof vid) && traktrows_playback_progress(im, vid, NULL) > 0.01f)
+            rs = 1;
+        } else if (traktrows_playback_progress(im, im, NULL) > 0.01f) {
+          rs = 1;
+        }
+      }
+    }
     *icon = "play";
     snprintf(out, cap, "%s", T(rs ? "Resume" : "Play"));
     break;
@@ -1887,6 +1925,12 @@ static void render(void) {
   int snap = app_now() - D.openAt < 3;
   if (is_series()) {
     const char *av = D.p.it.videoId[0] && strcmp(D.p.it.videoId, ID()) ? D.p.it.videoId : NULL;
+    char tkPausedVid[64] = "";
+    if (!av && traktrows_available()) { /* CUSTOM_FORK: jump to Trakt's paused episode if present */
+      char im[32];
+      if (imdb_of(im, sizeof im)[0] && traktrows_show_paused_video(im, tkPausedVid, sizeof tkPausedVid, NULL))
+        av = tkPausedVid;
+    }
     if (!av) {
       cJSON *lib = lib_get(ID());
       const cJSON *st = js_obj(lib, "state");
@@ -2041,6 +2085,12 @@ static void enter(const void *pp) {
   tween_set(&D.pRingA, 0);
   D.posterSeen = D.logoSeen = 0;
   TK.open = 0; /* CUSTOM_FORK */
+  traktrows_warm_playback(); /* CUSTOM_FORK: ensure Trakt playback & watched episodes are warm */
+  if (D.p.it.progress > 0.01f && D.p.it.progress < 0.96f && traktrows_available()) {
+    /* CUSTOM_FORK: carry exact Trakt CW card timestamp straight to Details & Player */
+    const char *v = D.p.it.videoId[0] ? D.p.it.videoId : ID();
+    traktrows_remember_playback(ID(), D.p.it.type, v, D.p.it.progress * 100.0f, 1);
+  }
   D.posterLate = D.logoLate = 0;
   D.posterPh = 0;
   D.moreWait = 0;

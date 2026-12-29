@@ -23,6 +23,7 @@
 #include "screens/saver.h"
 #include "core/app.h"
 #include "core/history.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: 2-way Trakt playback resume & pause scrobble */
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/json.h"
@@ -1331,6 +1332,9 @@ static void save_progress(int push) {
   } else {
     Item it = lib_item();
     lib_set_progress(P.id, &it, P.vid, at * 1000, d * 1000, push);
+    /* CUSTOM_FORK: send paused playback timestamp back to Trakt on pause/exit for 2-way sync */
+    if (push && d > 30 && at > 5 && at < d * 0.92 && traktrows_available())
+      traktrows_scrobble_pause(P.type, P.id, P.vid, (float)(at * 100.0 / d));
   }
   P.lastSave = now_();
 }
@@ -1386,17 +1390,64 @@ static void resume_say(double sec) {
   fmt_time(sec, ft, sizeof ft);
   snprintf(resumeMsg, sizeof resumeMsg, "%s%s", T("Resuming from "), ft);
 }
+/* CUSTOM_FORK: parse local library state.lastWatched (ms) to compare freshness against Trakt paused_at */
+static double lib_last_watched_ms(const cJSON *st) {
+  const cJSON *v = st ? cJSON_GetObjectItemCaseSensitive(st, "lastWatched") : NULL;
+  if (cJSON_IsNumber(v))
+    return v->valuedouble;
+  if (cJSON_IsString(v) && v->valuestring) {
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    int ms = 0;
+    if (sscanf(v->valuestring, "%d-%d-%dT%d:%d:%d.%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
+               &tm.tm_sec, &ms) >= 6) {
+      tm.tm_year -= 1900;
+      tm.tm_mon -= 1;
+      return (double)timegm(&tm) * 1000.0 + ms;
+    }
+  }
+  return 0;
+}
+static int trakt_resume_preferred(float *outPct) {
+  if (P.isTrailer || P.startAt != 0 || live_tv() || !traktrows_available())
+    return 0;
+  double tkTs = 0;
+  float pct = traktrows_playback_progress(P.id, P.vid, &tkTs);
+  if (pct <= 0.01f || pct >= 0.96f)
+    return 0;
+  cJSON *l = lib_get(P.id);
+  const cJSON *st = js_obj(l, "state");
+  int hasLocal = st && !strcmp(js_str(st, "video_id", ""), P.vid) && js_num(st, "timeOffset", 0) > 5000;
+  double locTs = hasLocal ? lib_last_watched_ms(st) : 0;
+  if (!hasLocal || (tkTs > 0 && tkTs > locTs)) {
+    if (outPct)
+      *outPct = pct;
+    return 1;
+  }
+  return 0;
+}
 static void try_resume(void) {
   if (P.didResume || P.isTrailer)
     return;
   double d = dur();
   if (debrid_link() && (!isfinite(d) || d <= 0 || (d < SHORT_CLIP_SEC && !P.meta)) && now_() - P.liveT0 < 10)
     return; /* (the clip check can't decide yet: tried again on the next frame) */
+  float tkPct = 0;
+  int useTrakt = trakt_resume_preferred(&tkPct);
+  if (useTrakt && (!isfinite(d) || d <= 30.0) && now_() - P.liveT0 < 12)
+    return; /* CUSTOM_FORK: wait until video duration is known so we seek to Trakt's exact percentage */
   P.didResume = 1;
   if (short_clip())
     return; /* a stale link's notice clip: no place of the title's is sought in it */
-  int fromLib;
+  int fromLib = 0;
   double sec = resume_sec(&fromLib);
+  if (useTrakt && isfinite(d) && d > 30.0) {
+    double tsec = d * (double)tkPct;
+    if (tsec > 5.0 && tsec < d - 30.0) {
+      sec = tsec;
+      fromLib = 1;
+    }
+  }
   if (sec <= 0)
     return;
   video_seek(sec);
@@ -1412,7 +1463,7 @@ static void try_resume(void) {
    conversion's, the reloads after an audio change or an error call pl_load / pl_load_timed and keep their jump. */
 static void pl_load_resume(const char *u) {
   int fromLib = 0;
-  double sec = P.didResume ? 0 : resume_sec(&fromLib);
+  double sec = P.didResume || trakt_resume_preferred(NULL) ? 0 : resume_sec(&fromLib);
   if (sec <= 0) {
     pl_load(u);
     return;

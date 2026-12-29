@@ -3184,7 +3184,7 @@ static void layout(void) {
         tween_set(&r->dy, -14);
         tween_to(&r->dy, 0, 0.28f, GLIDE_EASE);
       } /* a new row: in from just above, its words fading in */
-      if (r->hash != hs && j >= 0)
+      if (r->hash != hs && j >= 0 && strcmp(o->k, "__upd") != 0) /* CUSTOM_FORK: never strobe-fade the update progress row */
         r->txAt = app_now();
       tween_to(&r->swK, on, 0.26f, EASE_SNAP);
       tween_to(&r->swC, on, 0.22f, EASE_CSS_EASE);
