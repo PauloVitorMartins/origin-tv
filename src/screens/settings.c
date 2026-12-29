@@ -529,7 +529,7 @@ static Setting
     lookS[16]; /* CUSTOM_FORK: room for highQualityArt + seasonalTheme */
 static Setting upcomingBase; /* Upcoming episodes' row */
 static Setting videosBase; /* the Videos tab's switch */
-static Setting tabS[11]; /* CUSTOM_FORK: +discoverTab +collectionsTab +mcuTab (after the nine switches: liveOpen + liveAddon) */
+static Setting tabS[12]; /* CUSTOM_FORK: +discoverTab +collectionsTab +streamingsTab +mcuTab (after the ten switches: liveOpen + liveAddon) */
 static int ntabs = 7;
 #define HOME_ADDON_MAX 64 /* the addons with catalogues Home rows lists */
 static Setting homeS[4 + HOME_ADDON_MAX]; /* (whose rows, the collections, the addon, the order; then each addon) */
@@ -667,7 +667,7 @@ static void live_addon_opts(void) {
     liveOpts[k + 1] = (Opt){ liveIds[k], liveNames[k] };
     k++;
   }
-  ntabs = 9; /* CUSTOM_FORK */
+  ntabs = 10; /* CUSTOM_FORK */
   static const Opt OPENS[] = { { "play", "Plays at once" }, { "page", "Its page" } };
   if (!form_touch())
     set_s(&tabS[ntabs++], "liveOpen", "Opening a Live TV channel",
@@ -2325,12 +2325,13 @@ static void build(void) {
   set_s(&tabS[3], "animeTab", "Anime", "Anime in its own tab. Uses Anime Kitsu on this device.", OO, 2, "false");
   set_s(&tabS[4], "catalogueTab", "Catalogue", "Collections and your addons\xe2\x80\x99 catalogues in their own tab",
         OO, 2, "true");
-  set_s(&tabS[5], "collectionsTab", "Collections", "30 curated iconic sagas & live TMDB collection search", OO, 2, "true"); /* CUSTOM_FORK */
-  set_s(&tabS[6], "liveTab", "Live TV", "Shown when an addon offers a Live TV catalogue, or you add a playlist", OO, 2,
+  set_s(&tabS[5], "collectionsTab", "Collections", "35 curated iconic sagas & live TMDB collection search", OO, 2, "true"); /* CUSTOM_FORK */
+  set_s(&tabS[6], "streamingsTab", "Streamings", "Netflix, Apple TV+, Max, Prime Video, Disney+, Globoplay (Novelas) & Paramount+", OO, 2, "true"); /* CUSTOM_FORK */
+  set_s(&tabS[7], "liveTab", "Live TV", "Shown when an addon offers a Live TV catalogue, or you add a playlist", OO, 2,
         "false");
   set_s(&videosBase, "videosTab", "Videos", "Shown when an addon brings YouTube videos and channels", OO, 2, "true");
-  tabS[7] = videosBase;
-  set_s(&tabS[8], "mcuTab", "MCU", "Prime Collection: Marvel & Multiverse in chronological order", OO, 2, "true"); /* CUSTOM_FORK */
+  tabS[8] = videosBase;
+  set_s(&tabS[9], "mcuTab", "MCU", "Prime Collection: Marvel & Multiverse in chronological order", OO, 2, "true"); /* CUSTOM_FORK */
   live_addon_opts();
   /* language names are shown in their own language, never translated */
   set_s(&langS[0], "uiLang", "Language", "The app restarts in the new language", NULL, 0, "auto");
@@ -2696,7 +2697,7 @@ static void on_speed(int ok, double mbps, void *ud) {
    app_go). The Anime tab also keeps the Kitsu addon on this device (not in the account), and the recommendations
    leave anime out of Shows and Movies */
 static void tabs_changed(const char *k) {
-  if (strcmp(k, "discoverTab") && strcmp(k, "collectionsTab") && strcmp(k, "mcuTab") && strcmp(k, "showsTab") &&
+  if (strcmp(k, "discoverTab") && strcmp(k, "collectionsTab") && strcmp(k, "streamingsTab") && strcmp(k, "mcuTab") && strcmp(k, "showsTab") &&
       strcmp(k, "moviesTab") && strcmp(k, "animeTab") && strcmp(k, "catalogueTab") && strcmp(k, "liveTab") &&
       strcmp(k, "videosTab"))
     return;

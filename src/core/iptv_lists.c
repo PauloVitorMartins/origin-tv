@@ -958,6 +958,44 @@ int iptv_add_url(const char *name, const char *url) {
     L->nextTry = 0;
   return 1;
 }
+/* CUSTOM_FORK: Idempotent cloud sync for M3U playlists + optional XMLTV EPG URL (avoids forcing re-fetch every 5 min) */
+int iptv_sync_url(const char *name, const char *url, const char *epgUrl) {
+  init();
+  if (!url || !iptv_url_ok(url))
+    return 0;
+  for (int i = 0; i < nlists; i++) {
+    if (!strcmp(lists[i].url, url)) {
+      int changed = 0;
+      if (name && *name) {
+        char clean[IPTV_NAME_MAX];
+        clean_name(name, clean, sizeof clean);
+        if (*clean && strcmp(lists[i].name, clean) != 0) {
+          snprintf(lists[i].name, sizeof lists[i].name, "%s", clean);
+          save_lists();
+          gen++;
+          changed = 1;
+        }
+      }
+      const char *wantGuide = epgUrl ? epgUrl : "";
+      const char *curGuide = js_str(lists[i].prefs, "guide", "");
+      if (strcmp(curGuide, wantGuide) != 0 && (!*wantGuide || iptv_url_ok(wantGuide))) {
+        iptv_guide_set(lists[i].id, wantGuide);
+        changed = 1;
+      }
+      return changed ? 1 : 0;
+    }
+  }
+  int r = iptv_add_url(name, url);
+  if (r == 1 && epgUrl && *epgUrl && iptv_url_ok(epgUrl)) {
+    for (int i = 0; i < nlists; i++) {
+      if (!strcmp(lists[i].url, url)) {
+        iptv_guide_set(lists[i].id, epgUrl);
+        break;
+      }
+    }
+  }
+  return r;
+}
 int iptv_add_xtream(const char *name, const char *server, const char *user, const char *pass) {
   char url[IPTV_URL_MAX + 1];
   if (!iptv_xtream_url(server, user, pass, url, sizeof url))

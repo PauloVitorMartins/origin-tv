@@ -4,6 +4,7 @@
 #include "core/traktrows.h" /* CUSTOM_FORK */
 #include "screens/discover.h" /* CUSTOM_FORK */
 #include "screens/collections_tab.h" /* CUSTOM_FORK: Curated Iconic Sagas + TMDB Collection Search */
+#include "screens/streamings_tab.h"  /* CUSTOM_FORK: Streaming Hubs (Netflix, Apple TV+, Max, Prime, Disney+, Globoplay, Paramount+) */
 #include "screens/mcu_prime.h" /* CUSTOM_FORK: Prime Collection #1 — MCU & Multiverse */
 #include "core/app.h"
 #include "platform/plat.h"
@@ -192,7 +193,7 @@ int app_mirror_key(int k) {
 }
 int app_is_board(Scr s) {
   return s == SCR_HOME || s == SCR_DISC || s == SCR_LIB || s == SCR_VIDS || s == SCR_DISCOVER ||
-         s == SCR_COLLECTIONS || s == SCR_MCU; /* CUSTOM_FORK */
+         s == SCR_COLLECTIONS || s == SCR_STREAMINGS || s == SCR_MCU; /* CUSTOM_FORK */
 }
 static int xinLib; /* the Library's entrance runs 0.42 s on the page's main curve; the others 0.3 s ease-out */
 float app_screen_alpha(void) {
@@ -835,6 +836,7 @@ static const char *chipLabel(int i) {
          : i == NAV_ANIME       ? T("Anime")
          : i == NAV_CATALOGUE   ? T("Catalogue")
          : i == NAV_COLLECTIONS ? T("Collections") /* CUSTOM_FORK */
+         : i == NAV_STREAMINGS  ? T("Streamings") /* CUSTOM_FORK */
          : i == NAV_LIVE        ? T("Live TV")
          : i == NAV_VIDEOS      ? T("Videos")
          : i == NAV_TRAKT       ? "Trakt" /* CUSTOM_FORK */
@@ -858,6 +860,7 @@ int app_disc_tab_on(int t) {
          : t == 8  ? strcmp(store_get("discoverTab", "true"), "false") != 0 /* CUSTOM_FORK */
          : t == 9  ? strcmp(store_get("mcuTab", "true"), "false") != 0 /* CUSTOM_FORK */
          : t == 10 ? strcmp(store_get("collectionsTab", "true"), "false") != 0 /* CUSTOM_FORK */
+         : t == 11 ? strcmp(store_get("streamingsTab", "true"), "false") != 0 /* CUSTOM_FORK */
                    : 0;
 }
 static int comesGoes(void) { /* the tabs an addon or Trakt coming or going shows or hides: Live TV, Videos, Trakt */
@@ -875,6 +878,7 @@ static int chipOn(int i) {
           : i == NAV_DISCOVER    ? 8 /* CUSTOM_FORK */
           : i == NAV_MCU         ? 9 /* CUSTOM_FORK */
           : i == NAV_COLLECTIONS ? 10 /* CUSTOM_FORK */
+          : i == NAV_STREAMINGS  ? 11 /* CUSTOM_FORK */
                                  : 0;
   return !t || app_disc_tab_on(t);
 }
@@ -890,6 +894,7 @@ static int tab_of(Scr s) { /* the bar's item for a page, -1 none */
          : s == SCR_HOME        ? NAV_HOME
          : s == SCR_DISCOVER    ? NAV_DISCOVER /* CUSTOM_FORK */
          : s == SCR_COLLECTIONS ? NAV_COLLECTIONS /* CUSTOM_FORK */
+         : s == SCR_STREAMINGS  ? NAV_STREAMINGS /* CUSTOM_FORK */
          : s == SCR_MCU         ? NAV_MCU /* CUSTOM_FORK */
          : s == SCR_DISC        ? (board_disc_type() == 2   ? NAV_MOVIES
                                    : board_disc_type() == 3 ? NAV_CATALOGUE
@@ -912,6 +917,7 @@ static Scr chipScr(int i) {
          : i == NAV_HOME                                                                                                ? SCR_HOME
          : i == NAV_DISCOVER                                                                                            ? SCR_DISCOVER /* CUSTOM_FORK */
          : i == NAV_COLLECTIONS                                                                                         ? SCR_COLLECTIONS /* CUSTOM_FORK */
+         : i == NAV_STREAMINGS                                                                                          ? SCR_STREAMINGS /* CUSTOM_FORK */
          : i == NAV_MCU                                                                                                 ? SCR_MCU /* CUSTOM_FORK */
          : i == NAV_SHOWS || i == NAV_MOVIES || i == NAV_ANIME || i == NAV_CATALOGUE || i == NAV_LIVE || i == NAV_TRAKT ? SCR_DISC
          : i == NAV_VIDEOS                                                                                              ? SCR_VIDS
@@ -1081,6 +1087,8 @@ static void topnav_enter_content(void) {
     discover_from_bar(); /* CUSTOM_FORK */
   else if (SCR == SCR_COLLECTIONS)
     collections_tab_from_bar(); /* CUSTOM_FORK */
+  else if (SCR == SCR_STREAMINGS)
+    streamings_tab_from_bar(); /* CUSTOM_FORK */
   else if (SCR == SCR_MCU)
     mcu_prime_from_bar(); /* CUSTOM_FORK */
   else if (SCR == SCR_LIB)
@@ -3122,6 +3130,8 @@ static void tick_regular_input_and_page(float dt) {
     app_go(SCR_DISCOVER, NULL, 1); /* CUSTOM_FORK */
   if (SCR == SCR_COLLECTIONS && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(10))
     app_go(SCR_COLLECTIONS, NULL, 1); /* CUSTOM_FORK */
+  if (SCR == SCR_STREAMINGS && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(11))
+    app_go(SCR_STREAMINGS, NULL, 1); /* CUSTOM_FORK */
   if (SCR == SCR_MCU && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(9))
     app_go(SCR_MCU, NULL, 1); /* CUSTOM_FORK */
   bg_tick(dt);

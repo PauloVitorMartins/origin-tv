@@ -61,6 +61,12 @@ interface ProfileRecord {
   made: number;
 }
 
+interface IptvPlaylistRecord {
+  name: string;
+  url: string;
+  epgUrl?: string;
+}
+
 interface GlobalConfig {
   profiles: ProfileRecord[];
   theme: "auto" | "off" | "christmas" | "newyear" | "halloween";
@@ -69,6 +75,7 @@ interface GlobalConfig {
     client_secret?: string;
   };
   tmdbApiKey?: string;
+  iptvPlaylists?: IptvPlaylistRecord[];
   updatedAt: number;
 }
 
@@ -575,6 +582,29 @@ function renderPanelHtml(repo: string): string {
         <button onclick="saveAll()">Salvar tudo na nuvem</button>
       </div>
     </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <h2 style="margin:0">Canais ao Vivo (IPTV Gratuito · M3U / EPG)</h2>
+        <div class="row" style="gap:8px">
+          <button class="ok" style="padding:7px 12px;font-size:12px" onclick="addFreeBrIptv()">+ Canais BR Gratuitos (IPTV-Org)</button>
+          <button class="sec" style="padding:7px 12px;font-size:12px" onclick="addIptvRow()">+ Nova lista M3U</button>
+        </div>
+      </div>
+      <p class="sub" style="margin:0 0 12px;font-size:13px">
+        Adicione até <b>3 listas M3U gratuitas</b> (e opcionalmente guia EPG XMLTV). Assim que salvar, a aba <b>Canais</b> ativa e sincroniza automaticamente em todas as suas TVs!
+      </p>
+      <div id="iptvList"></div>
+      <div class="trakt-box" style="margin-top:12px;font-size:12px;color:var(--muted);line-height:1.6">
+        <b style="color:var(--txt)">Fontes 100% Gratuitas recomendadas para o Brasil:</b><br/>
+        • <b>Canais abertos &amp; FAST (IPTV-Org Brasil):</b> clique no botão verde acima para adicionar <b>350+ canais gratuitos</b> (Band, SBT, Record, TV Cultura, CNN Brasil, Pluto TV BR, etc.).<br/>
+        • <b>Globoplay, Novelas &amp; Streamings:</b> a nova aba <b>Streamings</b> do CinePaulo já traz catálogos oficiais gratuitos de <b>Netflix, Apple TV+, Max, Prime Video, Disney+, Globoplay (com aba exclusiva de Novelas!)</b> e <b>Paramount+</b> via sua chave TMDB.<br/>
+        • <b>Reprodução de Novelas / Dublado com Real-Debrid:</b> instale addons comunitários gratuitos como <b>Brazuca Torrents</b>, <b>Mico-Leão Dublado</b>, <b>Torrentio (RD)</b> ou <b>MediaFusion</b> nos perfis acima!
+      </div>
+      <div style="margin-top:14px">
+        <button onclick="saveAll()">Salvar listas de Canais na nuvem</button>
+      </div>
+    </div>
   </div>
   <div class="foot">feito com amor para Bruna e família</div>
 </div>
@@ -670,6 +700,50 @@ function renderAll(){
     list.appendChild(div);
   });
   refreshAvatarTargetSelect();
+  renderIptvList();
+}
+
+function renderIptvList(){
+  const box = document.getElementById('iptvList');
+  if(!box) return;
+  const pls = Array.isArray(CFG.iptvPlaylists) ? CFG.iptvPlaylists : [];
+  if(!pls.length){
+    box.innerHTML = '<small style="color:var(--muted)">Nenhuma lista M3U configurada ainda. Clique em <b>+ Canais BR Gratuitos (IPTV-Org)</b> acima para testar na hora!</small>';
+    return;
+  }
+  box.innerHTML = pls.map((pl, idx) => \`
+    <div style="padding:12px;border:1px solid var(--line);border-radius:10px;background:#0c0c10;margin-bottom:10px">
+      <div class="row">
+        <div style="flex:0 0 210px"><label>Nome da Lista</label><input value="\${(pl.name||'').replace(/"/g,'&quot;')}" placeholder="Ex: Brasil Aberto" onchange="CFG.iptvPlaylists[\${idx}].name=this.value.trim()" /></div>
+        <div class="col"><label>URL M3U / M3U8</label><input value="\${(pl.url||'').replace(/"/g,'&quot;')}" placeholder="https://.../playlist.m3u" onchange="CFG.iptvPlaylists[\${idx}].url=this.value.trim()" /></div>
+        <button class="del" style="align-self:end" onclick="CFG.iptvPlaylists.splice(\${idx},1);renderIptvList()">Remover</button>
+      </div>
+      <div style="margin-top:6px">
+        <label>URL do Guia de Programação EPG XMLTV (opcional)</label>
+        <input value="\${(pl.epgUrl||'').replace(/"/g,'&quot;')}" placeholder="https://.../epg.xml (opcional)" onchange="CFG.iptvPlaylists[\${idx}].epgUrl=this.value.trim()" />
+      </div>
+    </div>
+  \`).join('');
+}
+
+function addIptvRow(){
+  if(!Array.isArray(CFG.iptvPlaylists)) CFG.iptvPlaylists = [];
+  if(CFG.iptvPlaylists.length >= 3) return toast('Máximo de 3 listas M3U suportadas pelo player.');
+  CFG.iptvPlaylists.push({ name: 'Lista ' + (CFG.iptvPlaylists.length + 1), url: '', epgUrl: '' });
+  renderIptvList();
+}
+
+function addFreeBrIptv(){
+  if(!Array.isArray(CFG.iptvPlaylists)) CFG.iptvPlaylists = [];
+  const brUrl = 'https://iptv-org.github.io/iptv/countries/br.m3u';
+  if(CFG.iptvPlaylists.some(p => p && p.url === brUrl)){
+    toast('Lista IPTV-Org Brasil já está adicionada! Clique em Salvar.');
+    return;
+  }
+  if(CFG.iptvPlaylists.length >= 3) return toast('Máximo de 3 listas M3U — remova uma antes.');
+  CFG.iptvPlaylists.push({ name: 'Brasil Aberto (IPTV-Org)', url: brUrl, epgUrl: '' });
+  renderIptvList();
+  toast('Lista Brasil Aberto (350+ canais gratuitos) adicionada! Clique em "Salvar" para enviar às TVs.');
 }
 
 function copyCb(){
@@ -786,6 +860,10 @@ async function saveAll(){
     const cid = document.getElementById('traktId').value.trim();
     const sec = document.getElementById('traktSec').value.trim();
     CFG.trakt = cid ? {client_id:cid, ...(sec ? {client_secret:sec} : {})} : undefined;
+    CFG.iptvPlaylists = (Array.isArray(CFG.iptvPlaylists) ? CFG.iptvPlaylists : [])
+      .map(p => ({ name: (p.name||'').trim(), url: (p.url||'').trim(), epgUrl: (p.epgUrl||'').trim() }))
+      .filter(p => /^https?:\/\//i.test(p.url))
+      .slice(0, 3);
     CFG.updatedAt = Math.floor(Date.now()/1000);
     await api('/api/admin/config', {method:'PUT', body:JSON.stringify(CFG)});
     toast('Salvo! As TVs sincronizam automaticamente.');
@@ -1368,6 +1446,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         theme: cfg.theme,
         trakt: cfg.trakt || null,
         tmdbApiKey: cfg.tmdbApiKey || "",
+        iptvPlaylists: Array.isArray(cfg.iptvPlaylists) ? cfg.iptvPlaylists : [],
         updatedAt: cfg.updatedAt,
         profileStates,
       });

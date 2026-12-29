@@ -28,6 +28,7 @@ int iptv_info(int i, IptvInfo *out); /* 1 when there is a playlist i */
 /* 1 added (or already there); 0 the address or login is unusable; -1 the most playlists are kept; -2 not saved.
    name "" gives the address's host. The playlist is fetched at once. */
 int iptv_add_url(const char *name, const char *url);
+int iptv_sync_url(const char *name, const char *url, const char *epgUrl); /* CUSTOM_FORK: idempotent cloud sync without redundant refetch */
 int iptv_add_xtream(const char *name, const char *server, const char *user, const char *pass);
 void iptv_remove(const char *id); /* its address, copy and channels are gone */
 void iptv_refresh_now(void); /* every playlist, now (the "Refresh" row) */

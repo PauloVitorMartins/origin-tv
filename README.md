@@ -9,7 +9,9 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
 - **Imagens em Alta Qualidade (RGBA 32-bit sem compressão)** por padrão (pôsteres, prévias e avatares sem artefatos ETC1/ETC2 e sem vazamento de cor em avatares circulares PNG).
 - **Perfis Isolados + Editor Visual & Galeria com 3.360+ Avatares na TV** — `★ Meus Avatares` do seu GitHub + packs da comunidade (Netflix, Disney+, Prime Video, Séries & Filmes, Paramount+, Crunchyroll, Xbox, PlayStation, Steam e Pop Culture), PINs, reordenação local na TV e sincronia bidirecional **TV ↔ Cloudflare D1** de perfis, avatares, idioma, legendas, player, aparência, abas e chaves TMDB/Trakt.
 - **Aba Descobrir (`Discover`)** no estilo Stremio Origin (filtros dinâmicos de **Tipo**, **Catálogo** e **Gênero** em todos os addons + grade 6 colunas com paginação infinita).
-- **Aba Coleções (`Collections`)** — 35 sagas icônicas auditadas (231 títulos verificados no Cinemeta, sem anime e sem MCU): *Terra-Média (Senhor dos Anéis & Hobbit, sem Anéis de Poder)*, *Harry Potter*, *Jogos Vorazes*, *Barbie*, *Scooby-Doo (filmes & séries)*, *DC Snyderverse*, *DCU (James Gunn)*, *Batman & Gotham*, *Animações DC*, *Star Wars*, *Breaking Bad & Better Call Saul*, *Westeros*, *Duna*, *Piratas do Caribe*, *Jurassic*, *Velozes e Furiosos*, *Missão: Impossível*, *John Wick*, *Matrix*, *De Volta para o Futuro*, *Indiana Jones*, *007 Craig*, *Planeta dos Macacos*, *Avatar*, *Shrek*, *Dragões*, *Pixar*, *Era do Gelo*, *Minions*, *Avatar Aang/Korra*, *Invocação do Mal*, *Máfia*, *Crepúsculo*, *Nárnia* e *Kung Fu Panda* — além de **pesquisa ao vivo** local + **TMDB `/search/collection`** em layout Apple TV+!
+- **Aba Coleções (`Collections`)** — 35 sagas icônicas auditadas (234 títulos verificados no Cinemeta, sem anime e sem MCU): *Terra-Média (Senhor dos Anéis & Hobbit, sem Anéis de Poder)*, *Harry Potter*, *Jogos Vorazes*, *Barbie*, *Scooby-Doo (filmes & séries)*, *DC Snyderverse*, *DCU (James Gunn)*, *Batman & Gotham*, *Animações DC*, *Star Wars*, *Breaking Bad & Better Call Saul*, *Westeros*, *Duna*, *Piratas do Caribe*, *Jurassic*, *Velozes e Furiosos*, *Missão: Impossível*, *John Wick*, *Matrix*, *De Volta para o Futuro*, *Indiana Jones*, *007 Craig*, *Planeta dos Macacos*, *Avatar*, *Shrek*, *Dragões*, *Pixar*, *Era do Gelo*, *Minions*, *Avatar Aang/Korra*, *Invocação do Mal*, *Máfia*, *Crepúsculo*, *Nárnia* e *Kung Fu Panda* — além de **pesquisa ao vivo** local + **TMDB `/search/collection`** em layout Apple TV+!
+- **Aba Streamings (`Streamings`) — 100% Gratuita (Dual-Engine)** — hubs dedicados em Apple tvOS Liquid Glass para **Netflix**, **Apple TV+**, **Max (HBO)**, **Prime Video**, **Disney+**, **Globoplay** (com filtro exclusivo de **Novelas Brasileiras**!) e **Paramount+**, com filtros de *Originais*, *Em Alta*, *Novidades*, *Filmes*, *Séries* e *Novelas*. Funciona **na hora mesmo sem chave TMDB** (143 títulos verificados no Cinemeta, incluindo 17 novelas clássicas/atuais + originais Globoplay + cinema nacional) e faz **upgrade automático para catálogo infinito paginado do TMDB** (`watch_region=BR`, `with_networks`, `with_genres=10766`) assim que você adicionar sua chave gratuita do TMDB no Painel Web.
+- **Canais ao Vivo (`Canais` / IPTV Gratuito via Cloud Sync)** — gerencie até 3 listas M3U gratuitas + EPG XMLTV direto no **Painel Web Cloudflare** (com botão de 1 clique para carregar **350+ canais brasileiros abertos/FAST do IPTV-Org Brasil**). Ao salvar, a aba **Canais** é ativada e sincronizada automaticamente em todas as suas TVs!
 - **Coleção Prime: MCU & Multiverso (`MCU`)** — aba dedicada ao final da barra (após *Minha Lista*) no padrão Apple TV+ Liquid Glass: Hero Stage full-bleed sem distorção com logo oficial transparente, efeitos ópticos sutis do Multiverso (`Orbs` reativos + filamento prismático anamórfico, sem temas sazonais), 96 títulos Marvel pós-2000 auditados em ordem cronológica, filtros duplos (*Linha Completa* / *Universo 616* / *Multiverso* × *Filmes & Séries* / *Só Filmes* / *Só Séries*) e progresso da maratona integrado ao Trakt.
 - **Player com Prévia Visual ao Avançar/Voltar (`Seek Previews`)** — miniatura 16:9 em estilo Apple TV+ com decodificador nativo `libseekpreview.so` (orçamentos ampliados para 4K/Debrid e suporte a CDNs com ranges parciais), mantendo o último quadro + timestamp visíveis durante o scrub.
 - **Trakt como Mestre por perfil em tempo real** (`/sync/last_activities` ultraleve a cada 75s + Continuar Assistindo unificado na Home/Séries/Filmes, Watch Next, Recomendações, *Porque você assistiu*, Histórico, Avaliações em meia estrela por episódio/temporada/série/filme e Listas Pessoais na aba Minha Lista) + desconexão automática do Trakt legado da conta Stremio para evitar conflitos.
@@ -46,9 +48,9 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
 export ANDROID_HOME=/home/paulo/Android/Sdk ANDROID_SDK=/home/paulo/Android/Sdk
 NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n1)
 # Build para TV real (arm64 + armv7 + universal):
-NDK="$NDK" SB_VERSION=3.10.0 ABIS="arm64-v8a armeabi-v7a" bash tools/android/build-apk.sh
+NDK="$NDK" SB_VERSION=4.0.0 ABIS="arm64-v8a armeabi-v7a" bash tools/android/build-apk.sh
 # Build para Emulador Android TV (x86_64):
-NDK="$NDK" SB_VERSION=3.10.0 ABIS=x86_64 bash tools/android/build-apk.sh
+NDK="$NDK" SB_VERSION=4.0.0 ABIS=x86_64 bash tools/android/build-apk.sh
 # Rodar todas as 5 suítes de testes:
 python3 tools/i18n-check.py && bash tests/stprof/run.sh && bash tests/addons/run.sh && bash tests/reviews/run.sh && bash tests/history/run.sh
 ```
@@ -88,7 +90,19 @@ python3 tools/i18n-check.py && bash tests/stprof/run.sh && bash tests/addons/run
 2. Abra o **CinePaulo** e faça login com sua conta **Stremio** (para puxar seus addons).
 3. Na tela **Quem está assistindo?** (ou em **Configurações > Trakt e Cloud Sync > Conectar Cloud Sync**), clique em **Conectar Cloud Sync**.
 4. No Painel Web, clique em **Gerar código de 6 dígitos** e digite apenas os 6 caracteres na TV.
-5. A TV puxa automaticamente todos os perfis, avatares, PINs, temas, histórico, addons ligados/desligados e o Trakt conectado de cada perfil!
+5. A TV puxa automaticamente todos os perfis, avatares, PINs, temas, histórico, addons ligados/desligados, listas de **Canais** e o Trakt conectado de cada perfil!
+
+---
+
+### Guia 4: Canais Brasileiros Gratuitos (M3U) e Fontes de Novelas / Globoplay (100% Grátis)
+1. **Canais ao Vivo (IPTV Gratuito):**
+   - Abra o **Painel Web Cloud Sync** → role até **Canais ao Vivo (IPTV Gratuito · M3U / EPG)**.
+   - Clique no botão verde **`+ Canais BR Gratuitos (IPTV-Org)`** (adiciona `https://iptv-org.github.io/iptv/countries/br.m3u` com 350+ canais abertos e FAST brasileiros: Band, SBT, Record, TV Cultura, CNN Brasil, Pluto TV BR, etc.) ou cole qualquer outra lista M3U gratuita + guia EPG XMLTV.
+   - Clique em **Salvar listas de Canais na nuvem**: a aba **Canais** ativa e sincroniza automaticamente em todas as suas TVs!
+2. **Novelas Brasileiras & Globoplay com Real-Debrid:**
+   - A aba **Streamings → Globoplay → Novelas** já traz as novelas com ID oficial do IMDb (ex: *Avenida Brasil*, *Pantanal*, *Todas as Flores*, *Vale Tudo*, *Renascer*, *O Clone*, *Verdades Secretas*, etc.).
+   - Para ampliar ao máximo os streams dublados/nacionais com seu **Real-Debrid**, instale gratuitamente addons comunitários brasileiros como **Brazuca Torrents**, **Mico-Leão Dublado**, **Torrentio (RD)**, **MediaFusion** ou **Comet** diretamente nos perfis pelo Painel Web.
+   - *(Opcional e gratuito)* Colando uma chave v3 gratuita do **TMDB** no Painel Web, todos os 7 hubs da aba **Streamings** (incluindo Globoplay e Novelas) passam a paginar centenas de títulos ao vivo direto do TMDB Brasil!
 
 ---
 

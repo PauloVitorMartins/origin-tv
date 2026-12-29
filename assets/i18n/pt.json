@@ -469,5 +469,15 @@
   "No titles found in this collection": "Nenhum título encontrado nesta coleção",
   "No collections matched your search": "Nenhuma coleção encontrada para sua busca",
   "Searching TMDB collections…": "Buscando coleções no TMDB…",
-  "30 curated iconic sagas & live TMDB collection search": "30 sagas icônicas selecionadas e busca ao vivo de coleções no TMDB"
+  "35 curated iconic sagas & live TMDB collection search": "35 sagas icônicas selecionadas e busca ao vivo de coleções no TMDB",
+  "Streamings": "Streamings",
+  "Netflix, Apple TV+, Max, Prime Video, Disney+, Globoplay (Novelas) & Paramount+": "Netflix, Apple TV+, Max, Prime Video, Disney+, Globoplay (Novelas) e Paramount+",
+  "Originals": "Originais",
+  "New": "Novidades",
+  "Novelas": "Novelas",
+  "Connect your free TMDB key to unlock Streaming Hubs": "Conecte sua chave gratuita do TMDB para liberar os Streamings",
+  "Add your TMDB API key in the Web Panel or Settings > For You > TMDB key": "Adicione sua chave do TMDB no Painel Web ou em Configurações > Para Você > Chave TMDB",
+  "Open Settings": "Abrir Configurações",
+  "Loading catalogue…": "Carregando catálogo…",
+  "Could not reach TMDB right now": "Não foi possível conectar ao TMDB agora"
 }

@@ -2,6 +2,7 @@
 #include "core/cloudsync.h"
 #include "core/app.h"
 #include "core/i18n.h"
+#include "core/iptv_lists.h" /* CUSTOM_FORK: sync free M3U playlists & XMLTV EPG from Cloud Sync */
 #include "core/json.h"
 #include "core/net.h"
 #include "core/prof.h"
@@ -316,6 +317,36 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
       recs_refresh();
   }
 
+  /* CUSTOM_FORK: Sync free public M3U playlists & EPG URLs configured in the Web Panel */
+  const cJSON *iptvArr = cJSON_GetObjectItemCaseSensitive(root, "iptvPlaylists");
+  if (cJSON_IsArray(iptvArr) && cJSON_GetArraySize(iptvArr) > 0) {
+    int anyValid = 0, anyChanged = 0;
+    const cJSON *pl;
+    cJSON_ArrayForEach(pl, iptvArr) {
+      if (!cJSON_IsObject(pl))
+        continue;
+      const char *pu = js_str(pl, "url", "");
+      if (!*pu)
+        continue;
+      anyValid = 1;
+      const char *pn = js_str(pl, "name", "");
+      const char *pe = js_str(pl, "epgUrl", "");
+      if (iptv_sync_url(pn, pu, pe) == 1)
+        anyChanged = 1;
+    }
+    if (anyValid && !strcmp(store_get("csLiveAuto", ""), "")) {
+      store_set("csLiveAuto", "1");
+      if (strcmp(store_get("liveTab", "false"), "true") != 0) {
+        store_set("liveTab", "true");
+        anyChanged = 1;
+      }
+    }
+    if (anyChanged) {
+      board_live_changed();
+      topnav_relayout();
+    }
+  }
+
   if (!acct_is_nuvio() && sb_signed_in())
     apply_remote_profile_state(sp_current(), cJSON_GetObjectItemCaseSensitive(root, "profileStates"));
 
@@ -413,7 +444,7 @@ static void push_profile(int profileId, int force) {
     "cwCards", "cwUpcoming", "cardDelay", "cardGrow", "bgTrailer", "bgTrailerVol", "bgAudio", "bgPreview",
     "trailerLang", "reduceMotion", "ssDelay", "iconTitle", "titleHide", "watchNextRow", "askProfile", "updAuto",
     "libSort", "eggUnaired", "tmdbNoNuvio",
-    "discoverTab", "collectionsTab", "mcuTab", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab",
+    "discoverTab", "collectionsTab", "streamingsTab", "mcuTab", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab",
     "inheritStremioAddons", "addonMeta", "liveAddon", "liveOpen", "searchFrom", "sugLang"
   };
   cJSON *prefs = cJSON_CreateObject();

@@ -1,0 +1,972 @@
+/* CUSTOM_FORK: Streaming Hubs Tab — Dual-Engine Discovery (Brazil)
+   Platforms: Netflix, Apple TV+, Max (HBO), Prime Video, Disney+, Globoplay (+ Novelas Brasileiras), Paramount+
+   - Engine 1 (TMDB Live): When a free TMDB API key is connected, streams unlimited paginated catalogs via
+     /discover/tv & /discover/movie (watch_region=BR, with_watch_providers, with_networks for strict Originals,
+     with_genres=10766&with_origin_country=BR for Brazilian Novelas) + automatic /external_ids -> IMDb resolution.
+   - Engine 2 (Zero-Key Curated + Cinemeta/Metahub): Works IMMEDIATELY out-of-the-box with ZERO API key!
+     143 Cinemeta-verified flagship titles across all 7 services (including 17 iconic Brazilian Globoplay Novelas,
+     8 Globoplay Originals & 8 Brazilian Cinema classics) with high-res Metahub posters, 16:9 backdrops & logos.
+   - Apple tvOS / Origin Liquid Glass design (1:1 unstretched Hero backdrop, reactive Orbs, gliding Pills, lift physics) */
+#include "screens/streamings_tab.h"
+#include "core/app.h"
+#include "core/hit.h"
+#include "core/i18n.h"
+#include "core/json.h"
+#include "core/keys.h"
+#include "core/net.h"
+#include "core/stremio.h"
+#include "core/tmdb.h"
+#include "core/traktrows.h"
+#include "ui/gfx.h"
+#include "ui/glass.h"
+#include "ui/icon.h"
+#include "ui/img.h"
+#include "ui/orbs.h"
+#include "ui/sound.h"
+#include "ui/text.h"
+#include "ui/widgets.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define ST_COLS 6
+#define ST_MAX_ITEMS 140
+#define ST_PLAT_N 7
+
+enum {
+  ST_FILT_ORIGINALS = 0,
+  ST_FILT_TRENDING = 1,
+  ST_FILT_NEW = 2,
+  ST_FILT_MOVIES = 3,
+  ST_FILT_SERIES = 4,
+  ST_FILT_NOVELAS = 5 /* Shown on Globoplay: Brazilian Soap/Novelas (genre 10766 + origin BR) */
+};
+
+/* Flags for zero-key verified built-in catalog */
+#define SF_ORIG   (1 << 0)
+#define SF_NOVELA (1 << 1)
+
+typedef struct {
+  int plat;      /* 0..ST_PLAT_N-1 */
+  int isSeries;  /* 1 series/novela, 0 movie */
+  int flags;     /* SF_ORIG | SF_NOVELA */
+  int year;
+  const char *imdb;
+  const char *title;
+  const char *blurb;
+} CuratedEntry;
+
+/* 100% Cinemeta-verified IMDb IDs across all 7 streaming hubs (Brazil) */
+static const CuratedEntry CURATED[] = {
+  /* ---- 0: Netflix (20) ---- */
+  { 0, 1, SF_ORIG, 2016, "tt4574334",  "Stranger Things", "Em Hawkins, o desaparecimento de um garoto revela experimentos secretos e o Mundo Invertido." },
+  { 0, 1, SF_ORIG, 2021, "tt10919420", "Round 6", "Centenas de jogadores endividados aceitam competir em jogos infantis mortais por um prêmio bilionário." },
+  { 0, 1, SF_ORIG, 2025, "tt31806037", "Adolescência", "A vida de uma família vira do avesso quando um garoto de 13 anos é acusado de assassinato." },
+  { 0, 1, SF_ORIG, 2022, "tt13443470", "Wandinha", "Inteligente e sarcástica, Wandinha Addams investiga uma onda de assassinatos na Escola Nunca Mais." },
+  { 0, 1, SF_ORIG, 2017, "tt5753856",  "Dark", "Quatro famílias de Winden descobrem uma conspiração de viagem no tempo que atravessa gerações." },
+  { 0, 1, SF_ORIG, 2021, "tt11126994", "Arcane", "Em meio ao conflito entre Piltover e Zaun, duas irmãs lutam em lados opostos de uma guerra." },
+  { 0, 1, SF_ORIG, 2011, "tt2085059",  "Black Mirror", "Antologia distópica que explora o lado mais sombrio e inesperado da tecnologia moderna." },
+  { 0, 1, SF_ORIG, 2017, "tt6468322",  "La Casa de Papel", "O Professor recruta oito ladrões para executar o maior assalto da história da Espanha." },
+  { 0, 1, SF_ORIG, 2015, "tt2707408",  "Narcos", "A ascensão e queda dos cartéis de drogas colombianos na caçada implacável a Pablo Escobar." },
+  { 0, 1, SF_ORIG, 2017, "tt5290382",  "Mindhunter", "Dois agentes do FBI entrevistam serial killers encarcerados para desvendar a mente criminosa." },
+  { 0, 1, SF_ORIG, 2016, "tt4786824",  "The Crown", "Os bastidores políticos, dramas familiares e reinado da Rainha Elizabeth II." },
+  { 0, 1, SF_ORIG, 2020, "tt8740790",  "Bridgerton", "Intrigas, romances e escândalos da alta sociedade londrina no período regencial." },
+  { 0, 1, SF_ORIG, 2021, "tt2531336",  "Lupin", "Inspirado por Arsène Lupin, o ladrão de casaca Assane Diop planeja vingar o pai." },
+  { 0, 1, SF_ORIG, 2013, "tt1856010",  "House of Cards", "O congressista Frank Underwood manipula os bastidores de Washington em busca do poder absoluto." },
+  { 0, 0, SF_ORIG, 2022, "tt1016150",  "Nada de Novo no Front", "Um jovem soldado alemão enfrenta os horrores e a brutalidade das trincheiras da 1ª Guerra Mundial." },
+  { 0, 0, SF_ORIG, 2022, "tt11564570", "Glass Onion", "O detetive Benoit Blanc investiga um mistério mortal na ilha privada de um bilionário." },
+  { 0, 0, SF_ORIG, 2020, "tt8936646",  "Resgate", "Um mercenário embarca em sua missão mais mortal para resgatar o filho sequestrado de um chefão." },
+  { 0, 0, SF_ORIG, 2021, "tt11286314", "Não Olhe Para Cima", "Dois astrônomos tentam alertar o planeta sobre um cometa gigantesco em rota de colisão." },
+  { 0, 0, SF_ORIG, 2019, "tt1302006",  "O Irlandês", "O veterano Frank Sheeran relembra décadas trabalhando para a máfia e o sumiço de Jimmy Hoffa." },
+  { 0, 0, SF_ORIG, 2019, "tt7653254",  "História de um Casamento", "Um retrato comovente e visceral de um casamento que desmorona e uma família que tenta resistir." },
+
+  /* ---- 1: Apple TV+ (18) ---- */
+  { 1, 1, SF_ORIG, 2022, "tt11280740", "Ruptura", "Funcionários da Lumon passam por uma cirurgia que separa totalmente suas memórias de trabalho e vida pessoal." },
+  { 1, 1, SF_ORIG, 2025, "tt23649128", "O Estúdio", "Um novo chefe de estúdio em Hollywood tenta equilibrar arte, egos e sobrevivência corporativa." },
+  { 1, 1, SF_ORIG, 2023, "tt14688458", "Silo", "Em um futuro tóxico, milhares de sobreviventes vivem em um silo subterrâneo repleto de segredos." },
+  { 1, 1, SF_ORIG, 2020, "tt10986410", "Ted Lasso", "Um otimista técnico de futebol americano é contratado para comandar um time da Premier League." },
+  { 1, 1, SF_ORIG, 2022, "tt5875444",  "Slow Horses", "Agentes rejeitados do MI5 trabalham sob o comando do brilhante e intragável Jackson Lamb." },
+  { 1, 1, SF_ORIG, 2024, "tt19231492", "Matéria Escura", "Um físico é sequestrado para uma versão alternativa de sua própria vida no multiverso." },
+  { 1, 1, SF_ORIG, 2024, "tt17677860", "Acima de Qualquer Suspeita", "Um promotor vira o principal suspeito do assassinato brutal de sua colega de trabalho." },
+  { 1, 1, SF_ORIG, 2024, "tt2640044",  "Mestres do Ar", "A irmandade dos aviadores do 100º Grupo de Bombardeio nos céus da Segunda Guerra Mundial." },
+  { 1, 1, SF_ORIG, 2021, "tt0804484",  "Fundação", "Exilados tentam salvar a humanidade e reconstruir a civilização diante da queda do Império Galáctico." },
+  { 1, 1, SF_ORIG, 2023, "tt15677150", "Falando a Real", "Um terapeuta em luto quebra todas as regras e passa a dizer aos pacientes exatamente o que pensa." },
+  { 1, 1, SF_ORIG, 2019, "tt7772588",  "For All Mankind", "Em uma linha do tempo alternativa, a corrida espacial jamais terminou após os soviéticos chegarem à Lua." },
+  { 1, 1, SF_ORIG, 2019, "tt7203552",  "The Morning Show", "Poder, ambição e bastidores explosivos no telejornal matinal mais assistido dos Estados Unidos." },
+  { 1, 0, SF_ORIG, 2025, "tt16311594", "F1", "Um piloto lendário retorna às pistas da Fórmula 1 para mentorar uma jovem promessa." },
+  { 1, 0, SF_ORIG, 2024, "tt14257582", "Lobos", "Dois solucionadores solitários são forçados a trabalhar juntos quando recebem o mesmo serviço." },
+  { 1, 0, SF_ORIG, 2023, "tt5537002",  "Assassinos da Lua das Flores", "A conspiração de ganância e assassinatos contra a nação Osage no Oklahoma dos anos 1920." },
+  { 1, 0, SF_ORIG, 2023, "tt13287846", "Napoleão", "A ascensão militar impiedosa de Napoleão Bonaparte e seu relacionamento tempestuoso com Josefina." },
+  { 1, 0, SF_ORIG, 2023, "tt12758060", "Tetris", "A corrida de alto risco na Guerra Fria para levar o jogo mais viciante do mundo ao Ocidente." },
+  { 1, 0, SF_ORIG, 2021, "tt10366460", "No Ritmo do Coração", "Única ouvinte em uma família surda, Ruby descobre uma paixão arrebatadora pela música." },
+
+  /* ---- 2: Max / HBO (18) ---- */
+  { 2, 1, SF_ORIG, 2023, "tt3581920",  "The Last of Us", "Vinte anos após a queda da civilização, Joel atravessa os EUA para escoltar a jovem Ellie." },
+  { 2, 1, SF_ORIG, 2025, "tt31938062", "The Pitt", "Um turno intenso em tempo real no pronto-socorro mais movimentado de Pittsburgh." },
+  { 2, 1, SF_ORIG, 2024, "tt15435876", "Pinguim", "Oz Cobb inicia sua ascensão implacável para tomar o controle do submundo de Gotham." },
+  { 2, 1, SF_ORIG, 2022, "tt11198330", "A Casa do Dragão", "A guerra civil da Casa Targaryen que abalou Westeros dois séculos antes de Game of Thrones." },
+  { 2, 1, SF_ORIG, 2021, "tt13406094", "The White Lotus", "Hóspedes milionários e funcionários de resorts paradisíacos revelam seus segredos mais sombrios." },
+  { 2, 1, SF_ORIG, 2011, "tt0944947",  "Game of Thrones", "Nove famílias nobres lutam pelo controle do Trono de Ferro enquanto uma ameaça antiga desperta." },
+  { 2, 1, SF_ORIG, 2018, "tt7660850",  "Succession", "A disputa brutal dos herdeiros da família Roy pelo controle do maior império de mídia do mundo." },
+  { 2, 1, SF_ORIG, 2019, "tt7366338",  "Chernobyl", "A reconstrução dramática da catástrofe nuclear de 1986 e dos heróis que evitaram o pior." },
+  { 2, 1, SF_ORIG, 2014, "tt2356777",  "True Detective", "Investigações policiais sombrias que expõem os segredos mais profundos dos próprios detetives." },
+  { 2, 1, SF_ORIG, 2019, "tt8772296",  "Euphoria", "Um grupo de adolescentes navega por identidade, traumas, amor e excessos." },
+  { 2, 1, SF_ORIG, 1999, "tt0141842",  "Família Soprano", "O chefão da máfia Tony Soprano equilibra sua família e os negócios enquanto faz terapia." },
+  { 2, 1, SF_ORIG, 2002, "tt0306414",  "The Wire", "O retrato implacável do crime, da polícia e das instituições na cidade de Baltimore." },
+  { 2, 0, SF_ORIG, 2025, "tt31193180", "Pecadores", "Dois irmãos gêmeos retornam à sua cidade natal para recomeçar, mas encontram um mal antigo." },
+  { 2, 0, SF_ORIG, 2024, "tt15239678", "Duna: Parte Dois", "Paul Atreides une-se aos Fremen em uma guerra épica pelo destino de Arrakis." },
+  { 2, 0, SF_ORIG, 2023, "tt1517268",  "Barbie", "Após uma crise existencial na Barbielândia, Barbie e Ken partem em uma jornada ao mundo real." },
+  { 2, 0, SF_ORIG, 2022, "tt1877830",  "Batman", "Em seu segundo ano em Gotham, Batman desvenda a corrupção da cidade caçando o Charada." },
+  { 2, 0, SF_ORIG, 2021, "tt1160419",  "Duna", "O jovem Paul Atreides viaja ao planeta mais perigoso do universo para proteger o futuro de seu povo." },
+  { 2, 0, SF_ORIG, 2021, "tt12361974", "Liga da Justiça de Zack Snyder", "Bruce Wayne reúne meta-humanos para defender a Terra de uma invasão apocalíptica." },
+
+  /* ---- 3: Prime Video (18) ---- */
+  { 3, 1, SF_ORIG, 2024, "tt12637874", "Fallout", "Duzentos anos após o apocalipse nuclear, uma moradora de abrigo descobre a superfície caótica." },
+  { 3, 1, SF_ORIG, 2019, "tt1190634",  "The Boys", "Um grupo de vigilantes tenta derrubar super-heróis corruptos protegidos por uma megacorporação." },
+  { 3, 1, SF_ORIG, 2022, "tt9288030",  "Reacher", "Um ex-policial militar nômade desmantela conspirações perigosas por onde passa." },
+  { 3, 1, SF_ORIG, 2021, "tt6741278",  "Invencível", "Mark Grayson herda os poderes do super-herói mais poderoso da Terra e descobre um segredo terrível." },
+  { 3, 1, SF_ORIG, 2024, "tt14044212", "Sr. e Sra. Smith", "Dois desconhecidos assumem identidades de casal em um programa secreto de espionagem." },
+  { 3, 1, SF_ORIG, 2023, "tt13159924", "Gen V", "Jovens super-heróis competem pelo topo da única universidade para supers da América." },
+  { 3, 1, SF_ORIG, 2022, "tt11743610", "A Lista Terminal", "Após uma emboscada letal ao seu pelotão, um Navy SEAL busca vingança contra uma conspiração." },
+  { 3, 1, SF_ORIG, 2016, "tt5687612",  "Fleabag", "A comédia ácida e brilhante de uma mulher tentando sobreviver à vida moderna em Londres." },
+  { 3, 1, SF_ORIG, 2017, "tt5788792",  "A Maravilhosa Sra. Maisel", "Nos anos 50, uma dona de casa de Nova York descobre um talento explosivo para o stand-up." },
+  { 3, 1, SF_ORIG, 2018, "tt5057054",  "Jack Ryan", "Um analista da CIA é lançado em perigosas missões de campo ao redor do mundo." },
+  { 3, 1, SF_ORIG, 2015, "tt3230854",  "The Expanse", "A humanidade colonizou o Sistema Solar, mas uma conspiração ameaça desencadear uma guerra total." },
+  { 3, 1, SF_ORIG, 2020, "tt7826376",  "Upload", "Em um futuro próximo, pessoas podem fazer o upload da consciência para um pós-vida digital." },
+  { 3, 0, SF_ORIG, 2024, "tt3359350",  "Matador de Aluguel", "Um ex-lutador do UFC aceita trabalhar como segurança em um bar agitado em Florida Keys." },
+  { 3, 0, SF_ORIG, 2024, "tt9466114",  "A Ideia de Você", "Uma mãe solo inicia um romance inesperado com o vocalista da boy band mais famosa do planeta." },
+  { 3, 0, SF_ORIG, 2023, "tt17351924", "Saltburn", "Um estudante de Oxford é convidado para passar o verão na excêntrica mansão de um colega aristocrata." },
+  { 3, 0, SF_ORIG, 2023, "tt16419074", "Air", "A aposta ousada da Nike para assinar com o jovem Michael Jordan e revolucionar o esporte." },
+  { 3, 0, SF_ORIG, 2021, "tt9777666",  "A Guerra do Amanhã", "Soldados do futuro recrutam civis do presente para lutar contra uma invasão alienígena em 2051." },
+  { 3, 0, SF_ORIG, 2020, "tt5363618",  "O Som do Silêncio", "A vida de um baterista de metal muda drasticamente quando ele começa a perder a audição." },
+
+  /* ---- 4: Disney+ (18) ---- */
+  { 4, 1, SF_ORIG, 2024, "tt2788316",  "Xógum", "No Japão feudal do século XVII, um navegador inglês e um lorde travam uma guerra política mortal." },
+  { 4, 1, SF_ORIG, 2022, "tt14452776", "O Urso", "Um jovem chef de alta gastronomia retorna a Chicago para administrar a lanchonete da família." },
+  { 4, 1, SF_ORIG, 2022, "tt9253284",  "Andor", "A jornada de Cassian Andor no nascimento da Rebelião contra o Império Galáctico." },
+  { 4, 1, SF_ORIG, 2019, "tt8111088",  "The Mandalorian", "Um caçador de recompensas solitário protege uma criança misteriosa nos confins da galáxia." },
+  { 4, 1, SF_ORIG, 2024, "tt16026746", "X-Men '97", "Os mutantes retornam para enfrentar novos desafios enquanto protegem um mundo que os teme." },
+  { 4, 1, SF_ORIG, 2021, "tt11691774", "Only Murders in the Building", "Três vizinhos obcecados por true crime investigam um assassinato no próprio prédio." },
+  { 4, 1, SF_ORIG, 2023, "tt12324366", "Percy Jackson e os Olimpianos", "O semideus Percy Jackson parte em uma missão pelos EUA para recuperar o raio-mestre de Zeus." },
+  { 4, 1, SF_ORIG, 2023, "tt13622776", "Ahsoka", "A ex-cavaleira Jedi Ahsoka Tano investiga uma ameaça emergente após a queda do Império." },
+  { 4, 1, SF_ORIG, 2018, "tt7678620",  "Bluey", "As aventuras criativas e emocionantes de uma cachorrinha Blue Heeler e sua família." },
+  { 4, 1, SF_ORIG, 2012, "tt1865718",  "Gravity Falls", "Os gêmeos Dipper e Mabel desvendam mistérios sobrenaturais durante as férias em Oregon." },
+  { 4, 1, 0,       1989, "tt0096697",  "Os Simpsons", "As aventuras satíricas de Homer, Marge, Bart, Lisa e Maggie na cidade de Springfield." },
+  { 4, 1, 0,       1999, "tt0182576",  "Uma Família da Pesada", "O cotidiano absurdo e irreverente da família Griffin em Quahog." },
+  { 4, 0, SF_ORIG, 2024, "tt22022452", "Divertida Mente 2", "A mente da adolescente Riley recebe novas emoções lideradas pela Ansiedade." },
+  { 4, 0, SF_ORIG, 2022, "tt1630029",  "Avatar: O Caminho da Água", "Jake Sully e Neytiri protegem sua família nos oceanos de Pandora." },
+  { 4, 0, SF_ORIG, 2022, "tt11866324", "O Predador: A Caçada", "Uma jovem guerreira Comanche enfrenta um predador alienígena altamente evoluído." },
+  { 4, 0, SF_ORIG, 2021, "tt2953050",  "Encanto", "A única integrante sem poderes mágicos da família Madrigal pode ser a última esperança da casa." },
+  { 4, 0, SF_ORIG, 2021, "tt12801262", "Luca", "Um verão inesquecível na Riviera Italiana esconde o segredo de dois jovens monstros marinhos." },
+  { 4, 0, SF_ORIG, 2020, "tt2948372",  "Soul", "Um professor de jazz embarca em uma jornada cósmica para redescobrir o sentido da vida." },
+
+  /* ---- 5: Globoplay — Originais, Novelas Brasileiras & Cinema Nacional (33) ---- */
+  { 5, 1, SF_ORIG | SF_NOVELA, 2022, "tt22309050", "Todas as Flores", "Uma jovem perfumista cega enfrenta a crueldade da própria mãe em um thriller folhetinesco original Globoplay." },
+  { 5, 1, SF_ORIG,             2023, "tt24018168", "Os Outros", "Uma briga entre adolescentes desencadeia uma espiral de intolerância entre vizinhos de um condomínio." },
+  { 5, 1, SF_ORIG,             2017, "tt7216954",  "Sob Pressão", "O dia a dia dramático de médicos que lutam para salvar vidas em um hospital público no Rio." },
+  { 5, 1, SF_ORIG,             2016, "tt5906126",  "Justiça", "Quatro histórias interligadas de pessoas que saem da prisão em busca de recomeço e acerto de contas." },
+  { 5, 1, SF_ORIG,             2020, "tt10759006", "Arcanjo Renegado", "Um sargento do BOPE entra em rota de colisão com a política e o crime organizado no Rio." },
+  { 5, 1, SF_ORIG,             2022, "tt15216918", "Rensga Hits!", "Uma jovem sonhadora chega a Goiânia para conquistar o estrelato na música sertaneja." },
+  { 5, 1, SF_ORIG,             2019, "tt8040300",  "A Divisão", "A força-tarefa policial que combateu a onda de sequestros no Rio de Janeiro nos anos 90." },
+  { 5, 1, SF_ORIG,             2020, "tt11116290", "Onde Está Meu Coração", "Uma jovem médica brilhante luta contra a dependência química com o apoio de sua família." },
+  { 5, 1, SF_ORIG,             2020, "tt11974516", "As Five", "Cinco amigas se reencontram na vida adulta em São Paulo enfrentando dilemas contemporâneos." },
+  /* Novelas Brasileiras (17 clássicas & recentes 100% verificadas no Cinemeta!) */
+  { 5, 1, SF_NOVELA, 2012, "tt2303077",  "Avenida Brasil", "Nina retorna como cozinheira na mansão da vilã Carminha para vingar a infância que lhe foi roubada." },
+  { 5, 1, SF_NOVELA, 2025, "tt29894217", "Vale Tudo (2025)", "A disputa ética entre a honesta Raquel e a ambiciosa Maria de Fátima em busca de poder." },
+  { 5, 1, SF_NOVELA, 2022, "tt19267756", "Pantanal", "A saga épica de José Leôncio e Juma Marruá nas paisagens deslumbrantes do Pantanal." },
+  { 5, 1, SF_NOVELA, 2024, "tt29259067", "Renascer", "A trajetória mítica de José Inocêncio, o coronel do cacau, e sua relação turbulenta com os filhos." },
+  { 5, 1, SF_NOVELA, 2015, "tt4773278",  "Verdades Secretas", "O lado oculto do mundo da moda em São Paulo envolvendo ambição, paixão e obsessão." },
+  { 5, 1, SF_NOVELA, 2001, "tt0289800",  "O Clone", "Um romance proibido entre Brasil e Marrocos se entrelaça com a polêmica da clonagem humana." },
+  { 5, 1, SF_NOVELA, 2008, "tt1256139",  "A Favorita", "Flora e Donatela travam uma guerra psicológica inesquecível sobre quem realmente é a assassina." },
+  { 5, 1, SF_NOVELA, 2023, "tt23943068", "Vai na Fé", "Sol, vendedora de quentinhas cheia de fé, tem sua vida transformada ao entrar no mundo da música." },
+  { 5, 1, SF_NOVELA, 2023, "tt23950448", "Terra e Paixão", "Aline luta para defender suas terras contra a família mais poderosa do agronegócio." },
+  { 5, 1, SF_NOVELA, 2003, "tt0380096",  "Chocolate com Pimenta", "Ana Francisca retorna rica e transformada para dar o troco em todos que a humilharam." },
+  { 5, 1, SF_NOVELA, 2005, "tt0476078",  "Alma Gêmea", "Um amor que atravessa a morte e o tempo através da reencarnação de Serena." },
+  { 5, 1, SF_NOVELA, 2009, "tt1360961",  "Caminho das Índias", "O choque cultural entre Brasil e Índia no amor proibido de Maya e Bahuan." },
+  { 5, 1, SF_NOVELA, 2012, "tt2372755",  "Cheias de Charme", "Três empregadas domésticas se tornam fenômeno musical nacional como as Empreguetes." },
+  { 5, 1, SF_NOVELA, 2015, "tt5222314",  "Totalmente Demais", "Eliza foge para o Rio de Janeiro e entra em um concurso que muda sua vida para sempre." },
+  { 5, 1, SF_NOVELA, 2013, "tt2933326",  "Amor à Vida", "As armações do icônico Félix Khoury na disputa pelo comando do hospital da família." },
+  { 5, 1, SF_NOVELA, 1988, "tt0149539",  "Vale Tudo (1988)", "O clássico absoluto da teledramaturgia brasileira: quem matou Odete Roitman?" },
+  /* Cinema Nacional / Globoplay Filmes (8) */
+  { 5, 0, SF_ORIG, 2024, "tt14961016", "Ainda Estou Aqui", "Eunice Paiva luta por verdade e justiça após o desaparecimento de seu marido na ditadura militar." },
+  { 5, 0, SF_ORIG, 2024, "tt28696532", "O Auto da Compadecida 2", "João Grilo retorna a Taperoá vinte anos depois para novas peripécias ao lado de Chicó." },
+  { 5, 0, SF_ORIG, 2000, "tt0271383",  "O Auto da Compadecida", "As espertezas inesquecíveis de João Grilo e Chicó no sertão nordestino." },
+  { 5, 0, 0,       2002, "tt0317248",  "Cidade de Deus", "A ascensão do crime organizado nas favelas do Rio vista pelas lentes do jovem Buscapé." },
+  { 5, 0, 0,       2007, "tt0861739",  "Tropa de Elite", "Capitão Nascimento busca um substituto à altura para comandar o BOPE no Rio de Janeiro." },
+  { 5, 0, 0,       2010, "tt1555149",  "Tropa de Elite 2", "Agora no coração da segurança pública, Nascimento enfrenta o sistema político e as milícias." },
+  { 5, 0, 0,       2019, "tt2762506",  "Bacurau", "Um pequeno povoado no sertão desaparece do mapa e se une para resistir a invasores misteriosos." },
+  { 5, 0, 0,       1998, "tt0140888",  "Central do Brasil", "Dora e o pequeno Josué cruzam o país em uma jornada inesquecível em busca do pai do menino." },
+
+  /* ---- 6: Paramount+ (18) ---- */
+  { 6, 1, SF_ORIG, 2018, "tt4236770",  "Yellowstone", "A família Dutton defende a todo custo o maior rancho contíguo dos Estados Unidos." },
+  { 6, 1, SF_ORIG, 2024, "tt14186672", "Landman", "Fortunas, perigos e jogos de poder nos campos de petróleo do oeste do Texas." },
+  { 6, 1, SF_ORIG, 2022, "tt16358384", "Tulsa King", "Após 25 anos preso, um mafioso de Nova York constrói um novo império em Tulsa." },
+  { 6, 1, SF_ORIG, 2023, "tt13111078", "Operação: Lioness", "Uma equipe feminina secreta da CIA infiltra-se em organizações terroristas internacionais." },
+  { 6, 1, SF_ORIG, 2021, "tt13991232", "1883", "A jornada brutal da família Dutton atravessando as Grandes Planícies rumo a Montana." },
+  { 6, 1, SF_ORIG, 2022, "tt18335752", "1923", "Uma nova geração dos Dutton enfrenta a seca, a Lei Seca e a Grande Depressão." },
+  { 6, 1, SF_ORIG, 2021, "tt11712058", "Mayor of Kingstown", "A família McLusky media o equilíbrio precário entre polícia, presos e gangues." },
+  { 6, 1, SF_ORIG, 2022, "tt12327578", "Star Trek: Strange New Worlds", "O Capitão Pike e a tripulação da Enterprise exploram novos mundos pela galáxia." },
+  { 6, 1, SF_ORIG, 2022, "tt2934286",  "Halo", "No século XXVI, Master Chief lidera a humanidade contra a ameaça alienígena Covenant." },
+  { 6, 1, SF_ORIG, 2021, "tt11041332", "Yellowjackets", "Sobreviventes de um acidente aéreo escondem há 25 anos o que fizeram na floresta." },
+  { 6, 1, 0,       2006, "tt0773262",  "Dexter", "Especialista em manchas de sangue de dia, serial killer de criminosos à noite." },
+  { 6, 1, SF_ORIG, 2019, "tt9055008",  "Evil", "Uma psicóloga cética e um padre investigam supostos milagres e possessões demoníacas." },
+  { 6, 0, 0,       2024, "tt9218128",  "Gladiador II", "Anos após Maximus, Lucius entra no Coliseu para desafiar o poder tirânico de Roma." },
+  { 6, 0, 0,       2024, "tt13433802", "Um Lugar Silencioso: Dia Um", "Nova York mergulha no caos silencioso no primeiro dia da invasão alienígena." },
+  { 6, 0, 0,       2023, "tt9603212",  "Missão: Impossível 7", "Ethan Hunt corre contra o tempo para deter uma inteligência artificial fora de controle." },
+  { 6, 0, 0,       2022, "tt1745960",  "Top Gun: Maverick", "Pete 'Maverick' Mitchell treina uma nova elite de pilotos para uma missão quase impossível." },
+  { 6, 0, 0,       2023, "tt2906216",  "Dungeons & Dragons", "Um ladrão carismático e seu bando improvável planejam o roubo de uma relíquia perdida." },
+  { 6, 0, 0,       2018, "tt6644200",  "Um Lugar Silencioso", "Uma família luta para sobreviver em absoluto silêncio diante de criaturas guiadas pelo som." },
+};
+#define CURATED_N ((int)(sizeof CURATED / sizeof CURATED[0]))
+
+typedef struct {
+  const char *id;
+  const char *name;
+  const char *providerId; /* TMDB BR watch_provider id */
+  const char *networkIds; /* TMDB TV network id(s) for strict Originals */
+  int hasNovelas;
+  uint32_t orb0;
+  uint32_t orb1;
+} StreamPlat;
+
+static const StreamPlat PLATS[ST_PLAT_N] = {
+  { "netflix",   "Netflix",     "8",    "213",     0, RGB(188, 68, 76),   RGB(92, 38, 48)   },
+  { "apple",     "Apple TV+",   "350",  "2552",    0, RGB(196, 204, 220), RGB(114, 124, 148) },
+  { "max",       "Max",         "1899", "49|3186", 0, RGB(112, 134, 232), RGB(76, 86, 178)  },
+  { "prime",     "Prime Video", "119",  "1024",    0, RGB(88, 176, 232),  RGB(58, 114, 176) },
+  { "disney",    "Disney+",     "337",  "2739",    0, RGB(94, 148, 228),  RGB(56, 92, 168)  },
+  { "globoplay", "Globoplay",   "307",  "3290|60", 1, RGB(232, 108, 78),  RGB(156, 62, 68)  },
+  { "paramount", "Paramount+",  "531",  "4330",    0, RGB(104, 164, 238), RGB(62, 106, 176) },
+};
+
+typedef struct {
+  int tmdbId;
+  int isSeries;
+  char imdb[24];
+  char title[192];
+  char overview[420];
+  char year[12];
+  char poster[256];
+  char backdrop[256];
+  char logo[256];
+  float vote;
+} StreamCard;
+
+static struct {
+  int platIdx;   /* 0..ST_PLAT_N-1 */
+  int filtIdx;   /* 0..4 (or 0..5 on Globoplay) */
+  int zone;      /* 0 = platform bar, 1 = filter bar, 2 = poster grid */
+  int idx;       /* focused poster index */
+  int usedTmdb;  /* 1 if current items came from TMDB, 0 if zero-key curated */
+
+  StreamCard items[ST_MAX_ITEMS];
+  int n;
+  int page;
+  int totalPages;
+  int loading;
+  int failed;
+  unsigned reqGen;
+  unsigned activeReq;
+
+  /* IMDb external_ids resolution when user presses OK on TMDB-only items */
+  int resolvingIdx;
+  unsigned resolveReq;
+
+  Tween gridY;
+  Orbs orbs;
+  Pill platPill;
+  Pill filtPill;
+  char bgCur[256];
+  char bgPrev[256];
+  double bgSwitch;
+} S;
+
+static int filter_count(void) {
+  return PLATS[S.platIdx].hasNovelas ? 6 : 5;
+}
+
+static void ensure_visible(int snap) {
+  if (S.n <= 0) {
+    tween_set(&S.gridY, 0);
+    return;
+  }
+  int row = S.idx / ST_COLS;
+  float rowH = 382.0f + 32.0f;
+  float want = row > 0 ? row * rowH - 18.0f : 0.0f;
+  int totalRows = (S.n + ST_COLS - 1) / ST_COLS;
+  float visH = SB_H - 506.0f;
+  float maxY = totalRows * rowH - visH + 40.0f;
+  if (maxY < 0.0f)
+    maxY = 0.0f;
+  if (want < 0.0f)
+    want = 0.0f;
+  if (want > maxY)
+    want = maxY;
+  if (snap)
+    tween_set(&S.gridY, want);
+  else
+    tween_to(&S.gridY, want, 0.26f, GLIDE_EASE);
+}
+
+static int cmp_curated_newest(const void *a, const void *b) {
+  const StreamCard *x = (const StreamCard *)a;
+  const StreamCard *y = (const StreamCard *)b;
+  return atoi(y->year) - atoi(x->year);
+}
+
+static void load_curated(void) {
+  S.reqGen++;
+  S.n = 0;
+  S.idx = 0;
+  S.page = 1;
+  S.totalPages = 1;
+  S.loading = 0;
+  S.failed = 0;
+  S.usedTmdb = 0;
+  tween_set(&S.gridY, 0);
+
+  for (int i = 0; i < CURATED_N && S.n < ST_MAX_ITEMS; i++) {
+    const CuratedEntry *e = &CURATED[i];
+    if (e->plat != S.platIdx)
+      continue;
+    int match = 0;
+    if (S.filtIdx == ST_FILT_NOVELAS)
+      match = (e->flags & SF_NOVELA) != 0;
+    else if (S.filtIdx == ST_FILT_ORIGINALS)
+      match = (e->flags & SF_ORIG) != 0;
+    else if (S.filtIdx == ST_FILT_MOVIES)
+      match = !e->isSeries;
+    else if (S.filtIdx == ST_FILT_SERIES)
+      match = e->isSeries && !(e->flags & SF_NOVELA);
+    else /* ST_FILT_TRENDING or ST_FILT_NEW */
+      match = 1;
+
+    if (!match)
+      continue;
+    StreamCard *c = &S.items[S.n++];
+    memset(c, 0, sizeof *c);
+    c->isSeries = e->isSeries;
+    snprintf(c->imdb, sizeof c->imdb, "%s", e->imdb);
+    snprintf(c->title, sizeof c->title, "%s", e->title);
+    snprintf(c->overview, sizeof c->overview, "%s", e->blurb);
+    snprintf(c->year, sizeof c->year, "%d", e->year);
+    snprintf(c->poster, sizeof c->poster, "https://images.metahub.space/poster/medium/%s/img", e->imdb);
+    snprintf(c->backdrop, sizeof c->backdrop, "https://images.metahub.space/background/medium/%s/img", e->imdb);
+    snprintf(c->logo, sizeof c->logo, "https://images.metahub.space/logo/medium/%s/img", e->imdb);
+  }
+  if (S.filtIdx == ST_FILT_NEW && S.n > 1)
+    qsort(S.items, (size_t)S.n, sizeof S.items[0], cmp_curated_newest);
+}
+
+static void load_page(int page);
+
+static void on_discover(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != S.reqGen)
+    return;
+  S.loading = 0;
+  S.activeReq = 0;
+  if (st != 200 || !body) {
+    if (S.n == 0)
+      load_curated(); /* Seamless fallback if TMDB temporarily fails */
+    return;
+  }
+  cJSON *j = net_json(body);
+  if (!cJSON_IsObject(j)) {
+    net_json_free(j);
+    if (S.n == 0)
+      load_curated();
+    return;
+  }
+  S.totalPages = (int)js_num(j, "total_pages", 1);
+  if (S.totalPages > 8)
+    S.totalPages = 8;
+  int isMovie = (S.filtIdx == ST_FILT_MOVIES);
+  const cJSON *arr = js_arr(j, "results"), *r;
+  cJSON_ArrayForEach(r, arr) {
+    if (S.n >= ST_MAX_ITEMS)
+      break;
+    int tid = (int)js_num(r, "id", 0);
+    const char *pp = js_str(r, "poster_path", "");
+    if (tid <= 0 || !*pp)
+      continue;
+    int dup = 0;
+    for (int i = 0; i < S.n; i++) {
+      if (S.items[i].tmdbId == tid && S.items[i].isSeries == !isMovie) {
+        dup = 1;
+        break;
+      }
+    }
+    if (dup)
+      continue;
+    StreamCard *c = &S.items[S.n++];
+    memset(c, 0, sizeof *c);
+    c->tmdbId = tid;
+    c->isSeries = !isMovie;
+    const char *nm = isMovie ? js_str(r, "title", "") : js_str(r, "name", "");
+    if (!*nm)
+      nm = isMovie ? js_str(r, "original_title", "") : js_str(r, "original_name", "");
+    snprintf(c->title, sizeof c->title, "%s", nm);
+    snprintf(c->overview, sizeof c->overview, "%s", js_str(r, "overview", ""));
+    const char *dt = isMovie ? js_str(r, "release_date", "") : js_str(r, "first_air_date", "");
+    if (strlen(dt) >= 4)
+      snprintf(c->year, sizeof c->year, "%.4s", dt);
+    snprintf(c->poster, sizeof c->poster, "https://image.tmdb.org/t/p/w500%s", pp);
+    const char *bp = js_str(r, "backdrop_path", "");
+    if (*bp)
+      snprintf(c->backdrop, sizeof c->backdrop, "https://image.tmdb.org/t/p/w1280%s", bp);
+    c->vote = (float)js_num(r, "vote_average", 0.0);
+  }
+  net_json_free(j);
+  if (S.n == 0)
+    load_curated();
+  else
+    S.failed = 0;
+}
+
+static void load_page(int page) {
+  if (S.activeReq) {
+    net_cancel_queued(S.activeReq);
+    S.activeReq = 0;
+  }
+  if (!tmdb_has_key()) {
+    load_curated();
+    return;
+  }
+  if (page <= 1) {
+    S.reqGen++;
+    S.n = 0;
+    S.idx = 0;
+    S.page = 1;
+    S.totalPages = 1;
+    S.failed = 0;
+    S.usedTmdb = 1;
+    tween_set(&S.gridY, 0);
+  } else {
+    S.page = page;
+  }
+  S.loading = 1;
+  const StreamPlat *pl = &PLATS[S.platIdx];
+  const char *lang = !strncmp(i18n_lang(), "pt", 2) ? "pt-BR" : i18n_lang();
+  if (!lang || !*lang || !strcmp(lang, "auto"))
+    lang = "pt-BR";
+
+  time_t now = time(NULL);
+  time_t cut = now - (time_t)(18 * 30 * 86400);
+  struct tm tmCut;
+  gmtime_r(&cut, &tmCut);
+  char cutDate[20];
+  snprintf(cutDate, sizeof cutDate, "%04d-%02d-%02d", tmCut.tm_year + 1900, tmCut.tm_mon + 1, tmCut.tm_mday);
+
+  char path[512];
+  if (S.filtIdx == ST_FILT_NOVELAS) {
+    snprintf(path, sizeof path,
+             "/discover/tv?language=%s&with_genres=10766&with_origin_country=BR&sort_by=popularity.desc&page=%d", lang,
+             S.page);
+  } else if (S.filtIdx == ST_FILT_ORIGINALS) {
+    snprintf(path, sizeof path, "/discover/tv?language=%s&with_networks=%s&sort_by=popularity.desc&page=%d", lang,
+             pl->networkIds, S.page);
+  } else if (S.filtIdx == ST_FILT_MOVIES) {
+    snprintf(path, sizeof path,
+             "/discover/movie?language=%s&watch_region=BR&with_watch_providers=%s&sort_by=popularity.desc&page=%d",
+             lang, pl->providerId, S.page);
+  } else if (S.filtIdx == ST_FILT_NEW) {
+    snprintf(path, sizeof path,
+             "/discover/tv?language=%s&watch_region=BR&with_watch_providers=%s&first_air_date.gte=%s&sort_by=popularity.desc&page=%d",
+             lang, pl->providerId, cutDate, S.page);
+  } else {
+    snprintf(path, sizeof path,
+             "/discover/tv?language=%s&watch_region=BR&with_watch_providers=%s&sort_by=popularity.desc&page=%d", lang,
+             pl->providerId, S.page);
+  }
+
+  S.activeReq = tmdb_request(path, on_discover, (void *)(uintptr_t)S.reqGen);
+  if (!S.activeReq)
+    load_curated();
+}
+
+static void open_item_with_imdb(const StreamCard *c, const char *imdb) {
+  DetailParams dp;
+  memset(&dp, 0, sizeof dp);
+  if (imdb && *imdb)
+    snprintf(dp.it.id, sizeof dp.it.id, "%s", imdb);
+  else
+    snprintf(dp.it.id, sizeof dp.it.id, "tmdb:%d", c->tmdbId);
+  snprintf(dp.it.type, sizeof dp.it.type, "%s", c->isSeries ? "series" : "movie");
+  snprintf(dp.it.name, sizeof dp.it.name, "%s", c->title);
+  snprintf(dp.it.description, sizeof dp.it.description, "%s", c->overview);
+  snprintf(dp.it.metaLine, sizeof dp.it.metaLine, "%s", c->year);
+  snprintf(dp.it.poster, sizeof dp.it.poster, "%s", c->poster);
+  snprintf(dp.it.background, sizeof dp.it.background, "%s", c->backdrop[0] ? c->backdrop : c->poster);
+  if (imdb && *imdb)
+    snprintf(dp.it.logo, sizeof dp.it.logo, "https://images.metahub.space/logo/medium/%s/img", imdb);
+  app_go(SCR_DETAIL, &dp, 0);
+}
+
+static void on_external_ids(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  int idx = (int)(intptr_t)ud;
+  S.resolveReq = 0;
+  if (idx != S.resolvingIdx || idx < 0 || idx >= S.n)
+    return;
+  S.resolvingIdx = -1;
+  StreamCard *c = &S.items[idx];
+  if (st == 200 && body) {
+    cJSON *j = net_json(body);
+    const char *im = js_str(j, "imdb_id", "");
+    if (*im)
+      snprintf(c->imdb, sizeof c->imdb, "%s", im);
+    net_json_free(j);
+  }
+  open_item_with_imdb(c, c->imdb);
+}
+
+static void activate_item(int idx) {
+  if (idx < 0 || idx >= S.n)
+    return;
+  const StreamCard *c = &S.items[idx];
+  if (c->imdb[0]) {
+    open_item_with_imdb(c, c->imdb);
+    return;
+  }
+  if (S.resolveReq)
+    net_cancel_queued(S.resolveReq);
+  S.resolvingIdx = idx;
+  char path[96];
+  snprintf(path, sizeof path, "/%s/%d/external_ids", c->isSeries ? "tv" : "movie", c->tmdbId);
+  S.resolveReq = tmdb_request(path, on_external_ids, (void *)(intptr_t)idx);
+  if (!S.resolveReq) {
+    S.resolvingIdx = -1;
+    open_item_with_imdb(c, "");
+  }
+}
+
+static void select_plat(int p) {
+  if (p < 0 || p >= ST_PLAT_N)
+    return;
+  if (S.platIdx != p) {
+    int dir = p > S.platIdx ? ORB_TAB_R : ORB_TAB_L;
+    S.platIdx = p;
+    if (S.filtIdx >= filter_count())
+      S.filtIdx = ST_FILT_ORIGINALS;
+    orbs_push(&S.orbs, dir, 0.35f);
+    sound_play(SND_TOGGLE);
+    load_page(1);
+  } else if (S.n > 0) {
+    S.zone = 2;
+    sound_focus();
+  }
+}
+
+static void select_filt(int f) {
+  if (f < 0 || f >= filter_count())
+    return;
+  if (S.filtIdx != f) {
+    S.filtIdx = f;
+    orbs_push(&S.orbs, ORB_OK, 0.3f);
+    sound_play(SND_TOGGLE);
+    load_page(1);
+  } else if (S.n > 0) {
+    S.zone = 2;
+    sound_focus();
+  }
+}
+
+/* ---- Screen Lifecycle ---- */
+static void enter(const void *params) {
+  (void)params;
+  S.resolvingIdx = -1;
+  int hasTmdb = tmdb_has_key();
+  if ((S.n == 0 && !S.loading) || (hasTmdb != S.usedTmdb && !S.loading))
+    load_page(1);
+}
+
+static void leave(void) {
+  if (S.resolveReq) {
+    net_cancel_queued(S.resolveReq);
+    S.resolveReq = 0;
+  }
+  S.resolvingIdx = -1;
+}
+
+static int key(int k) {
+  if (S.zone == 0) { /* Platform segmented bar */
+    if (k == K_UP) {
+      topNav.active = 1;
+      topNav.idx = NAV_STREAMINGS;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_DOWN) {
+      S.zone = 1;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_LEFT && S.platIdx > 0) {
+      select_plat(S.platIdx - 1);
+      return 1;
+    }
+    if (k == K_RIGHT && S.platIdx + 1 < ST_PLAT_N) {
+      select_plat(S.platIdx + 1);
+      return 1;
+    }
+    if (k == K_OK) {
+      if (S.n > 0) {
+        S.zone = 2;
+        sound_focus();
+      }
+      return 1;
+    }
+    if (k == K_BACK) {
+      topNav.active = 1;
+      topNav.idx = NAV_STREAMINGS;
+      return 1;
+    }
+    return 0;
+  }
+
+  if (S.zone == 1) { /* Sub-filter segmented bar */
+    int nf = filter_count();
+    if (k == K_UP) {
+      S.zone = 0;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_DOWN && S.n > 0) {
+      S.zone = 2;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_LEFT && S.filtIdx > 0) {
+      select_filt(S.filtIdx - 1);
+      return 1;
+    }
+    if (k == K_RIGHT && S.filtIdx + 1 < nf) {
+      select_filt(S.filtIdx + 1);
+      return 1;
+    }
+    if (k == K_OK) {
+      if (S.n > 0) {
+        S.zone = 2;
+        sound_focus();
+      }
+      return 1;
+    }
+    if (k == K_BACK) {
+      S.zone = 0;
+      sound_focus();
+      return 1;
+    }
+    return 0;
+  }
+
+  /* Poster Grid (S.zone == 2) */
+  if (S.n <= 0) {
+    S.zone = 1;
+    return 1;
+  }
+  int r = S.idx / ST_COLS, c = S.idx % ST_COLS;
+  if (k == K_LEFT && c > 0) {
+    S.idx--;
+    orbs_push(&S.orbs, ORB_LEFT, 0.24f);
+    sound_focus();
+    return 1;
+  }
+  if (k == K_RIGHT && c + 1 < ST_COLS && S.idx + 1 < S.n) {
+    S.idx++;
+    orbs_push(&S.orbs, ORB_RIGHT, 0.24f);
+    sound_focus();
+    return 1;
+  }
+  if (k == K_UP) {
+    if (r == 0) {
+      S.zone = 1;
+    } else {
+      S.idx -= ST_COLS;
+      ensure_visible(0);
+    }
+    sound_focus();
+    return 1;
+  }
+  if (k == K_DOWN) {
+    if (S.idx + ST_COLS < S.n) {
+      S.idx += ST_COLS;
+      ensure_visible(0);
+      sound_focus();
+    } else if (S.idx < S.n - 1) {
+      S.idx = S.n - 1;
+      ensure_visible(0);
+      sound_focus();
+    }
+    int totalRows = (S.n + ST_COLS - 1) / ST_COLS;
+    if (S.usedTmdb && !S.loading && S.page < S.totalPages && S.n < ST_MAX_ITEMS && (S.idx / ST_COLS) >= totalRows - 2)
+      load_page(S.page + 1);
+    return 1;
+  }
+  if (k == K_OK) {
+    orbs_push(&S.orbs, ORB_OK, 0.4f);
+    activate_item(S.idx);
+    return 1;
+  }
+  if (k == K_BACK) {
+    S.zone = 1;
+    sound_focus();
+    return 1;
+  }
+  return 0;
+}
+
+static void tick(float dt) {
+  if (dt > 0.05f)
+    dt = 0.05f;
+  tween_tick(&S.gridY, dt);
+  pill_tick(&S.platPill, dt);
+  pill_tick(&S.filtPill, dt);
+  orbs_step(&S.orbs, dt, 0, 1.16f, 2.8f);
+}
+
+static void h_plat_foc(int i, int b) { (void)b; topNav.active = 0; S.zone = 0; select_plat(i); }
+static void h_plat_act(int i, int b) { (void)b; topNav.active = 0; S.zone = 0; select_plat(i); }
+static void h_filt_foc(int i, int b) { (void)b; topNav.active = 0; S.zone = 1; select_filt(i); }
+static void h_filt_act(int i, int b) { (void)b; topNav.active = 0; S.zone = 1; select_filt(i); }
+static void h_card_foc(int i, int b) { (void)b; topNav.active = 0; S.zone = 2; S.idx = i; ensure_visible(0); }
+static void h_card_act(int i, int b) { (void)b; topNav.active = 0; S.zone = 2; activate_item(i); }
+
+static void draw(void) {
+  const StreamPlat *pl = &PLATS[S.platIdx];
+  gfx_rect(0, 0, SB_W, SB_H, RGB(8, 9, 13));
+
+  /* 1) Full-bleed 1:1 unstretched Hero Backdrop */
+  const StreamCard *fc = (S.idx >= 0 && S.idx < S.n) ? &S.items[S.idx] : NULL;
+  if (fc && fc->backdrop[0] && strcmp(fc->backdrop, S.bgCur) != 0) {
+    snprintf(S.bgPrev, sizeof S.bgPrev, "%s", S.bgCur);
+    snprintf(S.bgCur, sizeof S.bgCur, "%s", fc->backdrop);
+    S.bgSwitch = app_now();
+  }
+  float heroH = 600.0f, boxAsp = SB_W / heroH;
+  float k = clampf((float)((app_now() - S.bgSwitch) / 0.45), 0.0f, 1.0f);
+  float curAsp = 0.0f, prevAsp = 0.0f;
+  GLuint curTex = S.bgCur[0] ? img_get(S.bgCur, 1280, 720, &curAsp) : 0;
+  if (!curTex)
+    k = 0.0f;
+  if (k < 1.0f && S.bgPrev[0]) {
+    GLuint prevTex = img_get(S.bgPrev, 1280, 720, &prevAsp);
+    if (prevTex && prevAsp > 0.1f) {
+      float u0, v0, u1, v1;
+      img_cover_uv(prevAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
+      gfx_image(prevTex, 0, 0, SB_W, heroH, 0, WHITE_A(222), u0, v0, u1, v1);
+    }
+  }
+  if (curTex && curAsp > 0.1f) {
+    float u0, v0, u1, v1;
+    img_cover_uv(curAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
+    float ka = k < 1.0f ? ease_apply(EASE_CSS_EASE, k) : 1.0f;
+    gfx_image(curTex, 0, 0, SB_W, heroH, 0, WHITE_A((int)(222.0f * ka)), u0, v0, u1, v1);
+  }
+  gfx_rrect_h(0, 0, SB_W * 0.64f, heroH, 0, RGBA(8, 9, 13, 240), RGBA(8, 9, 13, 0));
+  gfx_rrect_v(0, 0, SB_W, 135.0f, 0, RGBA(8, 9, 13, 180), RGBA(8, 9, 13, 0));
+  gfx_rrect_v(0, 260.0f, SB_W, heroH - 260.0f + 4.0f, 0, RGBA(8, 9, 13, 0), RGB(8, 9, 13));
+
+  /* Subtle platform-tinted Origin Orbs atmosphere */
+  orbs_draw_col(&S.orbs, 0.24f, pl->orb0, pl->orb1);
+
+  const float padX = 96.0f;
+
+  /* 2) Hero Editorial Typography (with official transparent logo when available) */
+  const char *filtLabels[6] = {
+    T("Originals"), T("Trending"), T("New"), T("Movies"), T("Series"), T("Novelas")
+  };
+  char eye[160];
+  snprintf(eye, sizeof eye, "%s  \xc2\xb7  %s", pl->name, filtLabels[S.filtIdx]);
+  text_draw(eye, padX, 108.0f, 15, 600, WHITE_A(160), 2.0f, 640.0f, ALIGN_LEFT);
+
+  if (fc) {
+    float metaY = 208.0f;
+    float logoAsp = 0.0f;
+    GLuint logoTex = fc->logo[0] ? img_get(fc->logo, 560, 140, &logoAsp) : 0;
+    if (logoTex && logoAsp > 0.2f) {
+      float lh = 66.0f;
+      float lw = lh * logoAsp;
+      if (lw > 420.0f) {
+        lw = 420.0f;
+        lh = lw / logoAsp;
+      }
+      gfx_image(logoTex, padX, 136.0f + (68.0f - lh) * 0.5f, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1);
+      metaY = 212.0f;
+    } else {
+      text_draw(fc->title, padX, 144.0f, 46, 700, WHITE_A(255), -1.1f, 1080.0f, ALIGN_LEFT);
+      metaY = 208.0f;
+    }
+    char meta[192];
+    if (fc->vote > 0.1f)
+      snprintf(meta, sizeof meta, "TMDB %.1f   \xc2\xb7   %s   \xc2\xb7   %s   \xc2\xb7   %s", fc->vote,
+               fc->year[0] ? fc->year : "-", T(fc->isSeries ? "Series" : "Movie"), pl->name);
+    else
+      snprintf(meta, sizeof meta, "%s   \xc2\xb7   %s   \xc2\xb7   %s   \xc2\xb7   %d %s", fc->year[0] ? fc->year : "-",
+               T(fc->isSeries ? "Series" : "Movie"), pl->name, S.n, T("titles"));
+    text_draw(meta, padX, metaY, 20, 500, WHITE_A(205), -0.1f, 960.0f, ALIGN_LEFT);
+    if (fc->overview[0])
+      text_draw_wrapped(fc->overview, padX, metaY + 36.0f, 880.0f, 2, 19, 400, WHITE_A(162), 0, ALIGN_LEFT, 28.0f);
+  } else if (S.loading) {
+    text_draw(pl->name, padX, 148.0f, 48, 700, WHITE_A(255), -1.1f, 800.0f, ALIGN_LEFT);
+    text_draw(T("Loading catalogue\xe2\x80\xa6"), padX, 216.0f, 21, 400, WHITE_A(155), 0, 600.0f, ALIGN_LEFT);
+  }
+
+  /* 3) Row 1: Unified Floating Apple Liquid Glass Platform Selector (7 Streaming Services) */
+  float pBarY = 342.0f, pBarH = 48.0f;
+  int pFoc = !topNav.active && S.zone == 0;
+  float pw[ST_PLAT_N], px[ST_PLAT_N], pad = 5.0f, gap = 4.0f, totW = pad * 2.0f;
+  for (int i = 0; i < ST_PLAT_N; i++) {
+    pw[i] = text_width(PLATS[i].name, 18, 600, 0) + 34.0f;
+    totW += pw[i] + (i + 1 < ST_PLAT_N ? gap : 0.0f);
+  }
+  float cx = padX + pad;
+  for (int i = 0; i < ST_PLAT_N; i++) {
+    px[i] = cx;
+    cx += pw[i] + gap;
+  }
+  pill_to(&S.platPill, px[S.platIdx], pBarY + 4.0f, pw[S.platIdx], pBarH - 8.0f);
+  lglass_light(0.14f + 0.12f * S.platIdx);
+  lglass_shell(padX, pBarY, totW, pBarH, pBarH * 0.5f, RGBA(14, 15, 22, 170), 0.92f);
+  if (S.platPill.a.v > 0.01f) {
+    float x0 = S.platPill.x.v, y0 = S.platPill.y.v, w0 = S.platPill.w.v, h0 = S.platPill.h.v, a0 = S.platPill.a.v;
+    if (pFoc) {
+      gfx_shadow(x0, y0 + 4.0f, w0, h0, h0 * 0.5f, 16.0f, WHITE_A((int)(34 * a0)));
+      gfx_rrect(x0, y0, w0, h0, h0 * 0.5f, WHITE_A((int)(246 * a0)));
+    } else {
+      gfx_rrect(x0, y0, w0, h0, h0 * 0.5f, WHITE_A((int)(38 * a0)));
+      gfx_ring(x0, y0, w0, h0, h0 * 0.5f, 1.0f, WHITE_A((int)(68 * a0)));
+    }
+  }
+  for (int i = 0; i < ST_PLAT_N; i++) {
+    int f = pFoc && S.platIdx == i;
+    int act = (S.platIdx == i);
+    text_draw(PLATS[i].name, px[i] + pw[i] * 0.5f, pBarY + (pBarH - text_line_height(18)) * 0.5f, 18,
+              f || act ? 600 : 500, f ? RGB(10, 11, 16) : act ? WHITE_A(252) : WHITE_A(176), -0.1f, pw[i] - 12.0f,
+              ALIGN_CENTER);
+    hit_add(px[i], pBarY, pw[i], pBarH, h_plat_foc, h_plat_act, i, 0);
+  }
+
+  /* 4) Row 2: Sub-Filters Segmented Capsule (Originais | Em Alta | Novidades | Filmes | Séries [+ Novelas]) */
+  float fBarY = 404.0f, fBarH = 44.0f;
+  int fFoc = !topNav.active && S.zone == 1;
+  int nf = filter_count();
+  float fw[6], fx[6], fTotW = pad * 2.0f;
+  for (int i = 0; i < nf; i++) {
+    fw[i] = text_width(filtLabels[i], 17, 600, 0) + 34.0f;
+    fTotW += fw[i] + (i + 1 < nf ? gap : 0.0f);
+  }
+  cx = padX + pad;
+  for (int i = 0; i < nf; i++) {
+    fx[i] = cx;
+    cx += fw[i] + gap;
+  }
+  pill_to(&S.filtPill, fx[S.filtIdx], fBarY + 4.0f, fw[S.filtIdx], fBarH - 8.0f);
+  lglass_shell(padX, fBarY, fTotW, fBarH, fBarH * 0.5f, RGBA(14, 15, 22, 155), 0.88f);
+  if (S.filtPill.a.v > 0.01f) {
+    float x0 = S.filtPill.x.v, y0 = S.filtPill.y.v, w0 = S.filtPill.w.v, h0 = S.filtPill.h.v, a0 = S.filtPill.a.v;
+    if (fFoc) {
+      gfx_shadow(x0, y0 + 3.0f, w0, h0, h0 * 0.5f, 14.0f, WHITE_A((int)(30 * a0)));
+      gfx_rrect(x0, y0, w0, h0, h0 * 0.5f, WHITE_A((int)(246 * a0)));
+    } else {
+      gfx_rrect(x0, y0, w0, h0, h0 * 0.5f, WHITE_A((int)(32 * a0)));
+      gfx_ring(x0, y0, w0, h0, h0 * 0.5f, 1.0f, WHITE_A((int)(56 * a0)));
+    }
+  }
+  for (int i = 0; i < nf; i++) {
+    int f = fFoc && S.filtIdx == i;
+    int act = (S.filtIdx == i);
+    text_draw(filtLabels[i], fx[i] + fw[i] * 0.5f, fBarY + (fBarH - text_line_height(17)) * 0.5f, 17,
+              f || act ? 600 : 500, f ? RGB(10, 11, 16) : act ? WHITE_A(248) : WHITE_A(170), 0, fw[i] - 12.0f,
+              ALIGN_CENTER);
+    hit_add(fx[i], fBarY, fw[i], fBarH, h_filt_foc, h_filt_act, i, 0);
+  }
+
+  /* Subtle hairline divider */
+  gfx_rrect_h(padX, 466.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(0), WHITE_A(36));
+  gfx_rrect_h(SB_W * 0.5f, 466.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(36), WHITE_A(0));
+
+  /* 5) Pure 6-Column 2:3 Poster Shelf */
+  float gridTop = 480.0f;
+  float cw = 262.0f, ch = 382.0f, cgap = 30.0f, rgap = 32.0f;
+  float gridW = ST_COLS * cw + (ST_COLS - 1) * cgap;
+  float gx0 = (SB_W - gridW) * 0.5f, gy0 = gridTop + 24.0f;
+
+  if (S.n == 0) {
+    text_draw(S.loading ? T("Loading catalogue\xe2\x80\xa6")
+                        : S.failed ? T("Could not reach TMDB right now")
+                                   : T("No titles found for this filter"),
+              SB_W * 0.5f, SB_H * 0.72f, 25, 500, WHITE_A(155), 0, 0, ALIGN_CENTER);
+    return;
+  }
+
+  gfx_clip_push(0, gridTop, SB_W, SB_H - gridTop);
+  float scroll = S.gridY.v;
+  int firstRow = (int)(scroll / (ch + rgap)) - 1;
+  if (firstRow < 0)
+    firstRow = 0;
+  int startI = firstRow * ST_COLS;
+  int endI = (firstRow + 4) * ST_COLS;
+  if (endI > S.n)
+    endI = S.n;
+
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = startI; i < endI; i++) {
+      int foc = !topNav.active && S.zone == 2 && S.idx == i;
+      if ((pass == 0 && foc) || (pass == 1 && !foc))
+        continue;
+      int r = i / ST_COLS, c = i % ST_COLS;
+      float x = gx0 + c * (cw + cgap);
+      float y = gy0 + r * (ch + rgap) - scroll;
+      if (y + ch < gridTop - 30.0f || y > SB_H + 60.0f)
+        continue;
+      const StreamCard *it = &S.items[i];
+      unsigned long long lk = lift_key(&S.items[0], i);
+      float lifted = lift_begin_z(lk, foc, 0.0f, x, y, cw, ch, 16.0f, 0.065f);
+      GLuint tex = it->poster[0] ? img_get_shaped(it->poster, (int)cw, (int)ch, 16.0f, 1) : 0;
+      if (tex)
+        gfx_image(tex, x, y, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
+      else {
+        ph_surface(x, y, cw, ch, 16.0f);
+        text_draw_wrapped(it->title, x + 16.0f, y + ch * 0.40f, cw - 32.0f, 4, 19, 600, WHITE_A(195), 0, ALIGN_CENTER,
+                          25.0f);
+      }
+      /* Subtle Watched check / Trakt rating star on verified IMDb cards */
+      if (it->imdb[0]) {
+        Item tmp;
+        memset(&tmp, 0, sizeof tmp);
+        snprintf(tmp.id, sizeof tmp.id, "%s", it->imdb);
+        snprintf(tmp.type, sizeof tmp.type, "%s", it->isSeries ? "series" : "movie");
+        int watched = traktrows_effective_item_watched(&tmp, lib_item_watched(&tmp));
+        int rated = traktrows_rating_of(it->imdb, it->isSeries ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+        if (watched) {
+          gfx_rrect(x + cw - 36.0f, y + 10.0f, 26.0f, 26.0f, 13.0f, RGBA(10, 12, 18, 200));
+          icon_draw("check", x + cw - 31.0f, y + 15.0f, 16.0f, RGB(88, 232, 152));
+        }
+        if (rated > 0) {
+          float sx = watched ? x + cw - 66.0f : x + cw - 36.0f;
+          gfx_rrect(sx, y + 10.0f, 26.0f, 26.0f, 13.0f, RGBA(10, 12, 18, 200));
+          icon_draw("star", sx + 5.0f, y + 15.0f, 16.0f, WHITE_A(245));
+        }
+      }
+      if (lifted > 0.04f) {
+        lglass_rim(x, y, cw, ch, 16.0f, 0.06f * lifted, 0.42f * lifted, 1);
+        gfx_ring(x, y, cw, ch, 16.0f, 2.0f, WHITE_A((int)(228.0f * lifted)));
+      } else {
+        gfx_ring(x, y, cw, ch, 16.0f, 1.0f, WHITE_A(20));
+      }
+      lift_end(lk, x, y, cw, ch, 16.0f);
+      hit_add(x, y, cw, ch, h_card_foc, h_card_act, i, 0);
+    }
+  }
+  gfx_clip_pop();
+}
+
+void streamings_tab_from_bar(void) {
+  S.zone = 0;
+}
+
+Screen streamingsTabScreen = { enter, leave, key, tick, draw, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
