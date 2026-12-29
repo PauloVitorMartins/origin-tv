@@ -16,6 +16,7 @@
 #include "core/stremio.h"
 #include "core/traktrows.h"
 #include "ui/gfx.h"
+#include "ui/icon.h" /* CUSTOM_FORK: consistent vector check icon on watched cards */
 #include "ui/img.h"
 #include "ui/sound.h"
 #include "ui/text.h"
@@ -804,6 +805,14 @@ static void h_pick_act(int i, int b) {
 }
 
 static void draw(void) {
+  /* CUSTOM_FORK: Subtle atmospheric backdrop bleed behind focused title for cinema depth */
+  if (D.focusZone == 2 && D.idx >= 0 && D.idx < D.items.n && D.items.items[D.idx].background[0]) {
+    GLuint btex = img_get_shaped(D.items.items[D.idx].background, 960, 540, 0, 1);
+    if (btex) {
+      gfx_image(btex, 0, 0, SB_W, SB_H, 0, WHITE_A(30), 0, 0, 1, 1);
+      gfx_rrect_v(0, 0, SB_W, SB_H, 0, RGBA(10, 11, 18, 175), RGBA(8, 9, 14, 238));
+    }
+  }
   /* Row 1: Filter strip (Type | Catalog/Suggestion | Genre | Surprise Me) */
   float sx = 92.0f, sy = 118.0f, ph = 54.0f, gap = 18.0f;
   float pw[4] = { 210.0f, 520.0f, 270.0f, 230.0f };
@@ -901,37 +910,51 @@ static void draw(void) {
     if (firstRow < 0)
       firstRow = 0;
     int lastRow = firstRow + 4;
-    for (int i = firstRow * D_COLS; i < D.items.n && i < (lastRow + 1) * D_COLS; i++) {
-      int r = i / D_COLS, c = i % D_COLS;
-      float cx = gx0 + c * (cw + cgap);
-      float cy = gy0 + r * (ch + rgap) - scroll;
-      if (cy + ch < gridTop - 10.0f || cy > SB_H + 40.0f)
-        continue;
-      int foc = !topNav.active && !D.pickerOpen && D.focusZone == 2 && D.idx == i;
-      const Item *it = &D.items.items[i];
-      float sc = foc ? 1.06f : 1.0f;
-      gfx_scale_push(sc, sc, cx + cw * 0.5f, cy + ch * 0.5f);
-      gfx_rrect(cx, cy, cw, ch, 16.0f, RGBA(28, 30, 42, 235));
-      char pbuf[512];
-      const char *purl = sb_poster_of(it, pbuf, sizeof pbuf);
-      GLuint tex = purl && *purl ? img_get_shaped(purl, (int)cw, (int)ch, 16.0f, 1) : 0;
-      if (tex)
-        gfx_image(tex, cx, cy, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
-      else
-        text_draw(it->name, cx + cw * 0.5f, cy + ch * 0.45f, 22, 600, WHITE_A(185), 0, cw - 28.0f, ALIGN_CENTER);
-      if (traktrows_effective_item_watched(it, lib_is_marked_watched(it))) {
-        gfx_rrect(cx + cw - 42.0f, cy + 10.0f, 32.0f, 32.0f, 16.0f, RGBA(16, 185, 129, 235));
-        text_draw("\xe2\x9c\x93", cx + cw - 26.0f, cy + 14.0f, 20, 800, WHITE_A(255), 0, 0, ALIGN_CENTER);
+    /* CUSTOM_FORK: 2-pass draw so focused zoomed card & breathable white focus ring render cleanly above neighbors */
+    for (int pass = 0; pass < 2; pass++) {
+      for (int i = firstRow * D_COLS; i < D.items.n && i < (lastRow + 1) * D_COLS; i++) {
+        int foc = !topNav.active && !D.pickerOpen && D.focusZone == 2 && D.idx == i;
+        if ((pass == 0 && foc) || (pass == 1 && !foc))
+          continue;
+        int r = i / D_COLS, c = i % D_COLS;
+        float cx = gx0 + c * (cw + cgap);
+        float cy = gy0 + r * (ch + rgap) - scroll;
+        if (cy + ch < gridTop - 10.0f || cy > SB_H + 40.0f)
+          continue;
+        const Item *it = &D.items.items[i];
+        float sc = foc ? 1.06f : 1.0f;
+        gfx_scale_push(sc, sc, cx + cw * 0.5f, cy + ch * 0.5f);
+        if (foc)
+          gfx_shadow(cx, cy + 12.0f, cw, ch, 16.0f, 34.0f, BLACK_A(165));
+        gfx_rrect(cx, cy, cw, ch, 16.0f, RGBA(22, 24, 34, 240));
+        char pbuf[512];
+        const char *purl = sb_poster_of(it, pbuf, sizeof pbuf);
+        GLuint tex = purl && *purl ? img_get_shaped(purl, (int)cw, (int)ch, 16.0f, 1) : 0;
+        if (tex)
+          gfx_image(tex, cx, cy, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
+        else
+          text_draw_wrapped(it->name, cx + 16.0f, cy + ch * 0.38f, cw - 32.0f, 4, 22, 600, WHITE_A(195), 0,
+                            ALIGN_CENTER, 28.0f);
+        if (traktrows_effective_item_watched(it, lib_is_marked_watched(it))) {
+          gfx_rrect(cx + cw - 42.0f, cy + 10.0f, 32.0f, 32.0f, 16.0f, RGBA(16, 185, 129, 238));
+          icon_draw("check", cx + cw - 35.0f, cy + 17.0f, 18.0f, WHITE_A(255));
+        }
+        if (traktrows_available()) {
+          int tkRt =
+              traktrows_rating_of(it->id, !strcmp(it->type, "series") ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+          if (tkRt > 0)
+            card_trakt_star_badge(cx, cy, cw, tkRt, 0);
+        }
+        if (foc) {
+          if (!app_motion_reduced())
+            gfx_glare(cx, cy, cw, ch, 16.0f, 0.30f + 0.14f * sinf((float)app_now() * 1.1f), WHITE_A(24));
+          gfx_ring(cx - 5.0f, cy - 5.0f, cw + 10.0f, ch + 10.0f, 20.0f, 3.6f, WHITE_A(250));
+        } else {
+          gfx_ring(cx, cy, cw, ch, 16.0f, 1.0f, WHITE_A(24));
+        }
+        gfx_scale_pop();
+        hit_add(cx, cy, cw, ch, h_card_foc, h_card_act, i, 0);
       }
-      if (traktrows_available()) {
-        int tkRt = traktrows_rating_of(it->id, !strcmp(it->type, "series") ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
-        if (tkRt > 0)
-          card_trakt_star_badge(cx, cy, cw, tkRt, 0);
-      }
-      if (foc)
-        gfx_ring_out(cx, cy, cw, ch, 16.0f, 4.0f, WHITE_A(255));
-      gfx_scale_pop();
-      hit_add(cx, cy, cw, ch, h_card_foc, h_card_act, i, 0);
     }
     gfx_clip_pop();
   }

@@ -327,17 +327,33 @@ static void on_manifest(int st, const unsigned char *body, size_t len, void *ud)
   memset(&r, 0, sizeof r);
   int ok = 0;
   cJSON *m = st == 200 ? cJSON_Parse((const char *)body) : NULL;
-  cJSON *v = cJSON_GetObjectItemCaseSensitive(m, "version"), *u = cJSON_GetObjectItemCaseSensitive(m, "ipkUrl"),
-        *h = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(m, "ipkHash"), "sha256");
+  cJSON *v = cJSON_GetObjectItemCaseSensitive(m, "version");
+  cJSON *u = NULL, *h = NULL;
+  /* CUSTOM_FORK: Prefer per-ABI entry in manifest.packages[PKG_KIND] so arm64, armv7 and x86_64 all update
+     directly from rate-limit-free manifest.json without falling back to GitHub API! */
+  cJSON *pkgs = cJSON_GetObjectItemCaseSensitive(m, "packages");
+  cJSON *pkg = cJSON_IsObject(pkgs) ? cJSON_GetObjectItemCaseSensitive(pkgs, PKG_KIND) : NULL;
+  if (cJSON_IsObject(pkg)) {
+    u = cJSON_GetObjectItemCaseSensitive(pkg, "url");
+    h = cJSON_GetObjectItemCaseSensitive(pkg, "sha256");
+  }
+  if (!cJSON_IsString(u) || !cJSON_IsString(h)) {
+    u = cJSON_GetObjectItemCaseSensitive(m, "ipkUrl");
+    h = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(m, "ipkHash"), "sha256");
+  }
   /* what the website names is held to what the release list's files are: a version x.y.z, an https address on
      github.com, a SHA-256 as 64 hex digits (a development manifest from SB_UPD_MAN is not: it is a local server) */
   int dev = getenv("SB_UPD_MAN") != NULL;
   if (cJSON_IsString(v) && cJSON_IsString(u) && cJSON_IsString(h) && upd_ver_ok(v->valuestring) &&
       (dev || upd_url_ok(u->valuestring)) && strlen(u->valuestring) < sizeof r.url && is_hex64(h->valuestring)) {
     size_t ul = strlen(u->valuestring);
-    if (ul > PKG_KIND_LEN &&
-        !strcmp(u->valuestring + ul - PKG_KIND_LEN,
-                PKG_KIND)) { /* the listing may name another build under the same id: only this package's kind */
+    int kindMatch = (ul > PKG_KIND_LEN && !strcmp(u->valuestring + ul - PKG_KIND_LEN, PKG_KIND));
+    /* On Android arm64/armv7, the universal "_android.apk" is also a valid package for this device! */
+#if defined(__ANDROID__) && (defined(__aarch64__) || defined(__arm__))
+    if (!kindMatch && ul > 12 && !strcmp(u->valuestring + ul - 12, "_android.apk"))
+      kindMatch = 1;
+#endif
+    if (kindMatch) { /* the listing may name another build under the same id: only this package's kind */
       ok = 1;
       const char *fn = strrchr(u->valuestring, '/');
       fn = fn ? fn + 1 : u->valuestring;

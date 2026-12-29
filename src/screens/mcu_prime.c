@@ -258,15 +258,18 @@ static void draw_multiverse_backdrop(void) {
     }
   }
 
-  /* 3) Soft cosmic nebula glows (mode-reactive) */
+  /* 3) Velvety Gaussian-blurred cosmic nebula glows (mode-reactive, ZERO hard-edged circle artifacts!) */
   float pulse = 0.88f + 0.12f * sinf(t * 0.9f);
-  uint32_t goldHalo = RGBA(245, 198, 92, (int)(32 * (1.0f - mb * 0.65f) * pulse));
-  uint32_t violetHalo = RGBA(154, 78, 255, (int)(44 * mb * pulse));
-  uint32_t cyanHalo = RGBA(34, 211, 238, (int)(30 * mb * pulse));
-  gfx_circle(SB_W * 0.24f + sinf(t * 0.25f) * 40.0f, 190.0f, 460.0f, goldHalo);
+  uint32_t goldHalo = RGBA(245, 198, 92, (int)(54 * (1.0f - mb * 0.60f) * pulse));
+  uint32_t violetHalo = RGBA(154, 78, 255, (int)(68 * mb * pulse));
+  uint32_t cyanHalo = RGBA(34, 211, 238, (int)(52 * mb * pulse));
+  float gx = SB_W * 0.24f + sinf(t * 0.25f) * 40.0f;
+  gfx_shadow(gx - 220.0f, 30.0f, 440.0f, 280.0f, 140.0f, 260.0f, goldHalo);
   if (mb > 0.05f) {
-    gfx_circle(SB_W * 0.76f + cosf(t * 0.31f) * 50.0f, 210.0f, 520.0f, violetHalo);
-    gfx_circle(SB_W * 0.52f + sinf(t * 0.21f) * 60.0f, 140.0f, 420.0f, cyanHalo);
+    float vx = SB_W * 0.76f + cosf(t * 0.31f) * 50.0f;
+    float cx = SB_W * 0.52f + sinf(t * 0.21f) * 60.0f;
+    gfx_shadow(vx - 260.0f, 20.0f, 520.0f, 320.0f, 160.0f, 280.0f, violetHalo);
+    gfx_shadow(cx - 200.0f, -20.0f, 400.0f, 240.0f, 120.0f, 240.0f, cyanHalo);
   }
 
   /* 4) Subtle dimensional portal rings in Multiverse / Complete mode */
@@ -692,15 +695,17 @@ static void draw(void) {
       }
 
       /* Bottom timeline era micro-pill (subtle obsidian gradient) */
-      gfx_rrect_v(cx, cy + ch - 52.0f, cw, 52.0f, 16.0f, RGBA(8, 8, 14, 0), RGBA(8, 8, 14, 228));
+      gfx_rrect_v(cx, cy + ch - 58.0f, cw, 58.0f, 16.0f, RGBA(8, 8, 14, 0), RGBA(8, 8, 14, 235));
       char foot[64];
       snprintf(foot, sizeof foot, "%s · %s", e->timelineYear, e->universe);
-      text_draw(foot, cx + 14.0f, cy + ch - 28.0f, 14, 600, col_alpha(ac, 0.95f), 0, cw - 28.0f, ALIGN_LEFT);
+      text_draw(foot, cx + 14.0f, cy + ch - 29.0f, 14, 600, col_alpha(ac, 0.96f), 0, cw - 28.0f, ALIGN_LEFT);
 
       if (foc) {
-        gfx_ring_out(cx, cy, cw, ch, 16.0f, 3.8f, col_mix(WHITE_A(255), ac, 0.35f));
+        if (!app_motion_reduced())
+          gfx_glare(cx, cy, cw, ch, 16.0f, 0.28f + 0.14f * sinf(M.clockT * 1.2f), WHITE_A(26));
+        gfx_ring(cx - 5.0f, cy - 5.0f, cw + 10.0f, ch + 10.0f, 20.0f, 3.6f, col_mix(WHITE_A(255), ac, 0.30f));
       } else {
-        gfx_ring(cx, cy, cw, ch, 16.0f, 1.0f, WHITE_A(22));
+        gfx_ring(cx, cy, cw, ch, 16.0f, 1.0f, WHITE_A(24));
       }
       gfx_scale_pop();
       hit_add(cx, cy, cw, ch, h_card_foc, h_card_act, i, 0);

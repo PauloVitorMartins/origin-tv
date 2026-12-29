@@ -46,8 +46,8 @@ jobs:
             chmod 600 "$HOME/origin-build/keys/android-release.pass"
           fi
 
-      - name: Build Android native deps (arm64 + armv7)
-        run: ABIS="arm64-v8a armeabi-v7a" bash tools/android/build-deps.sh
+      - name: Build Android native deps (arm64 + armv7 + x86_64)
+        run: ABIS="arm64-v8a armeabi-v7a x86_64" bash tools/android/build-deps.sh
 
       - name: Build signed Origin+ APKs
         env:
@@ -55,20 +55,33 @@ jobs:
         run: |
           VER="${SB_VERSION:-$(cat VERSION)}"
           echo "VER=$VER" >> "$GITHUB_ENV"
-          SB_VERSION="$VER" ABIS="arm64-v8a armeabi-v7a" bash tools/android/build-apk.sh --clean
+          SB_VERSION="$VER" ABIS="arm64-v8a armeabi-v7a x86_64" bash tools/android/build-apk.sh --clean
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK="build/android/apk/io.github.paulovitormartins.origin_${VER}_android.apk"
-          SHA=$(sha256sum "$APK" | awk '{print $1}')
+          BASE="https://github.com/PauloVitorMartins/origin-tv/releases/download/v${VER}"
+          UNIV="io.github.paulovitormartins.origin_${VER}_android.apk"
+          ARM64="io.github.paulovitormartins.origin_${VER}_android-arm64.apk"
+          ARMV7="io.github.paulovitormartins.origin_${VER}_android-armv7.apk"
+          X64="io.github.paulovitormartins.origin_${VER}_android-x86_64.apk"
+          SHA_UNIV=$(sha256sum "build/android/apk/${UNIV}" | awk '{print $1}')
+          SHA_ARM64=$(sha256sum "build/android/apk/${ARM64}" | awk '{print $1}')
+          SHA_ARMV7=$(sha256sum "build/android/apk/${ARMV7}" | awk '{print $1}')
+          SHA_X64=$(sha256sum "build/android/apk/${X64}" | awk '{print $1}')
           cat > build/android/apk/manifest.json <<EOF
           {
             "version": "${VER}",
-            "ipkUrl": "https://github.com/PauloVitorMartins/origin-tv/releases/download/v${VER}/io.github.paulovitormartins.origin_${VER}_android.apk",
-            "ipkHash": { "sha256": "${SHA}" },
-            "releaseNotes": "CinePaulo v${VER} — perfis isolados com Cloud Sync, Trakt individual, avatares HD e addons por perfil."
+            "ipkUrl": "${BASE}/${UNIV}",
+            "ipkHash": { "sha256": "${SHA_UNIV}" },
+            "packages": {
+              "_android.apk": { "url": "${BASE}/${UNIV}", "sha256": "${SHA_UNIV}" },
+              "_android-arm64.apk": { "url": "${BASE}/${ARM64}", "sha256": "${SHA_ARM64}" },
+              "_android-armv7.apk": { "url": "${BASE}/${ARMV7}", "sha256": "${SHA_ARMV7}" },
+              "_android-x86_64.apk": { "url": "${BASE}/${X64}", "sha256": "${SHA_X64}" }
+            },
+            "releaseNotes": "CinePaulo v${VER} — perfis estilo Disney+, galeria com 3.300+ avatares, Trakt Master e Coleção Prime MCU."
           }
           EOF
           gh release create "v${VER}" \
