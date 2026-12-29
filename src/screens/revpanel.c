@@ -14,6 +14,7 @@
 #include "core/hit.h"
 #include "core/epid.h"
 #include "core/trakt.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: Trakt episode/season rating & watched sync from revpanel */
 #include "core/trailer.h"
 #include "ui/qrcard.h"
 #include "ui/gfx.h"
@@ -43,7 +44,7 @@
 #define CM_LH 31.0f /* a comment's lines */
 #define CM_LINES 3 /* shown; OK opens it whole */
 #define CM_FULL 14
-#define MAXOPT 6
+#define MAXOPT 8 /* CUSTOM_FORK: room for O_RATE */
 #define MAXSW 41 /* the switch: the series, then each season */
 #define PG_TOP 168.0f /* in the page: the reviews' top, under the title page's buttons held at the top */
 #define RING_D 84.0f /* a source's ring */
@@ -51,7 +52,7 @@
   (22 + RING_D + 6 + 32 + 24) /* the scores under the synopsis: the gap, a ring each, its score, its name */
 #define LOGO_W 400.0f
 #define LOGO_H 120.0f
-enum { O_PLAY, O_STREAMS, O_WATCHED, O_TRAILER, O_LIB };
+enum { O_PLAY, O_STREAMS, O_WATCHED, O_RATE, O_TRAILER, O_LIB };
 typedef struct {
   int kind;
   QT x;
@@ -215,7 +216,11 @@ static void ago(int days, char *out, size_t cap) {
 }
 /* ---- the options: what the card menu offers, here as round buttons ---- */
 static int ep_watched(void) {
-  return lib_is_marked_watched(&R.it);
+  if (lib_is_marked_watched(&R.it))
+    return 1;
+  if (is_ep() && R.season > 0 && R.episode > 0)
+    return traktrows_ep_watched(R.it.id, R.season, R.episode);
+  return traktrows_item_ep_watched(&R.it);
 }
 static void opt_label(int kind, char *out, size_t cap, const char **icon) {
   switch (kind) {
@@ -236,6 +241,11 @@ static void opt_label(int kind, char *out, size_t cap, const char **icon) {
     snprintf(out, cap, "%s", T(w ? "Mark as unwatched" : "Mark as watched"));
     break;
   }
+  case O_RATE:
+    *icon = "lt_star";
+    snprintf(out, cap, "%s",
+             T(is_ep() ? "Rate episode" : (R.sel > 0 && R.season > 0) ? "Rate season" : "Rate on Trakt"));
+    break;
   case O_TRAILER:
     *icon = "trailer";
     snprintf(out, cap, "%s", T("Trailer"));
@@ -257,6 +267,9 @@ static void make_opts(void) {
     kinds[n++] = O_STREAMS;
   if (is_ep() || strcmp(R.it.type, "series") || (!R.season && !R.it.airs))
     kinds[n++] = O_WATCHED;
+  /* CUSTOM_FORK: Rate episode / season / title directly beside Sources & Mark as watched */
+  if (traktrows_available() && sb_is_imdb(R.it.id) && onPage)
+    kinds[n++] = O_RATE;
   if (trailer_available(meta(), R.it.id))
     kinds[n++] = O_TRAILER;
   kinds[n++] = O_LIB;
@@ -279,13 +292,35 @@ static void make_opts(void) {
 static void layout(void);
 static void toggle_watched(void) {
   Item it = R.it;
+  int was = ep_watched();
+  int next = !was;
   sound_play(SND_TOGGLE);
   const cJSON *m = meta();
-  lib_toggle_watched(&it, js_arr(m, "videos"));
+  const cJSON *videos = js_arr(m, "videos");
+  cJSON *l = lib_get(it.id);
+  if (!l)
+    l = lib_new_item(&it);
+  if (is_ep() && strchr(it.videoId, ':')) {
+    const char *ids[1] = { it.videoId };
+    if (l && videos)
+      lib_set_eps_watched(l, videos, ids, 1, next);
+    if (traktrows_available() && sb_is_imdb(it.id) && R.season > 0 && R.episode > 0)
+      traktrows_set_ep_watched(it.id, R.season, R.episode, next);
+  } else if (!strcmp(it.type, "series")) {
+    if (l && videos)
+      lib_set_series_aired(l, videos, next);
+    if (traktrows_available() && sb_is_imdb(it.id))
+      traktrows_set_watched("series", it.id, NULL, next);
+  } else {
+    if (l)
+      lib_set_movie_watched(l, next);
+    if (traktrows_available() && sb_is_imdb(it.id))
+      traktrows_set_watched("movie", it.id, NULL, next);
+  }
   app_refresh_boards();
   if (SCR == SCR_DETAIL)
     detail_refresh_watched();
-  if (ep_watched() && !is_ep())
+  if (next && !is_ep())
     card_mark_pop(it.id);
 }
 static void close_panel(void) {
@@ -297,6 +332,7 @@ static void close_panel(void) {
 }
 static void finish(void) {
   R.open = R.closing = 0;
+  app_occluder_drop();
   if (app_overlay == &panel)
     app_overlay = under;
   under = NULL;
@@ -319,6 +355,16 @@ static void act(int kind) {
   case O_WATCHED:
     toggle_watched();
     break;
+  case O_RATE: {
+    int scope = is_ep()                      ? TRAKT_SCOPE_EPISODE
+                : (R.sel > 0 && R.season > 0) ? TRAKT_SCOPE_SEASON
+                : !strcmp(it.type, "series")  ? TRAKT_SCOPE_SHOW
+                                              : TRAKT_SCOPE_MOVIE;
+    int se = R.season, ep = R.episode;
+    finish();
+    detail_open_rate(scope, se, ep);
+    break;
+  }
   case O_TRAILER:
     close_panel();
     detail_trailer(it.type, it.id, it.name);
@@ -1487,7 +1533,7 @@ static void draw_right(float x, float top, float bottom, int rtl) {
   gfx_clip_pop();
 }
 static void draw(void) {
-  if (!R.open && !R.closing)
+  if ((!R.open && !R.closing) || detail_trakt_modal_open())
     return;
   float u = R.closing ? 1 - timer_x(&R.out)
             : R.in.on ? timer_x(&R.in)
@@ -1650,12 +1696,21 @@ void revpanel_page_close(void) {
   if (R.page && R.open && !R.closing)
     close_panel();
 }
+void revpanel_dismiss_now(void) {
+  if (R.open || R.closing)
+    finish();
+}
 int revpanel_page_episode(Item *out) {
   if (!R.page || !R.open || R.closing || !is_ep())
     return 0;
   if (out)
     *out = R.it_ep;
   return 1;
+}
+int revpanel_page_season(void) {
+  if (!R.page || !R.open || R.closing || is_ep() || R.sel <= 0 || R.season <= 0)
+    return 0;
+  return R.season;
 }
 int revpanel_page_btns(void) {
   return R.page && R.open && !R.closing && R.zone == 0;

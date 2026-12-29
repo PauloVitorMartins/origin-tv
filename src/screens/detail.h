@@ -7,6 +7,8 @@ void detail_refresh_watched(void); /* after a watched change elsewhere */
 void detail_paint_lib(void);
 const char *detail_id(void);
 int detail_is_channel(void); /* the page is a Live TV channel's (screens/livepage.c) */
+int detail_trakt_modal_open(void); /* CUSTOM_FORK: 1 while Trakt star/lists modal is open */
+void detail_open_rate(int scope, int season, int episode); /* CUSTOM_FORK: open scoped Trakt rating modal */
 /* a title's trailer in the player (the title page's button, the card menu) */
 void detail_trailer(const char *type, const char *id, const char *name);
 int detail_page_btn_key(int k); /* the reviews risen into the page: Left / Right / OK on the buttons held at the top */

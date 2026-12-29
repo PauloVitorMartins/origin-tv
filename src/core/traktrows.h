@@ -18,8 +18,13 @@ unsigned traktrows_lists_version(void); /* increments whenever user lists change
 int traktrows_user_list_count(void);
 int traktrows_user_list_get(int idx, char *name, size_t ncap, char *slug, size_t scap);
 int traktrows_recent_seed(const char *type, int idx, char *title, size_t tcap, char *imdb, size_t icap);
+enum { TRAKT_SCOPE_MOVIE = 0, TRAKT_SCOPE_SHOW = 1, TRAKT_SCOPE_SEASON = 2, TRAKT_SCOPE_EPISODE = 3 };
+
 void traktrows_watchlist_set(const char *type, const char *imdb, int add, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_rate(const char *type, const char *imdb, int rating, void (*cb)(int ok, void *ud), void *ud);
+void traktrows_rate_scoped(const char *imdb, int scope, int season, int episode, int rating,
+                           void (*cb)(int ok, void *ud), void *ud);
+int traktrows_rating_of(const char *imdb, int scope, int season, int episode); /* 0 if unrated, 1..10 if rated */
 void traktrows_list_add(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_list_remove(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_list_create(const char *name, const char *privacy, void (*cb)(int ok, const char *slug, void *ud), void *ud);
@@ -34,10 +39,14 @@ int traktrows_show_paused_video(const char *imdb, char *outVid, size_t cap, floa
 int traktrows_show_next_video(const char *imdb, char *outVid, size_t cap);
 int traktrows_ep_watched(const char *imdb, int season, int episode);
 int traktrows_movie_watched(const char *imdb);
+int traktrows_item_watched(const Item *it); /* 1 if movie watched or series 100% watched on Trakt */
+int traktrows_item_ep_watched(const Item *it); /* 1 if specific episode (videoId) or movie/full series watched on Trakt */
 int traktrows_recently_watched(const char *imdb, int isSeries, int season, int episode); /* 1 if watched < 30 days ago */
 void traktrows_record_watched_now(const char *imdb, int isSeries, int season, int episode);
 void traktrows_mark_ep_watched_local(const char *imdb, int season, int episode, int watched);
 void traktrows_set_watched(const char *type, const char *imdb, const char *videoId, int watched);
+void traktrows_set_ep_watched(const char *imdb, int season, int episode, int watched);
+void traktrows_set_season_watched(const char *imdb, int season, const int *epNums, int nEps, int watched);
 void traktrows_scrobble(const char *action, const char *type, const char *imdb, const char *videoId, float progressPct);
 void traktrows_scrobble_pause(const char *type, const char *imdb, const char *videoId, float progressPct);
 

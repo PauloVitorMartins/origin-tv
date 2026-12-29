@@ -119,11 +119,26 @@ static void drop(int a) {
 }
 static void toggle_watched(const Item *held, const cJSON *m) {
   Item it = *held;
-  int was = lib_is_marked_watched(&it);
-  lib_toggle_watched(&it, js_arr(m, "videos"));
+  int was = lib_is_marked_watched(&it) || traktrows_item_ep_watched(&it);
+  int next = !was;
+  cJSON *l = lib_get(it.id);
+  if (!l)
+    l = lib_new_item(&it);
+  const cJSON *videos = js_arr(m, "videos");
+  if (!strcmp(it.type, "series") && strchr(it.videoId, ':')) {
+    const char *ids[1] = { it.videoId };
+    if (l && videos)
+      lib_set_eps_watched(l, videos, ids, 1, next);
+  } else if (!strcmp(it.type, "series")) {
+    if (l && videos)
+      lib_set_series_aired(l, videos, next);
+  } else {
+    if (l)
+      lib_set_movie_watched(l, next);
+  }
   /* CUSTOM_FORK: sync Mark as Watched/Unwatched directly to Trakt (with 30-day anti-duplicate protection) */
   if (traktrows_available())
-    traktrows_set_watched(it.type, it.id, it.videoId[0] ? it.videoId : NULL, !was);
+    traktrows_set_watched(it.type, it.id, it.videoId[0] ? it.videoId : NULL, next);
   app_refresh_boards();
   if (SCR == SCR_DETAIL)
     detail_refresh_watched();
@@ -524,7 +539,7 @@ static void act(int a) {
       menu_close();
       break; /* cannot wait for the episodes: leave the watched state and feedback alone */
     }
-    int was = lib_is_marked_watched(&it);
+    int was = lib_is_marked_watched(&it) || traktrows_item_ep_watched(&it);
     sound_play(SND_TOGGLE);
     if (was)
       fx_start(4, "eyeOff", T("Marked as unwatched"));
@@ -831,7 +846,7 @@ void cwmenu_show(const Item *it) {
   int canMark = !it->airs && it->video != VID_CHANNEL &&
                 ((!plays && strcmp(it->type, "series")) || strchr(it->videoId, ':'));
   if (canMark) {
-    int w = lib_is_marked_watched(it);
+    int w = lib_is_marked_watched(it) || traktrows_item_ep_watched(it);
     add(A_WATCHED, w ? "eyeOff" : "eye", T(w ? "Mark as unwatched" : "Mark as watched"));
   }
   if (trailer_available(sb_meta_cached(it->type, it->id), it->id))

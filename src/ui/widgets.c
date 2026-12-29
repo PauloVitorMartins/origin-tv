@@ -14,6 +14,7 @@
 #include "core/eptag.h"
 #include "core/upnext.h"
 #include "core/form.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: Trakt cover rating star & watched check badges */
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -621,6 +622,26 @@ void card_ep_badge(const char *tag, float x, float y, float w, float taken, floa
   gfx_rrect_v(bx, by, bw, bh, bh / 2, WHITE_A((int)(70 * a)), WHITE_A(0));
   text_draw(tag, bx + bw / 2, by + (bh - lh) / 2, sz, 700, col_alpha(ACC_FG, a), 0, bw - 20, ALIGN_CENTER);
 }
+/* CUSTOM_FORK: Delicate monochrome frosted-glass white star badge for Trakt-rated covers */
+void card_trakt_star_badge(float x, float y, float w, int rt, int shiftDown) {
+  if (rt < 1 || rt > 10)
+    return;
+  char sb[12];
+  if (rt % 2 == 0)
+    snprintf(sb, sizeof sb, "%d", rt / 2);
+  else
+    snprintf(sb, sizeof sb, "%.1f", (float)rt * 0.5f);
+  float tw = text_width(sb, 15, 700, 0);
+  float bw = 9.0f + 13.0f + 5.0f + tw + 10.0f, bh = 28.0f;
+  float bx = app_rtl() ? x + w - 12.0f - bw : x + 12.0f;
+  float by = y + (shiftDown ? 56.0f : 12.0f);
+  gfx_shadow(bx, by + 3.0f, bw, bh, bh * 0.5f, 10.0f, BLACK_A(115));
+  gfx_rrect(bx, by, bw, bh, bh * 0.5f, RGBA(11, 12, 18, 188));
+  gfx_ring(bx, by, bw, bh, bh * 0.5f, 1.0f, WHITE_A(56));
+  icon_draw("lt_star", bx + 9.0f, by + (bh - 13.0f) * 0.5f, 13.0f, WHITE_A(255));
+  text_draw(sb, bx + 9.0f + 13.0f + 5.0f, by + (bh - text_line_height(15)) * 0.5f, 15, 700, WHITE_A(248), 0, 0,
+            ALIGN_LEFT);
+}
 void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride) {
   cp->lg = i18n_gen();
   cp->crop = 0;
@@ -734,7 +755,8 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
   /* on a poster: watched, a disc with a check, always in the top corner; saved to the Library (not on the Library's own
      page) a disc of the same make with a bookmark, beside it: the accent lit from above, a fine light edge, a soft
      shadow, the marks in the accent's own contrast colour */
-  int watched = !wide && lib_item_watched(it), inLib = !wide && SCR != SCR_LIB && lib_has(it->id), rtl = app_rtl();
+  int watched = !wide && (lib_item_watched(it) || traktrows_item_watched(it)),
+      inLib = !wide && SCR != SCR_LIB && lib_has(it->id), rtl = app_rtl();
   float bx = rtl ? x + 12 : x + w - 12 - 42, by = y + 12;
   if (inLib) {
     float sx =
@@ -795,6 +817,11 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
   }
   if (ep)
     card_ep_badge(tag, x, y, w, wide ? 0 : CARD_MARK, 1);
+  if (!wide && traktrows_available()) {
+    int tkRt = traktrows_rating_of(it->id, !strcmp(it->type, "series") ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+    if (tkRt > 0)
+      card_trakt_star_badge(x, y, w, tkRt, ep);
+  }
   gfx_clip_pop();
   return shown;
 }

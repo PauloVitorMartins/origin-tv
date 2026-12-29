@@ -15,7 +15,9 @@ void revpanel_show_page(
 float revpanel_page_k(void); /* 0..1: how far it has risen into the title page (0 not there) */
 int revpanel_page_btns(void);
 void revpanel_page_close(void);
+void revpanel_dismiss_now(void); /* CUSTOM_FORK: immediate close so Trakt modals never get overlapped */
 int revpanel_page_episode(Item *out);
+int revpanel_page_season(void); /* CUSTOM_FORK: >0 when viewing a specific season's reviews */
 /* risen for an episode: 1, and that episode (the page's Watched button acts on it) */
 /* risen: let it down again (the Reviews button pressed a second time) */ /* risen, with the title page's buttons in
                                                                              focus */

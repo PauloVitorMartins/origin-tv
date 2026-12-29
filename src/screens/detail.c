@@ -123,6 +123,9 @@ static struct {
   int epHold, epSwell;
   double epHoldAt;
   float epK;
+  int seaHold, seaSwell; /* CUSTOM_FORK: Hold OK on a season pill to rate that season on Trakt */
+  double seaHoldAt;
+  float seaK;
   char epVid[80]; /* Play held (best stream on): its pill fills and grows into Hold for streams (lblA: the words,
                      quickly); an episode held: its streams; the film page's Reviews hint */
   Item focusedEp;
@@ -641,7 +644,7 @@ static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   default: {
     int w = watched_now();
     *icon = w ? "eyeOff" : "eye";
-    snprintf(out, cap, "%s", T(w ? "Mark as unwatched" : "Mark as watched"));
+    snprintf(out, cap, "%s", is_series() ? T("Watched") : T(w ? "Mark as unwatched" : "Mark as watched"));
   }
   }
 }
@@ -757,25 +760,130 @@ static Item meta_item(void) {
     snprintf(it.name, sizeof it.name, "%s", D.p.it.name);
   return it;
 }
+static void set_single_ep_watched(const cJSON *v, int on) {
+  if (!D.meta || !v)
+    return;
+  const char *vid = js_str(v, "id", "");
+  if (!*vid)
+    return;
+  int se = (int)js_num(v, "season", 0);
+  int ep = (int)js_num(v, "episode", js_num(v, "number", 0));
+  if (se <= 0 || ep <= 0) {
+    const char *c1 = strchr(vid, ':');
+    if (c1)
+      sscanf(c1 + 1, "%d:%d", &se, &ep);
+  }
+  Item it = meta_item();
+  cJSON *l = lib_get(ID());
+  if (!l)
+    l = lib_new_item(&it);
+  const char *ids[1] = { vid };
+  if (l)
+    lib_set_eps_watched(l, js_arr(D.meta, "videos"), ids, 1, on);
+  char im[32];
+  if (traktrows_available() && imdb_of(im, sizeof im)[0] && se > 0 && ep > 0)
+    traktrows_set_ep_watched(im, se, ep, on);
+  app_refresh_boards();
+  detail_refresh_watched();
+}
+
+static void set_season_watched(int sIdx, int on) {
+  if (!D.meta || sIdx < 0 || sIdx >= D.nseasons)
+    return;
+  Season *se = &D.seasons[sIdx];
+  if (se->neps <= 0)
+    return;
+  const char **ids = malloc((size_t)se->neps * sizeof *ids);
+  int *epNums = malloc((size_t)se->neps * sizeof *epNums);
+  if (!ids || !epNums) {
+    free(ids);
+    free(epNums);
+    return;
+  }
+  int cnt = 0;
+  for (int i = 0; i < se->neps; i++) {
+    const cJSON *ev = se->eps[i];
+    if (on && unreleased(ev))
+      continue;
+    const char *vid = js_str(ev, "id", "");
+    if (!*vid)
+      continue;
+    ids[cnt] = vid;
+    int en = (int)js_num(ev, "episode", js_num(ev, "number", 0));
+    if (en <= 0) {
+      int ts = 0;
+      const char *c1 = strchr(vid, ':');
+      if (c1)
+        sscanf(c1 + 1, "%d:%d", &ts, &en);
+    }
+    epNums[cnt] = en;
+    cnt++;
+  }
+  Item it = meta_item();
+  cJSON *l = lib_get(ID());
+  if (!l)
+    l = lib_new_item(&it);
+  if (l && cnt > 0)
+    lib_set_eps_watched(l, js_arr(D.meta, "videos"), ids, cnt, on);
+  char im[32];
+  if (traktrows_available() && imdb_of(im, sizeof im)[0] && se->n > 0)
+    traktrows_set_season_watched(im, se->n, epNums, cnt, on);
+  free(ids);
+  free(epNums);
+  app_refresh_boards();
+  detail_refresh_watched();
+}
+
+static void set_series_watched_all(int on) {
+  if (!D.meta)
+    return;
+  Item it = meta_item();
+  cJSON *l = lib_get(ID());
+  if (!l)
+    l = lib_new_item(&it);
+  if (l)
+    lib_set_series_aired(l, js_arr(D.meta, "videos"), on);
+  char im[32];
+  if (traktrows_available() && imdb_of(im, sizeof im)[0]) {
+    traktrows_set_watched("series", im, NULL, on);
+    for (int s = 0; s < D.nseasons; s++) {
+      if (D.seasons[s].n <= 0)
+        continue;
+      for (int e = 0; e < D.seasons[s].neps; e++) {
+        const cJSON *ev = D.seasons[s].eps[e];
+        if (on && unreleased(ev))
+          continue;
+        int en = (int)js_num(ev, "episode", js_num(ev, "number", 0));
+        if (en > 0)
+          traktrows_mark_ep_watched_local(im, D.seasons[s].n, en, on);
+      }
+    }
+  }
+  app_refresh_boards();
+  detail_refresh_watched();
+}
+
 static void toggle_watched_all(void) {
   if (!D.meta) {
     toast(T("Could not load title"), 2000, NULL);
     return;
   }
   int on = !watched_now();
+  if (is_series()) {
+    set_series_watched_all(on);
+    return;
+  }
   Item it = meta_item();
   cJSON *l = lib_get(ID());
   if (!l)
     l = lib_new_item(&it);
-  if (is_series())
-    lib_set_series_aired(l, js_arr(D.meta, "videos"), on); /* only what has aired */
-  else
+  if (l)
     lib_set_movie_watched(l, on);
   /* CUSTOM_FORK: sync Mark as Watched / Unwatched directly to Trakt (30-day anti-duplicate guarded) */
   {
     char im[32];
     if (traktrows_available() && imdb_of(im, sizeof im)[0])
-      traktrows_set_watched(is_series() ? "series" : "movie", im, NULL, on);
+      traktrows_set_watched("movie", im, NULL, on);
   }
   app_refresh_boards();
   detail_refresh_watched();
@@ -805,16 +913,17 @@ static int eye_ep(const char **lbl, const char **icon, float *w) {
   Item ep;
   if (!revpanel_page_episode(&ep))
     return 0;
-  int on = lib_is_marked_watched(&ep);
+  int on = lib_is_marked_watched(&ep) || traktrows_item_ep_watched(&ep);
   *lbl = T(on ? "Mark episode as unwatched" : "Mark episode as watched");
   *icon = on ? "eyeOff" : "eye";
   *w = text_width(*lbl, 26, 600, 0);
   return 1;
 }
-/* CUSTOM_FORK: Native glass Trakt modals:
+/* CUSTOM_FORK: Native glass Trakt & Watched modals:
    - Mode 0 (B_TRAKT): Disney-fluid pure-white Half-Star Rating (0.5..5.0 = Trakt 1..10, spring physics + starlight glints)
-   - Mode 1 (B_LIB):   Trakt Watchlist & Personal Lists + "+ New Trakt list" (creates & adds immediately) */
-enum { TK_MODE_RATE = 0, TK_MODE_LISTS = 1 };
+   - Mode 1 (B_LIB):   Trakt Watchlist & Personal Lists + "+ New Trakt list" (creates & adds immediately)
+   - Mode 2 (B_EYE):   Series Watched Manager (Episode / Season / Whole Series + direct bridge to Rate on Trakt) */
+enum { TK_MODE_RATE = 0, TK_MODE_LISTS = 1, TK_MODE_WATCHED = 2 };
 typedef struct {
   float v, vel, to;
 } TKSpring;
@@ -824,6 +933,10 @@ typedef struct {
 #define TK_MAX_SPARKS 28
 static struct {
   int open, mode, idx, rating, busy, listRemove; /* rating: 0..10 (half-star steps: 1=0.5 .. 10=5.0) */
+  int rateScope, rateSe, rateEp; /* CUSTOM_FORK: TRAKT_SCOPE_MOVIE..TRAKT_SCOPE_EPISODE */
+  int availSe, availEp; /* current season & episode available to switch between in modal */
+  int wSeIdx, wEpIdx; /* selected season/episode indices inside TK_MODE_WATCHED */
+  char epTitle[96];
   int creating;
   char newName[64];
   Osk osk;
@@ -834,6 +947,10 @@ static struct {
   Tween verdictA;
   TKSpark sparks[TK_MAX_SPARKS];
 } TK;
+
+int detail_trakt_modal_open(void) {
+  return TK.open;
+}
 
 static void tk_spring_set(TKSpring *s, float val) {
   s->v = s->to = val;
@@ -997,6 +1114,8 @@ static void on_tk_done(int ok, void *ud) {
     toast(T("Removed from Trakt list"), 2600, NULL);
   else if (kind == 7)
     toast(T("Trakt list created & title added!"), 2800, NULL);
+  else if (kind == 8)
+    toast(T("Trakt rating saved!"), 2600, NULL);
   else
     toast(T("Added to Trakt list!"), 2600, NULL);
 }
@@ -1044,10 +1163,64 @@ static void trakt_create_submit(void) {
   traktrows_list_create(p, "private", on_tk_list_created, NULL);
 }
 
+static void tk_find_ep_title(int se, int ep, char *out, size_t cap) {
+  out[0] = 0;
+  if (!D.meta || se <= 0 || ep <= 0)
+    return;
+  const cJSON *v;
+  cJSON_ArrayForEach(v, js_arr(D.meta, "videos")) {
+    int vs = (int)js_num(v, "season", 0);
+    int ve = (int)js_num(v, "episode", js_num(v, "number", 0));
+    if (vs == se && ve == ep) {
+      const char *nm = js_str(v, "name", js_str(v, "title", ""));
+      if (*nm)
+        snprintf(out, cap, "%s", nm);
+      return;
+    }
+  }
+}
+
+static void tk_load_scope_rating(int snap) {
+  int cur = traktrows_rating_of(TK.imdb, TK.rateScope, TK.rateSe, TK.rateEp);
+  int nextRt = (cur >= 1 && cur <= 10) ? cur : 8; /* prefill existing Trakt rating, else 4.0/5 */
+  if (snap) {
+    TK.rating = nextRt;
+    tk_sync_star_tweens(1);
+  } else {
+    TK.rating = nextRt;
+    TK.ratingSp.to = (float)nextRt;
+    tween_set(&TK.verdictA, 0.25f);
+    tween_to(&TK.verdictA, 1.0f, 0.22f, EASE_OUT);
+    for (int i = 0; i < 5; i++) {
+      TK.starSc[i].vel += 1.25f;
+      TK.starY[i].vel -= 42.0f + i * 8.0f;
+    }
+  }
+}
+
+static void tk_select_scope(int newScope, int snap) {
+  if (!is_series())
+    newScope = TRAKT_SCOPE_MOVIE;
+  if (newScope == TRAKT_SCOPE_SEASON && TK.availSe <= 0)
+    newScope = TRAKT_SCOPE_SHOW;
+  if (newScope == TRAKT_SCOPE_EPISODE && (TK.availSe <= 0 || TK.availEp <= 0))
+    newScope = TK.availSe > 0 ? TRAKT_SCOPE_SEASON : TRAKT_SCOPE_SHOW;
+  TK.rateScope = newScope;
+  TK.rateSe = (newScope == TRAKT_SCOPE_SEASON || newScope == TRAKT_SCOPE_EPISODE) ? TK.availSe : 0;
+  TK.rateEp = (newScope == TRAKT_SCOPE_EPISODE) ? TK.availEp : 0;
+  if (TK.rateScope == TRAKT_SCOPE_EPISODE)
+    tk_find_ep_title(TK.rateSe, TK.rateEp, TK.epTitle, sizeof TK.epTitle);
+  else
+    TK.epTitle[0] = 0;
+  tk_load_scope_rating(snap);
+}
+
 static void trakt_menu_open_mode(int mode) {
   char im[32];
   if (!traktrows_available() || !imdb_of(im, sizeof im)[0])
     return;
+  /* CUSTOM_FORK: dismiss revpanel immediately so Reviews overlay can NEVER draw on top of Trakt modals */
+  revpanel_dismiss_now();
   if (TK.creating)
     trakt_create_close();
   TK.open = 1;
@@ -1055,26 +1228,173 @@ static void trakt_menu_open_mode(int mode) {
   TK.idx = 0;
   TK.busy = 0;
   TK.listRemove = 0;
-  if (TK.rating <= 0 || TK.rating > 10)
-    TK.rating = 8; /* default 4.0 / 5 */
   tk_spring_set(&TK.openSp, 0.0f);
   TK.openSp.to = 1.0f;
-  tk_sync_star_tweens(1);
-  if (mode == TK_MODE_RATE) {
-    /* Subtle Disney welcome wave as the stars appear */
-    for (int i = 0; i < 5; i++) {
-      TK.starY[i].v = 10.0f + i * 3.0f;
-      TK.starSc[i].v = 0.88f;
-    }
-  }
   snprintf(TK.imdb, sizeof TK.imdb, "%s", im);
   snprintf(TK.type, sizeof TK.type, "%s", is_series() ? "series" : "movie");
-  if (mode == TK_MODE_LISTS)
+  if (mode == TK_MODE_LISTS) {
+    tk_sync_star_tweens(1);
     traktrows_refresh_lists(NULL);
+  }
 }
 
-static void trakt_menu_open(void) {
+void detail_open_rate(int scope, int season, int episode) {
+  char im[32];
+  if (!traktrows_available() || !imdb_of(im, sizeof im)[0])
+    return;
   trakt_menu_open_mode(TK_MODE_RATE);
+  if (!TK.open)
+    return;
+  /* Resolve available season & episode for quick scope switching in the modal */
+  int aSe = season > 0 ? season : 0;
+  int aEp = episode > 0 ? episode : 0;
+  if (is_series()) {
+    if (aSe <= 0 && D.nseasons > 0 && D.seasonIdx < D.nseasons && D.seasons[D.seasonIdx].n > 0)
+      aSe = D.seasons[D.seasonIdx].n;
+    if (aSe <= 0) {
+      for (int i = 0; i < D.nseasons; i++)
+        if (D.seasons[i].n > 0) {
+          aSe = D.seasons[i].n;
+          break;
+        }
+    }
+    if (aEp <= 0 && D.neps > 0 && D.epIdx < D.neps && D.eps[D.epIdx]) {
+      int es = (int)js_num(D.eps[D.epIdx], "season", 0);
+      int en = (int)js_num(D.eps[D.epIdx], "episode", js_num(D.eps[D.epIdx], "number", 0));
+      if (es > 0 && en > 0 && (season <= 0 || es == aSe)) {
+        aSe = es;
+        aEp = en;
+      }
+    }
+    if (aEp <= 0 && aSe > 0) {
+      for (int i = 0; i < D.nseasons; i++)
+        if (D.seasons[i].n == aSe && D.seasons[i].neps > 0) {
+          aEp = (int)js_num(D.seasons[i].eps[0], "episode", js_num(D.seasons[i].eps[0], "number", 1));
+          break;
+        }
+    }
+  }
+  TK.availSe = aSe;
+  TK.availEp = aEp;
+  tk_select_scope(scope, 1);
+  /* Subtle Disney welcome wave as the stars appear */
+  for (int i = 0; i < 5; i++) {
+    TK.starY[i].v = 10.0f + i * 3.0f;
+    TK.starSc[i].v = 0.88f;
+  }
+}
+
+static void trakt_watched_open(void) {
+  if (!is_series() || D.nseasons <= 0) {
+    toggle_watched_all();
+    return;
+  }
+  revpanel_dismiss_now();
+  if (TK.creating)
+    trakt_create_close();
+  TK.open = 1;
+  TK.mode = TK_MODE_WATCHED;
+  TK.idx = 0;
+  TK.busy = 0;
+  TK.wSeIdx = (D.seasonIdx >= 0 && D.seasonIdx < D.nseasons) ? D.seasonIdx : 0;
+  TK.wEpIdx = (D.epIdx >= 0 && D.epIdx < D.seasons[TK.wSeIdx].neps) ? D.epIdx : 0;
+  tk_spring_set(&TK.openSp, 0.0f);
+  TK.openSp.to = 1.0f;
+  char im[32];
+  imdb_of(im, sizeof im);
+  snprintf(TK.imdb, sizeof TK.imdb, "%s", im);
+  snprintf(TK.type, sizeof TK.type, "series");
+}
+
+static int tk_watched_rows(void) {
+  char im[32];
+  return (traktrows_available() && imdb_of(im, sizeof im)[0]) ? 4 : 3;
+}
+
+static void tk_season_counts(int sIdx, int *outW, int *outA) {
+  int w = 0, a = 0;
+  if (sIdx >= 0 && sIdx < D.nseasons) {
+    for (int e = 0; e < D.seasons[sIdx].neps; e++) {
+      const cJSON *ev = D.seasons[sIdx].eps[e];
+      if (unreleased(ev))
+        continue;
+      a++;
+      if (ep_watched(ev))
+        w++;
+    }
+  }
+  if (outW)
+    *outW = w;
+  if (outA)
+    *outA = a;
+}
+
+static void tk_series_counts(int *outW, int *outA) {
+  int w = 0, a = 0;
+  for (int s = 0; s < D.nseasons; s++) {
+    if (D.seasons[s].n <= 0)
+      continue;
+    int sw = 0, sa = 0;
+    tk_season_counts(s, &sw, &sa);
+    w += sw;
+    a += sa;
+  }
+  if (outW)
+    *outW = w;
+  if (outA)
+    *outA = a;
+}
+
+static void trakt_submit_watched_row(int rowIdx) {
+  if (D.nseasons <= 0)
+    return;
+  if (TK.wSeIdx < 0 || TK.wSeIdx >= D.nseasons)
+    TK.wSeIdx = 0;
+  Season *se = &D.seasons[TK.wSeIdx];
+  if (TK.wEpIdx < 0 || TK.wEpIdx >= se->neps)
+    TK.wEpIdx = 0;
+  if (rowIdx == 0 && se->neps > 0) {
+    const cJSON *ev = se->eps[TK.wEpIdx];
+    int next = !ep_watched(ev);
+    sound_play(SND_TOGGLE);
+    set_single_ep_watched(ev, next);
+    toast(T(next ? "Marked as watched" : "Marked as unwatched"), 1800, NULL);
+  } else if (rowIdx == 1) {
+    int sw = 0, sa = 0;
+    tk_season_counts(TK.wSeIdx, &sw, &sa);
+    int next = !(sa > 0 && sw >= sa);
+    sound_play(SND_TOGGLE);
+    set_season_watched(TK.wSeIdx, next);
+    toast(T(next ? "Season marked as watched" : "Season marked as unwatched"), 2000, NULL);
+  } else if (rowIdx == 2) {
+    int tw = 0, ta = 0;
+    tk_series_counts(&tw, &ta);
+    int next = !(ta > 0 && tw >= ta);
+    sound_play(SND_TOGGLE);
+    set_series_watched_all(next);
+    toast(T(next ? "Series marked as watched" : "Series marked as unwatched"), 2000, NULL);
+  } else if (rowIdx == 3) {
+    /* Seamless bridge to Trakt Star Rating on the exact same Season & Episode! */
+    int sn = se->n > 0 ? se->n : 0;
+    int en = 0;
+    if (se->neps > 0 && TK.wEpIdx < se->neps)
+      en = (int)js_num(se->eps[TK.wEpIdx], "episode", js_num(se->eps[TK.wEpIdx], "number", 0));
+    sound_play(SND_TOGGLE);
+    detail_open_rate(sn > 0 && en > 0 ? TRAKT_SCOPE_EPISODE : (sn > 0 ? TRAKT_SCOPE_SEASON : TRAKT_SCOPE_SHOW), sn, en);
+  }
+}
+
+static void h_tk_wrow_foc(int r, int b) {
+  (void)b;
+  if (TK.open && TK.mode == TK_MODE_WATCHED)
+    TK.idx = r;
+}
+static void h_tk_wrow_act(int r, int b) {
+  (void)b;
+  if (TK.open && TK.mode == TK_MODE_WATCHED) {
+    TK.idx = r;
+    trakt_submit_watched_row(r);
+  }
 }
 
 static int trakt_lists_rows(void) {
@@ -1087,22 +1407,52 @@ static void trakt_submit_rate(void) {
   TK.busy = 1;
   sound_play(SND_TOGGLE);
   int rt = TK.rating;
+  int sc = TK.rateScope, se = TK.rateSe, ep = TK.rateEp;
   TK.open = 0;
   if (rt >= 1 && rt <= 10) {
-    if (!is_series() && !watched_now()) {
-      Item it = meta_item();
-      cJSON *l = lib_get(ID());
-      if (!l)
-        l = lib_new_item(&it);
-      if (l) {
-        lib_set_movie_watched(l, 1);
-        app_refresh_boards();
-        detail_refresh_watched();
+    if (sc == TRAKT_SCOPE_MOVIE) {
+      if (!watched_now()) {
+        Item it = meta_item();
+        cJSON *l = lib_get(ID());
+        if (!l)
+          l = lib_new_item(&it);
+        if (l) {
+          lib_set_movie_watched(l, 1);
+          app_refresh_boards();
+          detail_refresh_watched();
+        }
       }
+      traktrows_rate_scoped(TK.imdb, TRAKT_SCOPE_MOVIE, 0, 0, rt, on_tk_done, (void *)(intptr_t)3);
+    } else if (sc == TRAKT_SCOPE_EPISODE && se > 0 && ep > 0) {
+      /* Auto-mark ONLY this single episode as watched locally too */
+      const cJSON *v;
+      cJSON_ArrayForEach(v, js_arr(D.meta, "videos")) {
+        int vs = (int)js_num(v, "season", 0);
+        int ve = (int)js_num(v, "episode", js_num(v, "number", 0));
+        if (vs == se && ve == ep) {
+          const char *vid = js_str(v, "id", "");
+          if (*vid) {
+            Item eit = meta_item();
+            snprintf(eit.videoId, sizeof eit.videoId, "%s", vid);
+            eit.ep = 1;
+            if (!lib_is_marked_watched(&eit)) {
+              lib_toggle_watched(&eit, js_arr(D.meta, "videos"));
+              app_refresh_boards();
+              detail_refresh_watched();
+            }
+          }
+          break;
+        }
+      }
+      traktrows_rate_scoped(TK.imdb, TRAKT_SCOPE_EPISODE, se, ep, rt, on_tk_done, (void *)(intptr_t)3);
+    } else {
+      /* Whole Series or Season: save rating ONLY — NEVER mark unwatched episodes/seasons as watched! */
+      traktrows_rate_scoped(TK.imdb, sc, se, 0, rt, on_tk_done, (void *)(intptr_t)8);
+      D.ver++;
     }
-    traktrows_rate(TK.type, TK.imdb, rt, on_tk_done, (void *)(intptr_t)3);
   } else {
-    traktrows_rate(TK.type, TK.imdb, 0, on_tk_done, (void *)(intptr_t)4);
+    traktrows_rate_scoped(TK.imdb, sc, se, ep, 0, on_tk_done, (void *)(intptr_t)4);
+    D.ver++;
   }
 }
 
@@ -1145,6 +1495,13 @@ static void h_tk_star_act(int rt, int b) {
   if (TK.open && TK.mode == TK_MODE_RATE) {
     tk_set_rating(rt);
     trakt_submit_rate();
+  }
+}
+static void h_tk_scope_act(int sc, int b) {
+  (void)b;
+  if (TK.open && TK.mode == TK_MODE_RATE && is_series() && TK.rateScope != sc) {
+    tk_select_scope(sc, 0);
+    sound_focus();
   }
 }
 static void h_tk_row_foc(int r, int b) {
@@ -1205,8 +1562,49 @@ static int trakt_menu_key(int k) {
     } else if (k == K_RIGHT) {
       tk_set_rating(TK.rating < 10 ? TK.rating + 1 : 0);
       sound_focus();
+    } else if ((k == K_UP || k == K_DOWN) && is_series()) {
+      int opts[3], nopt = 0, curI = 0;
+      opts[nopt++] = TRAKT_SCOPE_SHOW;
+      if (TK.availSe > 0)
+        opts[nopt++] = TRAKT_SCOPE_SEASON;
+      if (TK.availSe > 0 && TK.availEp > 0)
+        opts[nopt++] = TRAKT_SCOPE_EPISODE;
+      for (int i = 0; i < nopt; i++)
+        if (opts[i] == TK.rateScope)
+          curI = i;
+      if (nopt > 1) {
+        int nextI = (k == K_DOWN) ? (curI + 1) % nopt : (curI + nopt - 1) % nopt;
+        tk_select_scope(opts[nextI], 0);
+        sound_focus();
+      }
     } else if (k == K_OK) {
       trakt_submit_rate();
+    }
+    return 1;
+  }
+  if (TK.mode == TK_MODE_WATCHED) {
+    int rows = tk_watched_rows();
+    if (TK.idx >= rows)
+      TK.idx = rows - 1;
+    if (k == K_UP && TK.idx > 0) {
+      TK.idx--;
+      sound_focus();
+    } else if (k == K_DOWN && TK.idx < rows - 1) {
+      TK.idx++;
+      sound_focus();
+    } else if (k == K_LEFT || k == K_RIGHT) {
+      int d = (k == K_RIGHT) ? 1 : -1;
+      if (TK.idx == 0 && TK.wSeIdx >= 0 && TK.wSeIdx < D.nseasons && D.seasons[TK.wSeIdx].neps > 1) {
+        int ne = D.seasons[TK.wSeIdx].neps;
+        TK.wEpIdx = (TK.wEpIdx + d + ne) % ne;
+        sound_focus();
+      } else if (TK.idx == 1 && D.nseasons > 1) {
+        TK.wSeIdx = (TK.wSeIdx + d + D.nseasons) % D.nseasons;
+        TK.wEpIdx = 0;
+        sound_focus();
+      }
+    } else if (k == K_OK) {
+      trakt_submit_watched_row(TK.idx);
     }
     return 1;
   }
@@ -1300,7 +1698,10 @@ static void trakt_menu_draw(void) {
 
   if (TK.mode == TK_MODE_RATE) {
     /* Ultra-clean minimalist cinema rating modal — pure white stars, Disney spring physics, zero halos/blobs */
-    float mw = 560.0f, mh = 304.0f, pad = 34.0f;
+    int hasScopes = is_series() && TK.availSe > 0;
+    float mw = hasScopes ? 600.0f : 560.0f;
+    float mh = hasScopes ? (TK.epTitle[0] ? 388.0f : 366.0f) : 304.0f;
+    float pad = 34.0f;
     float mx = SB_W * 0.5f - mw * 0.5f, my = SB_H * 0.5f - mh * 0.5f;
     gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(190 * oa)));
     hit_shield(0, 0, SB_W, SB_H);
@@ -1312,16 +1713,75 @@ static void trakt_menu_draw(void) {
     gfx_ring(mx, my, mw, mh, 28, 1.0f, WHITE_A(26));
 
     /* Quiet centered eyebrow + title */
-    char eye[64];
-    snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s", is_series() ? T("Series") : T("Movie"));
-    text_draw(eye, SB_W * 0.5f, my + 28.0f, 13, 700, WHITE_A(115), 1.6f, mw - 64.0f, ALIGN_CENTER);
-    text_draw(mname(), SB_W * 0.5f, my + 50.0f, 26, 700, WHITE_A(248), -0.4f, mw - 68.0f, ALIGN_CENTER);
+    char eye[96];
+    if (TK.rateScope == TRAKT_SCOPE_EPISODE && TK.rateSe > 0 && TK.rateEp > 0)
+      snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s S%d E%d", T("Episode"), TK.rateSe, TK.rateEp);
+    else if (TK.rateScope == TRAKT_SCOPE_SEASON && TK.rateSe > 0) {
+      char sn[12];
+      snprintf(sn, sizeof sn, "%d", TK.rateSe);
+      snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s", T1("Season {n}", "n", sn));
+    } else
+      snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s", is_series() ? T("Series") : T("Movie"));
+    text_draw(eye, SB_W * 0.5f, my + 26.0f, 13, 700, WHITE_A(115), 1.6f, mw - 64.0f, ALIGN_CENTER);
+    text_draw(mname(), SB_W * 0.5f, my + 48.0f, 26, 700, WHITE_A(248), -0.4f, mw - 68.0f, ALIGN_CENTER);
+
+    float sty0 = my + 110.0f;
+    if (hasScopes) {
+      /* Sleek monochrome scope selector pills: Series · Season X · S X E Y (Up / Down or click) */
+      int scopes[3], ns = 0;
+      char slbl[3][40];
+      scopes[ns] = TRAKT_SCOPE_SHOW;
+      snprintf(slbl[ns], sizeof slbl[0], "%s", T("Series"));
+      ns++;
+      if (TK.availSe > 0) {
+        char sn[12];
+        snprintf(sn, sizeof sn, "%d", TK.availSe);
+        scopes[ns] = TRAKT_SCOPE_SEASON;
+        snprintf(slbl[ns], sizeof slbl[0], "%s", T1("Season {n}", "n", sn));
+        ns++;
+      }
+      if (TK.availSe > 0 && TK.availEp > 0) {
+        scopes[ns] = TRAKT_SCOPE_EPISODE;
+        snprintf(slbl[ns], sizeof slbl[0], "S%d E%d", TK.availSe, TK.availEp);
+        ns++;
+      }
+      float pw[3], totW = 0, pgap = 10.0f, ph = 36.0f;
+      for (int i = 0; i < ns; i++) {
+        int r0 = traktrows_rating_of(TK.imdb, scopes[i], scopes[i] >= TRAKT_SCOPE_SEASON ? TK.availSe : 0,
+                                     scopes[i] == TRAKT_SCOPE_EPISODE ? TK.availEp : 0);
+        pw[i] = text_width(slbl[i], 16, 700, 0) + (r0 > 0 ? 48.0f : 32.0f);
+        totW += pw[i] + (i ? pgap : 0);
+      }
+      float px = SB_W * 0.5f - totW * 0.5f;
+      float py = my + 90.0f;
+      for (int i = 0; i < ns; i++) {
+        int active = scopes[i] == TK.rateScope;
+        int r0 = traktrows_rating_of(TK.imdb, scopes[i], scopes[i] >= TRAKT_SCOPE_SEASON ? TK.availSe : 0,
+                                     scopes[i] == TRAKT_SCOPE_EPISODE ? TK.availEp : 0);
+        gfx_rrect(px, py, pw[i], ph, ph * 0.5f, active ? WHITE_A(246) : WHITE_A(16));
+        if (!active)
+          gfx_ring(px, py, pw[i], ph, ph * 0.5f, 1.0f, WHITE_A(30));
+        uint32_t fg = active ? RGB(11, 12, 17) : WHITE_A(185);
+        float tw = text_width(slbl[i], 16, 700, 0);
+        float tx = r0 > 0 ? (px + (pw[i] - (tw + 18.0f)) * 0.5f) : (px + (pw[i] - tw) * 0.5f);
+        text_draw(slbl[i], tx, py + (ph - text_line_height(16)) * 0.5f, 16, 700, fg, 0, pw[i] - 12.0f, ALIGN_LEFT);
+        if (r0 > 0)
+          icon_draw("lt_star", tx + tw + 6.0f, py + (ph - 13.0f) * 0.5f, 13.0f, active ? RGB(11, 12, 17) : WHITE_A(210));
+        hit_add(px, py, pw[i], ph, NULL, h_tk_scope_act, scopes[i], 0);
+        px += pw[i] + pgap;
+      }
+      if (TK.epTitle[0]) {
+        text_draw(TK.epTitle, SB_W * 0.5f, py + ph + 10.0f, 15, 500, WHITE_A(148), 0, mw - 72.0f, ALIGN_CENTER);
+        sty0 = py + ph + 44.0f;
+      } else {
+        sty0 = py + ph + 28.0f;
+      }
+    }
 
     /* Floating pure-white 5-star stage (ZERO circles/blobs behind stars!) */
     float starSz = 56.0f, starGap = 24.0f;
     float starsW = 5 * starSz + 4 * starGap;
     float stx0 = SB_W * 0.5f - starsW * 0.5f;
-    float sty0 = my + 110.0f;
     float ar = TK.ratingSp.v;
 
     /* Subtle pure-white starlight glints */
@@ -1377,13 +1837,124 @@ static void trakt_menu_draw(void) {
       snprintf(vline, sizeof vline, "%.1f / 5   \xc2\xb7   %s", (float)TK.rating * 0.5f, star_verdict(TK.rating));
     else
       snprintf(vline, sizeof vline, "%s", star_verdict(0));
-    text_draw(vline, SB_W * 0.5f, sty0 + starSz + 30.0f, 22, 600,
+    text_draw(vline, SB_W * 0.5f, sty0 + starSz + 28.0f, 22, 600,
               TK.rating > 0 ? WHITE_A(245) : WHITE_A(160), 0.1f, mw - pad * 2, ALIGN_CENTER);
     gfx_opacity_pop();
 
-    /* Quiet bottom micro hint */
-    text_draw(T("Left / Right in half-star steps  \xc2\xb7  OK rates & marks as watched"), SB_W * 0.5f, my + mh - 36.0f,
-              14, 500, WHITE_A(92), 0.1f, mw - 40.0f, ALIGN_CENTER);
+    /* Quiet bottom micro hint (accurately reflects watched behavior per scope!) */
+    const char *hint =
+        !hasScopes ? T("Left / Right in half-star steps  \xc2\xb7  OK rates & marks as watched")
+        : (TK.rateScope == TRAKT_SCOPE_EPISODE)
+            ? T("Up / Down switches scope  \xc2\xb7  OK rates & marks episode watched")
+            : T("Up / Down switches scope  \xc2\xb7  OK saves rating only");
+    text_draw(hint, SB_W * 0.5f, my + mh - 36.0f, 14, 500, WHITE_A(92), 0.1f, mw - 40.0f, ALIGN_CENTER);
+    gfx_scale_pop();
+    gfx_opacity_pop();
+    return;
+  }
+
+  if (TK.mode == TK_MODE_WATCHED) {
+    /* Ultra-clean monochrome Series Watched Manager — Episode / Season / Whole Series + Rate bridge */
+    int rows = tk_watched_rows();
+    if (TK.idx >= rows)
+      TK.idx = rows - 1;
+    if (TK.wSeIdx < 0 || TK.wSeIdx >= D.nseasons)
+      TK.wSeIdx = 0;
+    Season *se = D.nseasons > 0 ? &D.seasons[TK.wSeIdx] : NULL;
+    if (se && (TK.wEpIdx < 0 || TK.wEpIdx >= se->neps))
+      TK.wEpIdx = 0;
+    const cJSON *ev = (se && se->neps > 0) ? se->eps[TK.wEpIdx] : NULL;
+    int epW = ev ? ep_watched(ev) : 0;
+    int sw = 0, sa = 0, tw = 0, ta = 0;
+    tk_season_counts(TK.wSeIdx, &sw, &sa);
+    tk_series_counts(&tw, &ta);
+    int seaW = (sa > 0 && sw >= sa);
+    int serW = (ta > 0 && tw >= ta);
+
+    float mw = 650.0f, pad = 34.0f, rh = 68.0f, rgap = 10.0f;
+    float mh = 114.0f + rows * (rh + rgap) + 52.0f;
+    float mx = SB_W * 0.5f - mw * 0.5f, my = SB_H * 0.5f - mh * 0.5f;
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(190 * oa)));
+    hit_shield(0, 0, SB_W, SB_H);
+    gfx_opacity_push(oa);
+    gfx_scale_push(msc, msc, SB_W * 0.5f, SB_H * 0.5f);
+    gfx_shadow(mx, my + 24, mw, mh, 28, 72, BLACK_A(225));
+    gfx_rrect(mx, my, mw, mh, 28, RGBA(11, 12, 17, 246));
+    gfx_rrect_v(mx, my, mw, 96, 28, WHITE_A(10), WHITE_A(0));
+    gfx_ring(mx, my, mw, mh, 28, 1.0f, WHITE_A(26));
+
+    char eye[64];
+    snprintf(eye, sizeof eye, "%s  \xc2\xb7  %s", traktrows_available() ? "TRAKT" : T("Watched"), T("Series"));
+    text_draw(eye, SB_W * 0.5f, my + 26.0f, 13, 700, WHITE_A(115), 1.6f, mw - 64.0f, ALIGN_CENTER);
+    text_draw(mname(), SB_W * 0.5f, my + 48.0f, 26, 700, WHITE_A(248), -0.4f, mw - 68.0f, ALIGN_CENTER);
+
+    float sx = mx + pad, swW = mw - pad * 2.0f, ry = my + 102.0f;
+    for (int r = 0; r < rows; r++) {
+      int foc = (r == TK.idx);
+      int isDone = (r == 0 ? epW : r == 1 ? seaW : r == 2 ? serW : 0);
+      gfx_rrect(sx, ry, swW, rh, 16, foc ? WHITE_A(246) : WHITE_A(14));
+      if (!foc)
+        gfx_ring(sx, ry, swW, rh, 16, 1.0f, WHITE_A(24));
+      uint32_t fg = foc ? RGB(11, 12, 17) : WHITE_A(242);
+      uint32_t subFg = foc ? RGBA(11, 12, 17, 165) : WHITE_A(138);
+      const char *ic = r == 3 ? "lt_star" : (isDone ? "check" : "eye");
+      icon_draw(ic, sx + 20.0f, ry + (rh - 24.0f) * 0.5f, 24.0f, fg);
+
+      char mainL[140] = "", subL[140] = "", pillL[48] = "";
+      if (r == 0) {
+        int sn = se ? se->n : 0;
+        int en = ev ? (int)js_num(ev, "episode", js_num(ev, "number", 0)) : 0;
+        const char *enm = ev ? js_str(ev, "name", js_str(ev, "title", "")) : "";
+        if (se && se->neps > 1)
+          snprintf(mainL, sizeof mainL, "\xe2\x97\x82  S%d E%d  \xe2\x96\xb8", sn, en);
+        else
+          snprintf(mainL, sizeof mainL, "S%d E%d", sn, en);
+        snprintf(subL, sizeof subL, "%s", *enm ? enm : T("Episode"));
+        snprintf(pillL, sizeof pillL, "%s", T(epW ? "Watched" : "Unwatched"));
+      } else if (r == 1) {
+        char snb[12];
+        if (se && se->n == 0)
+          snprintf(mainL, sizeof mainL, D.nseasons > 1 ? "\xe2\x97\x82  %s  \xe2\x96\xb8" : "%s", T("Specials"));
+        else {
+          snprintf(snb, sizeof snb, "%d", se ? se->n : 1);
+          snprintf(mainL, sizeof mainL, D.nseasons > 1 ? "\xe2\x97\x82  %s  \xe2\x96\xb8" : "%s",
+                   T1("Season {n}", "n", snb));
+        }
+        snprintf(subL, sizeof subL, "%d / %d %s", sw, sa, T("watched"));
+        snprintf(pillL, sizeof pillL, "%s", T(seaW ? "Watched" : "Mark all"));
+      } else if (r == 2) {
+        snprintf(mainL, sizeof mainL, "%s", T("Whole series"));
+        snprintf(subL, sizeof subL, "%d / %d %s", tw, ta, T("watched"));
+        snprintf(pillL, sizeof pillL, "%s", T(serW ? "Completed" : "Mark all"));
+      } else {
+        snprintf(mainL, sizeof mainL, "%s", T("Rate on Trakt"));
+        snprintf(subL, sizeof subL, "%s", T("Rate Series, Season or Episode"));
+      }
+
+      if (subL[0]) {
+        text_draw(mainL, sx + 58.0f, ry + 12.0f, 21, 700, fg, 0, swW - 210.0f, ALIGN_LEFT);
+        text_draw(subL, sx + 58.0f, ry + 39.0f, 15, 500, subFg, 0, swW - 210.0f, ALIGN_LEFT);
+      } else {
+        text_draw(mainL, sx + 58.0f, ry + (rh - text_line_height(21)) * 0.5f, 21, 700, fg, 0, swW - 100.0f, ALIGN_LEFT);
+      }
+      if (pillL[0]) {
+        float pw = text_width(pillL, 15, 700, 0) + 28.0f;
+        float ph = 32.0f;
+        float px = sx + swW - 18.0f - pw;
+        float py = ry + (rh - ph) * 0.5f;
+        uint32_t pbg = isDone ? (foc ? RGBA(16, 155, 102, 235) : RGBA(16, 185, 129, 215))
+                              : (foc ? RGBA(11, 12, 17, 28) : WHITE_A(20));
+        uint32_t pfg = isDone ? WHITE_A(255) : (foc ? RGB(11, 12, 17) : WHITE_A(190));
+        gfx_rrect(px, py, pw, ph, ph * 0.5f, pbg);
+        text_draw(pillL, px + pw * 0.5f, py + (ph - text_line_height(15)) * 0.5f, 15, 700, pfg, 0, pw - 10.0f,
+                  ALIGN_CENTER);
+      }
+      hit_add(sx, ry, swW, rh, h_tk_wrow_foc, h_tk_wrow_act, r, 0);
+      ry += rh + rgap;
+    }
+
+    text_draw(T("Left / Right changes episode or season  \xc2\xb7  OK marks or unmarks"), SB_W * 0.5f, my + mh - 36.0f,
+              14, 500, WHITE_A(96), 0.1f, mw - 40.0f, ALIGN_CENTER);
     gfx_scale_pop();
     gfx_opacity_pop();
     return;
@@ -1491,7 +2062,21 @@ static void btn_act(int kind) {
     else
       detail_open_streams(film_vid());
   } else if (kind == B_TRAKT) {
-    trakt_menu_open();
+    /* CUSTOM_FORK: context-aware scoped rating (Episode if in episode reviews, Season if in season reviews, else Title) */
+    Item rep;
+    if (revpanel_page_episode(&rep)) {
+      long se = 0, ep = 0;
+      if (epid_read(rep.videoId, &se, &ep) && se > 0 && ep > 0) {
+        detail_open_rate(TRAKT_SCOPE_EPISODE, (int)se, (int)ep);
+        return;
+      }
+    }
+    int rse = revpanel_page_season();
+    if (is_series() && rse > 0) {
+      detail_open_rate(TRAKT_SCOPE_SEASON, rse, 0);
+      return;
+    }
+    detail_open_rate(is_series() ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
   } else if (kind == B_LIB && live_page()) {
     Item it = meta_item();
     sound_play(SND_TOGGLE);
@@ -1533,15 +2118,23 @@ static void btn_act(int kind) {
     Item ep;
     if (revpanel_page_episode(&ep)) {
       sound_play(SND_TOGGLE);
-      int was = lib_is_marked_watched(&ep);
-      lib_toggle_watched(&ep, js_arr(D.meta, "videos"));
-      char im[32];
-      if (traktrows_available() && imdb_of(im, sizeof im)[0])
-        traktrows_set_watched("series", im, ep.videoId, !was);
-      app_refresh_boards();
-      detail_refresh_watched();
-    } else
+      int was = lib_is_marked_watched(&ep) || traktrows_item_ep_watched(&ep);
+      int next = !was;
+      const cJSON *v = NULL;
+      cJSON_ArrayForEach(v, js_arr(D.meta, "videos")) {
+        if (!strcmp(js_str(v, "id", ""), ep.videoId)) {
+          set_single_ep_watched(v, next);
+          break;
+        }
+      }
+      toast(T(next ? "Marked as watched" : "Marked as unwatched"), 1800, NULL);
+    } else if (is_series() && D.nseasons > 0) {
+      /* CUSTOM_FORK: Series Watched Manager (Episode / Season / Whole Series + Rate bridge) */
+      sound_play(SND_TOGGLE);
+      trakt_watched_open();
+    } else {
       toggle_watched_all();
+    }
   } /* (in an episode's reviews: that episode) */
   else if (kind == B_REVIEWS)
     show_reviews();
@@ -1828,7 +2421,7 @@ typedef struct {
 } EpRec;
 static struct {
   int ok;
-  unsigned ver, lv, lg, frame;
+  unsigned ver, lv, lg, frame, tkVer; /* CUSTOM_FORK: tkVer tracks Trakt ratings updates */
   long mn, mnNow;
   char btnLbl[NB_KIND][64];
   const char *btnIcon[NB_KIND];
@@ -1842,6 +2435,7 @@ static struct {
   MetaParts mp[2]; /* the meta line: without / with the translated name */
   char sLbl[MAXSEASON][48];
   float sW[MAXSEASON][2]; /* the seasons, at 600 and 700 */
+  int sRt[MAXSEASON]; /* CUSTOM_FORK: Trakt season rating (1..10, 0 if unrated) */
   EpRec *ep;
   unsigned char *epOk;
   int nep;
@@ -1853,13 +2447,15 @@ static void dc_check(void) {
     DC.frame = f;
     DC.mnNow = (long)(time(NULL) / 60);
   }
-  if (DC.ok && DC.ver == D.ver && DC.lv == lib_version() && DC.lg == i18n_gen() && DC.mn == DC.mnNow)
+  unsigned tv = traktrows_watched_version();
+  if (DC.ok && DC.ver == D.ver && DC.lv == lib_version() && DC.lg == i18n_gen() && DC.mn == DC.mnNow && DC.tkVer == tv)
     return;
   DC.ok = 1;
   DC.ver = D.ver;
   DC.lv = lib_version();
   DC.lg = i18n_gen();
   DC.mn = DC.mnNow;
+  DC.tkVer = tv;
   for (int k = 0; k < NB_KIND; k++) {
     btn_label_now(k, DC.btnLbl[k], sizeof DC.btnLbl[k], &DC.btnIcon[k]);
     DC.btnW[k] = text_width(DC.btnLbl[k], 26, 600, 0);
@@ -1934,6 +2530,8 @@ static void dc_check(void) {
     meta_prep(&DC.mp[0], ml, gen, NULL, 27);
     meta_prep(&DC.mp[1], ml, gen, *ln && !*ll ? ln : NULL, 27);
   }
+  char sim[32];
+  int hasTkIm = traktrows_available() && imdb_of(sim, sizeof sim)[0];
   for (int i = 0; i < D.nseasons; i++) {
     char *lbl = DC.sLbl[i];
     if (D.seasons[i].n == 0)
@@ -1943,8 +2541,19 @@ static void dc_check(void) {
       snprintf(n, sizeof n, "%d", D.seasons[i].n);
       snprintf(lbl, sizeof DC.sLbl[i], "%s", T1("Season {n}", "n", n));
     }
+    DC.sRt[i] = (hasTkIm && D.seasons[i].n > 0) ? traktrows_rating_of(sim, TRAKT_SCOPE_SEASON, D.seasons[i].n, 0) : 0;
     DC.sW[i][0] = text_width(lbl, 27, 600, 0);
     DC.sW[i][1] = text_width(lbl, 27, 700, 0);
+    if (DC.sRt[i] > 0) {
+      char rb[12];
+      if (DC.sRt[i] % 2 == 0)
+        snprintf(rb, sizeof rb, "%d", DC.sRt[i] / 2);
+      else
+        snprintf(rb, sizeof rb, "%.1f", (float)DC.sRt[i] * 0.5f);
+      float rw = 10.0f + 16.0f + 5.0f + text_width(rb, 18, 700, 0);
+      DC.sW[i][0] += rw;
+      DC.sW[i][1] += rw;
+    }
   }
   DC.desc = desc_page();
   DC.descH = desc_h_now();
@@ -2620,12 +3229,32 @@ static int key_in(int k) {
     } else if (k == K_UP) {
       flush_season();
       D.zone = 0;
-    } else if (k == K_DOWN || k == K_OK) {
+    } else if (k == K_DOWN) {
       flush_season();
       if (D.neps)
         D.zone = 2;
-      else if (k == K_DOWN)
+      else
         nudge_start(&D.nudge, K_DOWN);
+    } else if (k == K_OK) {
+      flush_season();
+      char im[32];
+      if (traktrows_available() && D.seasonIdx < D.nseasons && D.seasons[D.seasonIdx].n > 0 && imdb_of(im, sizeof im)[0]) {
+        /* CUSTOM_FORK: Tap OK jumps to episodes; Hold OK opens Trakt rating for this Season! */
+        if (!D.seaHold) {
+          D.seaHold = 1;
+          D.seaSwell = 0;
+          D.seaHoldAt = app_now();
+          D.seaK = 0;
+        }
+      } else if (D.neps)
+        D.zone = 2;
+    } else if ((k == K_YELLOW || k == K_BLUE) && D.seasonIdx < D.nseasons && D.seasons[D.seasonIdx].n > 0) {
+      char im[32];
+      if (traktrows_available() && imdb_of(im, sizeof im)[0]) {
+        flush_season();
+        detail_open_rate(TRAKT_SCOPE_SEASON, D.seasons[D.seasonIdx].n, 0);
+        return 1;
+      }
     } else if (k == K_BACK)
       return 0;
     paint();
@@ -2658,18 +3287,12 @@ static int key_in(int k) {
     }
   } /* best stream on: a tap plays it, a hold opens its streams */
   else if ((k == K_YELLOW || k == K_BLUE) && D.epIdx < D.neps) {
-    const Item *fi = focused();
-    if (fi) {
-      Item it = *fi;
+    const cJSON *ev = D.eps[D.epIdx];
+    if (ev) {
       sound_play(SND_TOGGLE);
-      int was = lib_is_marked_watched(&it);
-      lib_toggle_watched(&it, js_arr(D.meta, "videos"));
-      char im[32];
-      if (traktrows_available() && imdb_of(im, sizeof im)[0])
-        traktrows_set_watched("series", im, it.videoId, !was);
-      app_refresh_boards();
-      detail_refresh_watched();
-      toast(T(!was ? "Marked as watched" : "Marked as unwatched"), 1800, NULL);
+      int next = !ep_watched(ev);
+      set_single_ep_watched(ev, next);
+      toast(T(next ? "Marked as watched" : "Marked as unwatched"), 1800, NULL);
     }
     return 1;
   } /* the yellow or blue key: this episode watched, or not */
@@ -2796,6 +3419,31 @@ static void tick(float dt) {
     }
     D.wasPage = pg;
   } /* (let down: the focus back where Down was pressed) */
+  /* CUSTOM_FORK: Season pill held: 0.2s tap jumps to episodes; hold opens Trakt Season Rating */
+  if (D.seaHold) {
+    float k = (float)((app_now() - D.seaHoldAt - 0.2) / 0.55);
+    k = k < 0 ? 0 : k > 1 ? 1 : k;
+    D.seaK = k;
+    if (k > 0 && !D.seaSwell) {
+      D.seaSwell = 1;
+      sound_play(SND_HOLD);
+    }
+    if (D.zone != 1 || D.seasonIdx >= D.nseasons || D.seasons[D.seasonIdx].n <= 0) {
+      D.seaHold = 0;
+      D.seaK = 0;
+    } else if (!app_ok_down()) {
+      D.seaHold = 0;
+      D.seaK = 0;
+      if (k < 0.35f && D.neps) {
+        D.zone = 2;
+        paint();
+      }
+    } else if (k >= 1) {
+      D.seaHold = 0;
+      D.seaK = 0;
+      detail_open_rate(TRAKT_SCOPE_SEASON, D.seasons[D.seasonIdx].n, 0);
+    }
+  }
   /* an episode held: as Play, its line running round it */
   if (D.epHold) {
     float k = (float)((app_now() - D.epHoldAt - 0.2) / 0.6);
@@ -3042,7 +3690,7 @@ static void draw_btns(float lx, int rtl) {
     {
       Item ep;
       if (b->kind == B_EYE && revpanel_page_episode(&ep))
-        eyeOn = lib_is_marked_watched(&ep);
+        eyeOn = lib_is_marked_watched(&ep) || traktrows_item_ep_watched(&ep);
     }
     uint32_t base = b->kind == B_PLAY ? acc_a(0.55f) : (b->kind == B_EYE && eyeOn) ? acc_a(0.4f) : WHITE_A(46);
     if (b->fb.v < 0.999f)
@@ -3121,6 +3769,25 @@ static void film_hint(void) {
   }
   gfx_opacity_pop();
 }
+/* CUSTOM_FORK: Subtle frosted-glass white star badge for Trakt-rated covers & episodes */
+static void draw_trakt_star_pill(float x, float y, int rt) {
+  if (rt < 1 || rt > 10)
+    return;
+  char sb[12];
+  if (rt % 2 == 0)
+    snprintf(sb, sizeof sb, "%d", rt / 2);
+  else
+    snprintf(sb, sizeof sb, "%.1f", (float)rt * 0.5f);
+  float tw = text_width(sb, 16, 700, 0);
+  float bw = 10.0f + 14.0f + 5.0f + tw + 11.0f, bh = 30.0f;
+  gfx_shadow(x, y + 3.0f, bw, bh, bh * 0.5f, 10.0f, BLACK_A(115));
+  gfx_rrect(x, y, bw, bh, bh * 0.5f, RGBA(11, 12, 18, 188));
+  gfx_ring(x, y, bw, bh, bh * 0.5f, 1.0f, WHITE_A(56));
+  icon_draw("lt_star", x + 10.0f, y + (bh - 14.0f) * 0.5f, 14.0f, WHITE_A(255));
+  text_draw(sb, x + 10.0f + 14.0f + 5.0f, y + (bh - text_line_height(16)) * 0.5f, 16, 700, WHITE_A(248), 0, 0,
+            ALIGN_LEFT);
+}
+
 static void draw_ep(int i, float x, float y, int ovMax) {
   const EpRec *r = ep_rec(i);
   if (!r)
@@ -3169,6 +3836,20 @@ static void draw_ep(int i, float x, float y, int ovMax) {
     gfx_rrect(x + 14, y + TH - 13 - 6, bw, 6, 3, WHITE_A(61));
     gfx_rrect(app_rtl() ? x + 14 + bw - pw : x + 14, y + TH - 13 - 6, pw, 6, 3, ACC3);
   } /* inset and rounded */
+  /* CUSTOM_FORK: Subtle white Trakt rating badge on rated episodes */
+  if (traktrows_available() && i >= 0 && i < D.neps && D.eps[i]) {
+    char im[32];
+    if (imdb_of(im, sizeof im)[0]) {
+      int es = (int)js_num(D.eps[i], "season", 0);
+      int en = (int)js_num(D.eps[i], "episode", js_num(D.eps[i], "number", 0));
+      int rt = (es > 0 && en > 0) ? traktrows_rating_of(im, TRAKT_SCOPE_EPISODE, es, en) : 0;
+      if (rt > 0) {
+        float sx = app_rtl() ? x + TW - 14.0f - 66.0f : x + 14.0f;
+        float sy = y + (unrel ? 58.0f : 14.0f);
+        draw_trakt_star_pill(sx, sy, rt);
+      }
+    }
+  }
   const char *title = r->title;
   float ty = y + TH + 18;
   int al = app_rtl() ? ALIGN_RIGHT : ALIGN_LEFT;
@@ -3330,6 +4011,23 @@ static void draw(void) {
         float cdx = (rtl ? -1 : 1) * slide * (1 - pin);
         gfx_opacity_push(pin);
         gfx_image(t, px + cdx, py, 330, 495, 0, WHITE_A(255), 0, 0, 1, 1);
+        /* CUSTOM_FORK: Subtle white Trakt rating star & watched check on Details cover poster */
+        if (traktrows_available() && !live_page()) {
+          char im[32];
+          if (imdb_of(im, sizeof im)[0]) {
+            int rt = traktrows_rating_of(im, is_series() ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+            if (rt > 0)
+              draw_trakt_star_pill(rtl ? px + cdx + 330 - 14 - 66 : px + cdx + 14, py + 14, rt);
+          }
+        }
+        if (watched_now() && !live_page()) {
+          float cbx = rtl ? px + cdx + 14 : px + cdx + 330 - 14 - 42;
+          gfx_shadow(cbx, py + 17, 42, 42, 21, 12, BLACK_A(125));
+          gfx_circle(cbx + 21, py + 14 + 21, 21, ACC | 0xff000000u);
+          gfx_rrect_v(cbx, py + 14, 42, 42, 21, WHITE_A(70), WHITE_A(0));
+          gfx_ring(cbx, py + 14, 42, 42, 21, 1.5f, WHITE_A(70));
+          icon_draw("check", cbx + 9, py + 14 + 9, 24, ACC_FG);
+        }
         gfx_opacity_pop();
       } /* its own picture: it slides in a little from the edge as it fades in */
       gfx_scale_pop();
@@ -3640,6 +4338,13 @@ static void draw(void) {
       gfx_rrect(px, sy, pw, h, 30, ACC);
       gfx_rrect_h(px, sy, pw, h, 30, WHITE_A(0), WHITE_A(56));
       gfx_ring_out(px, sy, pw, h, 30, 4, acc_a(0.34f));
+      /* CUSTOM_FORK: smooth hold-fill sweep when holding OK on a Season to rate on Trakt */
+      if (D.zone == 1 && D.seaK > 0.001f) {
+        float sw = pw * D.seaK;
+        gfx_clip_push(rtl ? px + pw - sw : px, sy, sw, h);
+        gfx_rrect(px, sy, pw, h, 30, WHITE_A(82));
+        gfx_clip_pop();
+      }
       gfx_opacity_pop();
     }
     for (int i = 0; i < D.nseasons; i++) {
@@ -3650,17 +4355,37 @@ static void draw(void) {
         continue;
       if (ea < 1)
         gfx_opacity_push(ea);
-      text_draw(lbl, x + ws[i] / 2, sy + 13, 27, f ? 700 : 600,
-                f     ? ACC_FG
-                : cur ? WHITE_A(255)
-                      : WHITE_A(209),
-                0, 0, ALIGN_CENTER);
+      uint32_t fg = f ? ACC_FG : cur ? WHITE_A(255) : WHITE_A(209);
+      if (DC.sRt[i] > 0) {
+        char rb[12];
+        if (DC.sRt[i] % 2 == 0)
+          snprintf(rb, sizeof rb, "%d", DC.sRt[i] / 2);
+        else
+          snprintf(rb, sizeof rb, "%.1f", (float)DC.sRt[i] * 0.5f);
+        float lw = text_width(lbl, 27, f ? 700 : 600, 0);
+        float rw = 10.0f + 16.0f + 5.0f + text_width(rb, 18, 700, 0);
+        float sx0 = x + (ws[i] - (lw + rw)) * 0.5f;
+        text_draw(lbl, sx0, sy + 13, 27, f ? 700 : 600, fg, 0, 0, ALIGN_LEFT);
+        icon_draw("lt_star", sx0 + lw + 10.0f, sy + (h - 16.0f) * 0.5f, 16.0f, f ? ACC_FG : WHITE_A(245));
+        text_draw(rb, sx0 + lw + 10.0f + 16.0f + 5.0f, sy + (h - text_line_height(18)) * 0.5f, 18, 700,
+                  f ? ACC_FG : WHITE_A(230), 0, 0, ALIGN_LEFT);
+      } else {
+        text_draw(lbl, x + ws[i] / 2, sy + 13, 27, f ? 700 : 600, fg, 0, 0, ALIGN_CENTER);
+      }
       if (ea < 1)
         gfx_opacity_pop();
     }
 #undef EDGE_A
     gfx_offset_pop();
     gfx_clip_pop();
+    /* CUSTOM_FORK: Subtle hint right beside season pills to discover Hold OK -> Rate Season */
+    if (D.zone == 1 && traktrows_available() && D.seasonIdx < D.nseasons && D.seasons[D.seasonIdx].n > 0) {
+      char him[32];
+      if (imdb_of(him, sizeof him)[0]) {
+        float hx = rtl ? X1 - fminf(tot, vw) - 24.0f : X0 + fminf(tot, vw) + 24.0f;
+        key_hint(hx, sy + h * 0.5f, K_OK, T("Hold OK to rate season"), WHITE_A(168), rtl);
+      }
+    }
     /* more seasons that way: arrows at the edges */
     float ml = D.seasonsX.v > 2 ? 1 : 0, mr = D.seasonsX.v < tot - vw - 2 ? 1 : 0;
     if (ml)

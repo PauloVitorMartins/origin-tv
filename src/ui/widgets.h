@@ -62,6 +62,7 @@ int card_ep_tag(const Item *it, char *out, size_t cap);
 int card_badge_size(const char *tag, int size, int least, float room); /* the text size at which it fits in room */
 #define CARD_MARK 50 /* a poster's saved mark, in the other corner */
 void card_ep_badge(const char *tag, float x, float y, float w, float taken, float a);
+void card_trakt_star_badge(float x, float y, float w, int rt, int shiftDown); /* CUSTOM_FORK: subtle white Trakt rating badge */
 int card_draw_prep(const Item *it, const CardPrep *cp, float x, float y, float w, float h, int wide, int label,
                    int loadArt);
 /* the same at any size (the boards' rows: 300x450 and 500x281); returns 1 when the art is in, 0 while it waits, -1 when

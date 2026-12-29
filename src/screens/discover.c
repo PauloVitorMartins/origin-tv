@@ -919,9 +919,14 @@ static void draw(void) {
         gfx_image(tex, cx, cy, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
       else
         text_draw(it->name, cx + cw * 0.5f, cy + ch * 0.45f, 22, 600, WHITE_A(185), 0, cw - 28.0f, ALIGN_CENTER);
-      if (lib_is_marked_watched(it)) {
+      if (lib_is_marked_watched(it) || traktrows_item_watched(it)) {
         gfx_rrect(cx + cw - 42.0f, cy + 10.0f, 32.0f, 32.0f, 16.0f, RGBA(16, 185, 129, 235));
         text_draw("\xe2\x9c\x93", cx + cw - 26.0f, cy + 14.0f, 20, 800, WHITE_A(255), 0, 0, ALIGN_CENTER);
+      }
+      if (traktrows_available()) {
+        int tkRt = traktrows_rating_of(it->id, !strcmp(it->type, "series") ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+        if (tkRt > 0)
+          card_trakt_star_badge(cx, cy, cw, tkRt, 0);
       }
       if (foc)
         gfx_ring_out(cx, cy, cw, ch, 16.0f, 4.0f, WHITE_A(255));

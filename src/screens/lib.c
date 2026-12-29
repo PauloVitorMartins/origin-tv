@@ -906,11 +906,17 @@ static void tl_draw(void) {
             ph_surface(x, y, LW, ch, CARD_R);
             text_draw_wrapped(it->name, x + 16, y + 16, LW - 32, 6, 28, 400, WHITE_A(230), 0, ALIGN_START, 36.0f);
           }
-          if (lib_is_marked_watched(it)) {
+          if (lib_is_marked_watched(it) || traktrows_item_watched(it)) {
             float bx = x + LW - 12 - 46;
             gfx_shadow(bx, y + 14, 46, 46, 23, 10, BLACK_A(140));
             gfx_circle(bx + 23, y + 12 + 23, 23, acc_a(0.96f));
             icon_draw("check", bx + 9, y + 12 + 9, 28, WHITE_A(255));
+          }
+          if (traktrows_available()) {
+            int tkRt =
+                traktrows_rating_of(it->id, !strcmp(it->type, "series") ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+            if (tkRt > 0)
+              card_trakt_star_badge(x, y, LW, tkRt, 0);
           }
           if (hold > 0)
             hold_trace_draw(x, y, LW, ch, CARD_R, ease_apply(EASE_IN_OUT, hold));
