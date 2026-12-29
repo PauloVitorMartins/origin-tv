@@ -1354,9 +1354,15 @@ static void mark_watched(int completed) {
     return;
   P.marked = 1;
   if (completed && (episodic() || !strcmp(P.type, "movie"))) {
-    history_completed(P.id, episodic(), P.season, P.episode);
-    if (episodic())
-      traktrows_mark_ep_watched_local(P.id, P.season, P.episode, 1); /* CUSTOM_FORK */
+    /* CUSTOM_FORK: 30-day anti-duplicate guard — never log a 2nd Trakt play if watched < 30 days ago */
+    int epMode = episodic();
+    if (!traktrows_available() || !traktrows_recently_watched(P.id, epMode, P.season, P.episode)) {
+      history_completed(P.id, epMode, P.season, P.episode);
+      if (traktrows_available())
+        traktrows_record_watched_now(P.id, epMode, P.season, P.episode);
+    } else if (epMode) {
+      traktrows_mark_ep_watched_local(P.id, P.season, P.episode, 1);
+    }
   }
   Item it = lib_item();
   mark_watched_of(&it, P.vid, P.videos, episodic());
@@ -7588,8 +7594,14 @@ static void ext_tick(void) {
       lib_set_progress(X.it.id, &X.it, X.vid, (done ? d : pos) * 1000, d * 1000, 1);
     if (done && (!X.eps || X.videos))
       mark_watched_of(&X.it, X.vid, X.videos, X.eps);
-    if (done && (X.eps || !strcmp(X.it.type, "movie")))
-      history_completed(X.it.id, X.eps, X.season, X.episode);
+    if (done && (X.eps || !strcmp(X.it.type, "movie"))) {
+      /* CUSTOM_FORK: 30-day anti-duplicate guard for external player handoff too */
+      if (!traktrows_available() || !traktrows_recently_watched(X.it.id, X.eps, X.season, X.episode)) {
+        history_completed(X.it.id, X.eps, X.season, X.episode);
+        if (traktrows_available())
+          traktrows_record_watched_now(X.it.id, X.eps, X.season, X.episode);
+      }
+    }
     app_refresh_boards();
     if (SCR == SCR_DETAIL)
       detail_refresh_watched();
@@ -9815,6 +9827,19 @@ void player_tick(float dt) {
       hide_osd();
       if (SB_WEBOS)
         app_pointer_rest();
+    }
+    { /* CUSTOM_FORK: real-time Trakt live scrobble (start on play/resume, pause on pause) */
+      static int tkScrobbleOn;
+      static char tkScrobbleVid[80];
+      if (!P.isTrailer && !live_channel() && !P.downloadKey && dur() > 30 && r81_place_sure() && traktrows_available()) {
+        if (vs == VID_PLAYING && (!tkScrobbleOn || strcmp(tkScrobbleVid, P.vid) != 0)) {
+          tkScrobbleOn = 1;
+          snprintf(tkScrobbleVid, sizeof tkScrobbleVid, "%s", P.vid);
+          traktrows_scrobble("start", P.type, P.id, P.vid, (float)(video_time() * 100.0 / dur()));
+        } else if (vs == VID_PAUSED && tkScrobbleOn) {
+          tkScrobbleOn = 0;
+        }
+      }
     }
     if (vs == VID_PLAYING && now_() - P.lastSave >= 10) {
       save_progress(0);

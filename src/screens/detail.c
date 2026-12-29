@@ -771,6 +771,12 @@ static void toggle_watched_all(void) {
     lib_set_series_aired(l, js_arr(D.meta, "videos"), on); /* only what has aired */
   else
     lib_set_movie_watched(l, on);
+  /* CUSTOM_FORK: sync Mark as Watched / Unwatched directly to Trakt (30-day anti-duplicate guarded) */
+  {
+    char im[32];
+    if (traktrows_available() && imdb_of(im, sizeof im)[0])
+      traktrows_set_watched(is_series() ? "series" : "movie", im, NULL, on);
+  }
   app_refresh_boards();
   detail_refresh_watched();
 }
@@ -806,9 +812,16 @@ static int eye_ep(const char **lbl, const char **icon, float *w) {
   return 1;
 }
 /* CUSTOM_FORK: Native glass Trakt modals:
-   - Mode 0 (B_TRAKT): Fluid Half-Star Rating (0.5..5.0 = Trakt 1..10, auto-marks watched on Trakt + locally)
+   - Mode 0 (B_TRAKT): Disney-fluid pure-white Half-Star Rating (0.5..5.0 = Trakt 1..10, spring physics + starlight glints)
    - Mode 1 (B_LIB):   Trakt Watchlist & Personal Lists + "+ New Trakt list" (creates & adds immediately) */
 enum { TK_MODE_RATE = 0, TK_MODE_LISTS = 1 };
+typedef struct {
+  float v, vel, to;
+} TKSpring;
+typedef struct {
+  float x, y, vx, vy, life, maxLife, sz;
+} TKSpark;
+#define TK_MAX_SPARKS 28
 static struct {
   int open, mode, idx, rating, busy, listRemove; /* rating: 0..10 (half-star steps: 1=0.5 .. 10=5.0) */
   int creating;
@@ -816,23 +829,114 @@ static struct {
   Osk osk;
   char imdb[32];
   char type[16];
-  Tween openA, animRating;
-  Tween starPop[5], starGlow[5];
+  TKSpring openSp, ratingSp;
+  TKSpring starSc[5], starY[5];
+  Tween verdictA;
+  TKSpark sparks[TK_MAX_SPARKS];
 } TK;
 
+static void tk_spring_set(TKSpring *s, float val) {
+  s->v = s->to = val;
+  s->vel = 0;
+}
+static void tk_spring_step(TKSpring *s, float dt, float k, float c) {
+  if (dt > 0.033f)
+    dt = 0.033f;
+  float h = dt * 0.5f;
+  for (int sub = 0; sub < 2; sub++) {
+    float a = k * (s->to - s->v) - c * s->vel;
+    s->vel += a * h;
+    s->v += s->vel * h;
+  }
+}
+static void tk_spawn_sparks(int starIdx, int count) {
+  if (starIdx < 0 || starIdx >= 5)
+    return;
+  static unsigned seed = 1337;
+  for (int k = 0; k < count; k++) {
+    int slot = -1;
+    for (int j = 0; j < TK_MAX_SPARKS; j++)
+      if (TK.sparks[j].life <= 0) {
+        slot = j;
+        break;
+      }
+    if (slot < 0)
+      break;
+    seed = seed * 1664525u + 1013904223u;
+    float ang = ((float)(seed & 0xffff) / 65535.0f) * 6.2831853f;
+    seed = seed * 1664525u + 1013904223u;
+    float spd = 55.0f + ((float)(seed & 0xffff) / 65535.0f) * 85.0f;
+    seed = seed * 1664525u + 1013904223u;
+    float sz = 4.0f + ((float)(seed & 0xffff) / 65535.0f) * 5.0f;
+    TK.sparks[slot].x = (float)starIdx; /* store star index in x, offset in screen draw */
+    TK.sparks[slot].y = 0;
+    TK.sparks[slot].vx = cosf(ang) * spd;
+    TK.sparks[slot].vy = sinf(ang) * spd - 22.0f;
+    TK.sparks[slot].maxLife = 0.42f + (k % 3) * 0.08f;
+    TK.sparks[slot].life = TK.sparks[slot].maxLife;
+    TK.sparks[slot].sz = sz;
+  }
+}
 static void tk_sync_star_tweens(int snap) {
-  int activeStar = TK.rating > 0 ? (TK.rating - 1) / 2 : -1;
+  TK.ratingSp.to = (float)TK.rating;
+  for (int i = 0; i < 5; i++) {
+    TK.starSc[i].to = 1.0f;
+    TK.starY[i].to = 0.0f;
+  }
   if (snap) {
-    tween_set(&TK.animRating, (float)TK.rating);
+    tk_spring_set(&TK.ratingSp, (float)TK.rating);
     for (int i = 0; i < 5; i++) {
-      tween_set(&TK.starPop[i], i == activeStar ? 1.16f : 1.0f);
-      tween_set(&TK.starGlow[i], i == activeStar ? 1.0f : 0.0f);
+      tk_spring_set(&TK.starSc[i], 1.0f);
+      tk_spring_set(&TK.starY[i], 0.0f);
+    }
+    memset(TK.sparks, 0, sizeof TK.sparks);
+    tween_set(&TK.verdictA, 1.0f);
+  }
+}
+static void tk_set_rating(int nextRt) {
+  int prevRt = TK.rating;
+  if (nextRt == prevRt)
+    return;
+  TK.rating = nextRt;
+  TK.ratingSp.to = (float)nextRt;
+  tween_set(&TK.verdictA, 0.25f);
+  tween_to(&TK.verdictA, 1.0f, 0.20f, EASE_OUT);
+  if (nextRt > prevRt) {
+    int idx = (nextRt - 1) / 2;
+    if (idx >= 0 && idx < 5) {
+      int full = (nextRt % 2) == 0;
+      /* Disney squash-and-stretch scale pop + buoyant vertical hop */
+      TK.starSc[idx].vel += full ? 4.4f : 3.2f;
+      TK.starY[idx].vel -= full ? 165.0f : 115.0f;
+      /* Overlapping action: sympathetic micro-ripple on adjacent stars */
+      if (idx > 0) {
+        TK.starSc[idx - 1].vel += 1.15f;
+        TK.starY[idx - 1].vel -= 42.0f;
+      }
+      if (idx < 4) {
+        TK.starSc[idx + 1].vel += 0.95f;
+        TK.starY[idx + 1].vel -= 34.0f;
+      }
+      tk_spawn_sparks(idx, full ? 5 : 3);
+    }
+    /* Joyous 5-star cascade wave across all 5 stars! */
+    if (nextRt == 10) {
+      for (int i = 0; i < 5; i++) {
+        TK.starSc[i].vel += 1.6f + i * 0.45f;
+        TK.starY[i].vel -= 75.0f + i * 22.0f;
+        tk_spawn_sparks(i, 2);
+      }
+    }
+  } else if (nextRt > 0) {
+    int idx = (prevRt - 1) / 2;
+    if (idx >= 0 && idx < 5) {
+      TK.starSc[idx].vel -= 1.6f;
+      TK.starY[idx].vel += 48.0f;
     }
   } else {
-    tween_to(&TK.animRating, (float)TK.rating, 0.18f, EASE_OUT);
     for (int i = 0; i < 5; i++) {
-      tween_to(&TK.starPop[i], i == activeStar ? 1.16f : 1.0f, 0.20f, EASE_OUT);
-      tween_to(&TK.starGlow[i], i == activeStar ? 1.0f : 0.0f, 0.22f, EASE_OUT);
+      TK.starSc[i].vel -= 1.2f;
+      TK.starY[i].vel += 36.0f;
     }
   }
 }
@@ -953,9 +1057,16 @@ static void trakt_menu_open_mode(int mode) {
   TK.listRemove = 0;
   if (TK.rating <= 0 || TK.rating > 10)
     TK.rating = 8; /* default 4.0 / 5 */
-  tween_set(&TK.openA, 0.0f);
-  tween_to(&TK.openA, 1.0f, 0.20f, EASE_OUT);
+  tk_spring_set(&TK.openSp, 0.0f);
+  TK.openSp.to = 1.0f;
   tk_sync_star_tweens(1);
+  if (mode == TK_MODE_RATE) {
+    /* Subtle Disney welcome wave as the stars appear */
+    for (int i = 0; i < 5; i++) {
+      TK.starY[i].v = 10.0f + i * 3.0f;
+      TK.starSc[i].v = 0.88f;
+    }
+  }
   snprintf(TK.imdb, sizeof TK.imdb, "%s", im);
   snprintf(TK.type, sizeof TK.type, "%s", is_series() ? "series" : "movie");
   if (mode == TK_MODE_LISTS)
@@ -1026,16 +1137,13 @@ static void trakt_submit_list_row(int rowIdx) {
 
 static void h_tk_star_foc(int rt, int b) {
   (void)b;
-  if (TK.open && TK.mode == TK_MODE_RATE && TK.rating != rt) {
-    TK.rating = rt;
-    tk_sync_star_tweens(0);
-  }
+  if (TK.open && TK.mode == TK_MODE_RATE && TK.rating != rt)
+    tk_set_rating(rt);
 }
 static void h_tk_star_act(int rt, int b) {
   (void)b;
   if (TK.open && TK.mode == TK_MODE_RATE) {
-    TK.rating = rt;
-    tk_sync_star_tweens(0);
+    tk_set_rating(rt);
     trakt_submit_rate();
   }
 }
@@ -1092,12 +1200,10 @@ static int trakt_menu_key(int k) {
   }
   if (TK.mode == TK_MODE_RATE) {
     if (k == K_LEFT) {
-      TK.rating = TK.rating > 0 ? TK.rating - 1 : 10;
-      tk_sync_star_tweens(0);
+      tk_set_rating(TK.rating > 0 ? TK.rating - 1 : 10);
       sound_focus();
     } else if (k == K_RIGHT) {
-      TK.rating = TK.rating < 10 ? TK.rating + 1 : 0;
-      tk_sync_star_tweens(0);
+      tk_set_rating(TK.rating < 10 ? TK.rating + 1 : 0);
       sound_focus();
     } else if (k == K_OK) {
       trakt_submit_rate();
@@ -1188,27 +1294,114 @@ static void trakt_menu_draw(void) {
     return;
   }
 
-  /* Shared frosted-obsidian glass header for both Rating and Lists modals */
-  float oa = TK.openA.v > 0.01f ? TK.openA.v : 0.01f;
-  float mw = TK.mode == TK_MODE_RATE ? 600.0f : 680.0f;
-  float pad = 32.0f, hdrH = 82.0f;
-  float mh;
+  /* Shared frosted-obsidian glass backdrop + spring entrance */
+  float oa = clampf(TK.openSp.v, 0.01f, 1.0f);
+  float msc = 0.94f + 0.06f * TK.openSp.v;
+
+  if (TK.mode == TK_MODE_RATE) {
+    /* Ultra-clean minimalist cinema rating modal — pure white stars, Disney spring physics, zero halos/blobs */
+    float mw = 560.0f, mh = 304.0f, pad = 34.0f;
+    float mx = SB_W * 0.5f - mw * 0.5f, my = SB_H * 0.5f - mh * 0.5f;
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(190 * oa)));
+    hit_shield(0, 0, SB_W, SB_H);
+    gfx_opacity_push(oa);
+    gfx_scale_push(msc, msc, SB_W * 0.5f, SB_H * 0.5f);
+    gfx_shadow(mx, my + 24, mw, mh, 28, 72, BLACK_A(225));
+    gfx_rrect(mx, my, mw, mh, 28, RGBA(11, 12, 17, 244));
+    gfx_rrect_v(mx, my, mw, 96, 28, WHITE_A(10), WHITE_A(0));
+    gfx_ring(mx, my, mw, mh, 28, 1.0f, WHITE_A(26));
+
+    /* Quiet centered eyebrow + title */
+    char eye[64];
+    snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s", is_series() ? T("Series") : T("Movie"));
+    text_draw(eye, SB_W * 0.5f, my + 28.0f, 13, 700, WHITE_A(115), 1.6f, mw - 64.0f, ALIGN_CENTER);
+    text_draw(mname(), SB_W * 0.5f, my + 50.0f, 26, 700, WHITE_A(248), -0.4f, mw - 68.0f, ALIGN_CENTER);
+
+    /* Floating pure-white 5-star stage (ZERO circles/blobs behind stars!) */
+    float starSz = 56.0f, starGap = 24.0f;
+    float starsW = 5 * starSz + 4 * starGap;
+    float stx0 = SB_W * 0.5f - starsW * 0.5f;
+    float sty0 = my + 110.0f;
+    float ar = TK.ratingSp.v;
+
+    /* Subtle pure-white starlight glints */
+    for (int j = 0; j < TK_MAX_SPARKS; j++) {
+      TKSpark *sp = &TK.sparks[j];
+      if (sp->life <= 0)
+        continue;
+      float k = sp->life / sp->maxLife;
+      float t = 1.0f - k;
+      float ease = 1.0f - (1.0f - t) * (1.0f - t);
+      float baseX = stx0 + sp->x * (starSz + starGap) + starSz * 0.5f;
+      float baseY = sty0 + starSz * 0.5f;
+      float px = baseX + sp->vx * ease * 0.42f;
+      float py = baseY + sp->vy * ease * 0.42f;
+      float s = sp->sz * (0.4f + 0.6f * k);
+      int alpha = (int)(225.0f * k * k);
+      if (alpha > 2) {
+        uint32_t col = WHITE_A(alpha);
+        gfx_rrect(px - s * 0.5f, py - 0.9f, s, 1.8f, 0.9f, col);
+        gfx_rrect(px - 0.9f, py - s * 0.5f, 1.8f, s, 0.9f, col);
+      }
+    }
+
+    for (int i = 0; i < 5; i++) {
+      float cx = stx0 + i * (starSz + starGap);
+      float cy = sty0 + TK.starY[i].v;
+      float sc = clampf(TK.starSc[i].v, 0.72f, 1.45f);
+      gfx_scale_push(sc, sc, cx + starSz * 0.5f, cy + starSz * 0.5f);
+      /* Ultra-delicate frosted white silhouette for unfilled portion */
+      icon_draw("g_star", cx, cy, starSz, WHITE_A(40));
+      /* Smooth liquid pure-white fill (0.0 -> 0.5 -> 1.0) via clip */
+      float fill = clampf((ar - (float)i * 2.0f) * 0.5f, 0.0f, 1.0f);
+      if (fill >= 0.992f) {
+        icon_draw("lt_star", cx, cy, starSz, WHITE_A(255));
+      } else if (fill > 0.008f) {
+        gfx_clip_push(cx, cy - 8.0f, starSz * fill, starSz + 16.0f);
+        icon_draw("lt_star", cx, cy, starSz, WHITE_A(255));
+        gfx_clip_pop();
+      }
+      gfx_scale_pop();
+      /* Left half (i*2 + 1) and right half (i*2 + 2) pointer targets */
+      hit_add(cx - 6.0f, sty0 - 10.0f, starSz * 0.5f + 6.0f, starSz + 20.0f, h_tk_star_foc, h_tk_star_act,
+              i * 2 + 1, 0);
+      hit_add(cx + starSz * 0.5f, sty0 - 10.0f, starSz * 0.5f + 6.0f, starSz + 20.0f, h_tk_star_foc, h_tk_star_act,
+              i * 2 + 2, 0);
+    }
+
+    /* Clean monochrome score & verdict with smooth crossfade */
+    float va = clampf(TK.verdictA.v, 0.0f, 1.0f);
+    gfx_opacity_push(va);
+    char vline[128];
+    if (TK.rating > 0)
+      snprintf(vline, sizeof vline, "%.1f / 5   \xc2\xb7   %s", (float)TK.rating * 0.5f, star_verdict(TK.rating));
+    else
+      snprintf(vline, sizeof vline, "%s", star_verdict(0));
+    text_draw(vline, SB_W * 0.5f, sty0 + starSz + 30.0f, 22, 600,
+              TK.rating > 0 ? WHITE_A(245) : WHITE_A(160), 0.1f, mw - pad * 2, ALIGN_CENTER);
+    gfx_opacity_pop();
+
+    /* Quiet bottom micro hint */
+    text_draw(T("Left / Right in half-star steps  \xc2\xb7  OK rates & marks as watched"), SB_W * 0.5f, my + mh - 36.0f,
+              14, 500, WHITE_A(92), 0.1f, mw - 40.0f, ALIGN_CENTER);
+    gfx_scale_pop();
+    gfx_opacity_pop();
+    return;
+  }
+
+  /* TK_MODE_LISTS: Watchlist + Create New Trakt List + Personal Lists */
+  float mw = 680.0f, pad = 32.0f, hdrH = 82.0f;
   int rows = trakt_lists_rows();
   int visRows = rows > 7 ? 7 : rows;
   float rh = 60, rgap = 10;
-  if (TK.mode == TK_MODE_RATE) {
-    mh = 352.0f;
-  } else {
-    mh = pad + hdrH + 26 + visRows * (rh + rgap) + 50;
-    if (mh > SB_H - 90)
-      mh = SB_H - 90;
-  }
+  float mh = pad + hdrH + 26 + visRows * (rh + rgap) + 50;
+  if (mh > SB_H - 90)
+    mh = SB_H - 90;
   float mx = SB_W / 2 - mw / 2, my = SB_H / 2 - mh / 2;
 
   gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(185 * oa)));
   hit_shield(0, 0, SB_W, SB_H);
   gfx_opacity_push(oa);
-  float msc = 0.94f + 0.06f * oa;
   gfx_scale_push(msc, msc, SB_W / 2, SB_H / 2);
   gfx_shadow(mx, my + 18, mw, mh, 28, 64, BLACK_A(215));
   gfx_rrect(mx, my, mw, mh, 28, RGBA(15, 16, 23, 248));
@@ -1227,68 +1420,11 @@ static void trakt_menu_draw(void) {
   gfx_rrect(tx, hy + 1, 76, 22, 11, RGBA(237, 28, 36, 220));
   text_draw("TRAKT", tx + 38, hy + 3, 12, 800, WHITE_A(255), 0.9f, 0, ALIGN_CENTER);
   text_draw(mname(), tx, hy + 28, 26, 700, WHITE_A(250), -0.4f, tw, ALIGN_LEFT);
-  text_draw(TK.mode == TK_MODE_RATE ? (is_series() ? T("Series") : T("Movie")) : T("Save to your Trakt lists"),
-            tx, hy + 59, 17, 500, WHITE_A(140), 0, tw, ALIGN_LEFT);
+  text_draw(T("Save to your Trakt lists"), tx, hy + 59, 17, 500, WHITE_A(140), 0, tw, ALIGN_LEFT);
 
   float sx = mx + pad, sw = mw - pad * 2;
   gfx_rect(sx, hy + hdrH + 6, sw, 1, WHITE_A(18));
   float sy = hy + hdrH + 22;
-
-  if (TK.mode == TK_MODE_RATE) {
-    /* Ultra-clean floating 5-star stage with fluid half-star wipe & spring pop */
-    float starSz = 54.0f, starGap = 24.0f;
-    float starsW = 5 * starSz + 4 * starGap;
-    float stx0 = sx + sw / 2 - starsW / 2, sty = sy + 14.0f;
-    float ar = TK.animRating.v;
-    for (int i = 0; i < 5; i++) {
-      float cx = stx0 + i * (starSz + starGap);
-      float glow = TK.starGlow[i].v;
-      float pop = TK.starPop[i].v > 0.5f ? TK.starPop[i].v : 1.0f;
-      if (glow > 0.01f) {
-        float gr = starSz + 26.0f;
-        gfx_rrect(cx - 13.0f, sty - 13.0f, gr, gr, gr * 0.5f, RGBA(245, 197, 24, (int)(36.0f * glow)));
-      }
-      gfx_scale_push(pop, pop, cx + starSz * 0.5f, sty + starSz * 0.5f);
-      /* Delicate outline base star */
-      icon_draw("g_star", cx, sty, starSz, WHITE_A(68));
-      /* Smoothly animated gold fill (0.0 -> 0.5 -> 1.0) via clip */
-      float fill = clampf((ar - (float)i * 2.0f) * 0.5f, 0.0f, 1.0f);
-      if (fill >= 0.99f) {
-        icon_draw("lt_star", cx, sty, starSz, gold);
-      } else if (fill > 0.01f) {
-        gfx_clip_push(cx, sty - 6.0f, starSz * fill, starSz + 12.0f);
-        icon_draw("lt_star", cx, sty, starSz, gold);
-        gfx_clip_pop();
-      }
-      gfx_scale_pop();
-      /* Left half (i*2 + 1) and right half (i*2 + 2) pointer targets */
-      hit_add(cx - 6.0f, sty - 8.0f, starSz * 0.5f + 6.0f, starSz + 16.0f, h_tk_star_foc, h_tk_star_act, i * 2 + 1, 0);
-      hit_add(cx + starSz * 0.5f, sty - 8.0f, starSz * 0.5f + 6.0f, starSz + 16.0f, h_tk_star_foc, h_tk_star_act,
-              i * 2 + 2, 0);
-    }
-
-    /* Crisp score & verdict readout */
-    char vline[128];
-    if (TK.rating > 0)
-      snprintf(vline, sizeof vline, "%.1f / 5  \xc2\xb7  %s", (float)TK.rating * 0.5f, star_verdict(TK.rating));
-    else
-      snprintf(vline, sizeof vline, "%s", star_verdict(0));
-    text_draw(vline, sx + sw / 2, sty + starSz + 26.0f, 23, 700, TK.rating > 0 ? gold : WHITE_A(195), 0, sw - 20,
-              ALIGN_CENTER);
-
-    /* Minimal fluid progress track (0..5 in half-star increments) */
-    float barW = 200.0f, barH = 4.0f, barX = sx + sw / 2 - barW / 2, barY = sty + starSz + 66.0f;
-    gfx_rrect(barX, barY, barW, barH, 2.0f, WHITE_A(28));
-    float frac = clampf(ar / 10.0f, 0.0f, 1.0f);
-    if (frac > 0.005f)
-      gfx_rrect(barX, barY, barW * frac, barH, 2.0f, gold);
-
-    text_draw(T("Left / Right in half-star steps  \xc2\xb7  OK rates & marks as watched"), sx + sw / 2, my + mh - 36.0f,
-              15, 500, WHITE_A(130), 0, sw - 16, ALIGN_CENTER);
-    gfx_scale_pop();
-    gfx_opacity_pop();
-    return;
-  }
 
   /* TK_MODE_LISTS: Watchlist + Create New Trakt List + Personal Lists */
   if (TK.idx >= rows)
@@ -1397,7 +1533,11 @@ static void btn_act(int kind) {
     Item ep;
     if (revpanel_page_episode(&ep)) {
       sound_play(SND_TOGGLE);
+      int was = lib_is_marked_watched(&ep);
       lib_toggle_watched(&ep, js_arr(D.meta, "videos"));
+      char im[32];
+      if (traktrows_available() && imdb_of(im, sizeof im)[0])
+        traktrows_set_watched("series", im, ep.videoId, !was);
       app_refresh_boards();
       detail_refresh_watched();
     } else
@@ -2522,10 +2662,14 @@ static int key_in(int k) {
     if (fi) {
       Item it = *fi;
       sound_play(SND_TOGGLE);
+      int was = lib_is_marked_watched(&it);
       lib_toggle_watched(&it, js_arr(D.meta, "videos"));
+      char im[32];
+      if (traktrows_available() && imdb_of(im, sizeof im)[0])
+        traktrows_set_watched("series", im, it.videoId, !was);
       app_refresh_boards();
       detail_refresh_watched();
-      toast(T(lib_is_marked_watched(&it) ? "Marked as watched" : "Marked as unwatched"), 1800, NULL);
+      toast(T(!was ? "Marked as watched" : "Marked as unwatched"), 1800, NULL);
     }
     return 1;
   } /* the yellow or blue key: this episode watched, or not */
@@ -2553,13 +2697,17 @@ static int key_in(int k) {
   return 1;
 }
 static void tick(float dt) {
-  if (TK.open) { /* CUSTOM_FORK: fluid Trakt modal & half-star animations */
-    tween_tick(&TK.openA, dt);
-    tween_tick(&TK.animRating, dt);
+  if (TK.open) { /* CUSTOM_FORK: Disney damped spring physics + starlight glints */
+    tk_spring_step(&TK.openSp, dt, 260.0f, 24.0f);
+    tk_spring_step(&TK.ratingSp, dt, 260.0f, 24.0f);
     for (int i = 0; i < 5; i++) {
-      tween_tick(&TK.starPop[i], dt);
-      tween_tick(&TK.starGlow[i], dt);
+      tk_spring_step(&TK.starSc[i], dt, 340.0f, 15.0f);
+      tk_spring_step(&TK.starY[i], dt, 300.0f, 16.0f);
     }
+    tween_tick(&TK.verdictA, dt);
+    for (int j = 0; j < TK_MAX_SPARKS; j++)
+      if (TK.sparks[j].life > 0)
+        TK.sparks[j].life -= dt;
     if (TK.creating)
       osk_tick(&TK.osk, dt);
   }

@@ -34,7 +34,11 @@ int traktrows_show_paused_video(const char *imdb, char *outVid, size_t cap, floa
 int traktrows_show_next_video(const char *imdb, char *outVid, size_t cap);
 int traktrows_ep_watched(const char *imdb, int season, int episode);
 int traktrows_movie_watched(const char *imdb);
+int traktrows_recently_watched(const char *imdb, int isSeries, int season, int episode); /* 1 if watched < 30 days ago */
+void traktrows_record_watched_now(const char *imdb, int isSeries, int season, int episode);
 void traktrows_mark_ep_watched_local(const char *imdb, int season, int episode, int watched);
+void traktrows_set_watched(const char *type, const char *imdb, const char *videoId, int watched);
+void traktrows_scrobble(const char *action, const char *type, const char *imdb, const char *videoId, float progressPct);
 void traktrows_scrobble_pause(const char *type, const char *imdb, const char *videoId, float progressPct);
 
 #endif

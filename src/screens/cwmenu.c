@@ -17,6 +17,7 @@
 #include "screens/sheet.h"
 #include "screens/streams.h"
 #include "core/app.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: sync Mark as Watched/Unwatched to Trakt */
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/json.h"
@@ -118,7 +119,11 @@ static void drop(int a) {
 }
 static void toggle_watched(const Item *held, const cJSON *m) {
   Item it = *held;
+  int was = lib_is_marked_watched(&it);
   lib_toggle_watched(&it, js_arr(m, "videos"));
+  /* CUSTOM_FORK: sync Mark as Watched/Unwatched directly to Trakt (with 30-day anti-duplicate protection) */
+  if (traktrows_available())
+    traktrows_set_watched(it.type, it.id, it.videoId[0] ? it.videoId : NULL, !was);
   app_refresh_boards();
   if (SCR == SCR_DETAIL)
     detail_refresh_watched();
