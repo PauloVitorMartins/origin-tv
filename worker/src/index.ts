@@ -205,17 +205,20 @@ async function maybeRefreshTraktState(
     return st;
   }
   try {
-    const body: Record<string, string> = {
-      refresh_token: g.refresh,
-      client_id: cfg.trakt.client_id,
-      grant_type: "refresh_token",
-      redirect_uri: redirectUri,
-    };
-    if (cfg.trakt.client_secret) body.client_secret = cfg.trakt.client_secret;
+    const form = new URLSearchParams();
+    form.set("refresh_token", g.refresh);
+    form.set("client_id", cfg.trakt.client_id);
+    form.set("grant_type", "refresh_token");
+    form.set("redirect_uri", redirectUri);
+    if (cfg.trakt.client_secret) form.set("client_secret", cfg.trakt.client_secret);
     const tr = await fetch("https://auth.trakt.tv/oauth/token", {
       method: "POST",
-      headers: { "content-type": "application/json", "user-agent": "CinePaulo-CloudSync/1.0" },
-      body: JSON.stringify(body),
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "application/json",
+        "user-agent": "CinePaulo-CloudSync/1.0",
+      },
+      body: form.toString(),
     });
     if (!tr.ok) return st;
     const tok = (await tr.json().catch(() => ({}))) as {
@@ -630,8 +633,12 @@ function renderPanelHtml(repo: string): string {
       </div>
       <p class="sub" style="margin:8px 0 0;font-size:12px">
         O <b>Client ID</b> identifica apenas o app <b>CinePaulo</b> (usando <b>PKCE</b>, sem Client Secret).
-        O login pessoal do Trakt de cada pessoa fica <b>100% separado</b> — clique em <b>Conectar Trakt deste perfil</b> nos cards acima e todas as TVs já recebem logado (e renovado automaticamente)!
+        O login pessoal do Trakt de cada pessoa fica <b>100% separado</b> — clique em <b>Conectar Trakt deste perfil</b> nos cards acima (ou escaneie o QR de 1 toque na TV) e todas as TVs já recebem logado e renovado automaticamente!
       </p>
+      <div class="trakt-box" style="margin-top:10px;font-size:12px;color:#fde68a;border-color:#5b4a1f;background:#1b170b">
+        <b>Importante para perfis de outras pessoas da família:</b> apps novos do Trakt começam em modo <i>Development</i> (que aceita o criador + <b>até 16 testadores</b>).
+        Se aparecer <i>"este app ainda está em desenvolvimento"</i> ao logar com a conta de outro familiar, abra <a href="https://trakt.tv/oauth/applications" target="_blank" style="color:#fff;text-decoration:underline">trakt.tv/oauth/applications</a> na conta criadora, clique no seu app e adicione o <b>username do Trakt</b> de cada familiar na aba <b>Testers</b>!
+      </div>
       <div style="margin-top:16px">
         <button onclick="saveAll()">Salvar tudo na nuvem</button>
       </div>
@@ -1105,36 +1112,61 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
 
     // Trakt PKCE OAuth Callback: GET /api/trakt/callback?code=...&state=...
     if (request.method === "GET" && path === "/api/trakt/callback") {
+      const oauthErr = url.searchParams.get("error") || "";
+      const oauthDesc = url.searchParams.get("error_description") || "";
       const code = url.searchParams.get("code") || "";
       const state = url.searchParams.get("state") || "";
-      if (!code || !state) {
-        return Response.redirect(`${url.origin}/?trakt=err&m=missing_code`, 302);
+      const pkceRaw = state ? await storeGet(env, `pkce:${state}`) : null;
+      const pkce = pkceRaw
+        ? (JSON.parse(pkceRaw) as { pid: string; verifier: string; redirectUri: string; fromTv?: boolean })
+        : null;
+
+      const fail = (msg: string) => {
+        if (pkce?.fromTv) {
+          const safe = msg.replace(/[<>&"]/g, "");
+          return new Response(
+            `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CinePaulo · Erro no Trakt</title></head><body style="margin:0;background:radial-gradient(circle at 50% 0%,#261419 0%,#09090b 65%);color:#f4f4f7;font:16px/1.5 -apple-system,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center"><div style="max-width:440px;background:#111219;border:1px solid rgba(255,255,255,.14);border-radius:24px;padding:32px 24px"><div style="width:60px;height:60px;border-radius:30px;background:#ef4444;color:#fff;font-size:30px;font-weight:800;display:flex;align-items:center;justify-content:center;margin:0 auto 16px">!</div><h1 style="margin:0 0 10px;font-size:22px">Não foi possível conectar o Trakt</h1><p style="margin:0 0 14px;color:#fca5a5;font-size:14px">${safe}</p><p style="margin:0;color:#9898a6;font-size:13px">Se o Trakt disser que o app está em desenvolvimento, adicione o username desta conta em <b>Testers</b> em <a href="https://trakt.tv/oauth/applications" style="color:#fff">trakt.tv/oauth/applications</a> (até 16 pessoas) e tente novamente.</p></div></body></html>`,
+            { status: 400, headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+        return Response.redirect(`${url.origin}/?trakt=err&m=${encodeURIComponent(msg)}`, 302);
+      };
+
+      if (oauthErr) {
+        if (state) await storeDel(env, `pkce:${state}`);
+        return fail(oauthDesc ? `${oauthErr}: ${oauthDesc}` : oauthErr);
       }
-      const pkceRaw = await storeGet(env, `pkce:${state}`);
-      if (!pkceRaw) {
-        return Response.redirect(`${url.origin}/?trakt=err&m=session_expired`, 302);
+      if (!code || !state) {
+        return fail("missing_code");
+      }
+      if (!pkce) {
+        return fail("Sessão expirada — tente clicar em Conectar Trakt novamente");
       }
       await storeDel(env, `pkce:${state}`);
-      const pkce = JSON.parse(pkceRaw) as { pid: string; verifier: string; redirectUri: string };
       const cfg = await getConfig(env);
       if (!cfg.trakt?.client_id) {
-        return Response.redirect(`${url.origin}/?trakt=err&m=no_client_id`, 302);
+        return fail("no_client_id");
       }
-      const tokenBody: Record<string, string> = {
-        code,
-        client_id: cfg.trakt.client_id,
-        redirect_uri: pkce.redirectUri,
-        grant_type: "authorization_code",
-        code_verifier: pkce.verifier,
-      };
-      if (cfg.trakt.client_secret) tokenBody.client_secret = cfg.trakt.client_secret;
+      const form = new URLSearchParams();
+      form.set("code", code);
+      form.set("client_id", cfg.trakt.client_id);
+      form.set("redirect_uri", pkce.redirectUri);
+      form.set("grant_type", "authorization_code");
+      form.set("code_verifier", pkce.verifier);
+      if (cfg.trakt.client_secret) form.set("client_secret", cfg.trakt.client_secret);
       const tr = await fetch("https://auth.trakt.tv/oauth/token", {
         method: "POST",
-        headers: { "content-type": "application/json", "user-agent": "CinePaulo-CloudSync/1.0" },
-        body: JSON.stringify(tokenBody),
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          accept: "application/json",
+          "user-agent": "CinePaulo-CloudSync/1.0",
+        },
+        body: form.toString(),
       });
       if (!tr.ok) {
-        return Response.redirect(`${url.origin}/?trakt=err&m=token_http_${tr.status}`, 302);
+        const errBody = (await tr.json().catch(() => ({}))) as { error?: string; error_description?: string };
+        const detail = errBody.error_description || errBody.error || `HTTP ${tr.status}`;
+        return fail(`token_http_${tr.status} (${detail})`);
       }
       const tok = (await tr.json().catch(() => ({}))) as {
         access_token?: string;
