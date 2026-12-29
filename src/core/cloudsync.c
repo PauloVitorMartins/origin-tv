@@ -196,9 +196,18 @@ static void apply_remote_profiles(const cJSON *arr) {
   if (count > 0) {
     store_set_node("spProfiles", out);
     sp_apply_local_order(); /* CUSTOM_FORK: keep this TV's local profile order intact */
-    if (sp_current() <= 0) {
+    /* Verify sp_current() still exists in the remote profile list; otherwise switch to first profile */
+    int cur = sp_current(), curExists = 0;
+    const cJSON *listNode = store_node("spProfiles"), *pItem;
+    cJSON_ArrayForEach(pItem, listNode) {
+      if ((int)js_num(pItem, "i", 0) == cur && cur > 0) {
+        curExists = 1;
+        break;
+      }
+    }
+    if (!curExists) {
       char buf[16];
-      snprintf(buf, sizeof buf, "%d", (int)js_num(cJSON_GetArrayItem(store_node("spProfiles"), 0), "i", 1));
+      snprintf(buf, sizeof buf, "%d", (int)js_num(cJSON_GetArrayItem(listNode, 0), "i", 1));
       store_set("spProfile", buf);
     }
   } else {
@@ -220,10 +229,12 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
   double localTs = atof(store_get(tsKey, "0"));
   const cJSON *wh = cJSON_GetObjectItemCaseSensitive(st, "watchHistoryGrant");
   const cJSON *curWh = store_node("watchHistoryGrant");
-  /* CUSTOM_FORK: Always recover/refresh a valid remote Trakt token even if localTs >= remoteTs! */
+  /* CUSTOM_FORK: Recover a missing local Trakt token, or adopt a strictly newer remote token (by expires) */
   int forceTraktHeal =
       grant_is_trakt(wh) &&
-      (!grant_is_trakt(curWh) || strcmp(js_str(wh, "token", ""), js_str(curWh, "token", "")) != 0);
+      (!grant_is_trakt(curWh) ||
+       (strcmp(js_str(wh, "token", ""), js_str(curWh, "token", "")) != 0 &&
+        js_num(wh, "expires", 0) > js_num(curWh, "expires", 0)));
   if (remoteTs <= localTs && !forceTraktHeal)
     return;
 
@@ -392,18 +403,35 @@ void cloudsync_pull_now(int manual) {
   snprintf(url, sizeof url, "%s/api/state", base);
   snprintf(hdr, sizeof hdr, "Authorization: Bearer %s", store_get("cloudSyncToken", ""));
   CS.pulling = 1;
-  net_get_hdr(url, hdr, on_pull_done, (void *)(intptr_t)manual);
+  if (!net_get_hdr(url, hdr, on_pull_done, (void *)(intptr_t)manual))
+    CS.pulling = 0;
 }
+
+typedef struct {
+  int profileId;
+  unsigned long long hash;
+  double nowSec;
+} PushCtx;
 
 static void on_push_done(int status, const unsigned char *body, size_t len, void *ud) {
   (void)body;
   (void)len;
-  (void)ud;
+  PushCtx *ctx = (PushCtx *)ud;
   if (CS.pushing > 0)
     CS.pushing--;
   CS.lastPush = SDL_GetTicks();
-  if (status >= 200 && status < 300)
+  if (status >= 200 && status < 300) {
+    if (ctx && ctx->profileId >= 1 && ctx->profileId <= SP_MAX && ctx->hash != 0) {
+      CS.lastPushHash[ctx->profileId] = ctx->hash;
+      char tsKey[32], tsBuf[32];
+      snprintf(tsKey, sizeof tsKey, "csProfTs_%d", ctx->profileId);
+      snprintf(tsBuf, sizeof tsBuf, "%.0f", ctx->nowSec);
+      store_set(tsKey, tsBuf);
+      CS.lastSerial = store_serial();
+    }
     snprintf(CS.status, sizeof CS.status, "Synced (%d profiles)", sp_count());
+  }
+  free(ctx);
 }
 
 static void push_profile(int profileId, int force) {
@@ -493,7 +521,7 @@ static void push_profile(int profileId, int force) {
   char *hashJson = cJSON_PrintUnformatted(payload);
   unsigned long long h = hashJson ? fnv1a_64(hashJson) : 0;
   free(hashJson);
-  if (profileId >= 1 && profileId <= SP_MAX && h != 0 && CS.lastPushHash[profileId] == h) {
+  if (!force && profileId >= 1 && profileId <= SP_MAX && h != 0 && CS.lastPushHash[profileId] == h) {
     cJSON_Delete(payload);
     return;
   }
@@ -505,13 +533,12 @@ static void push_profile(int profileId, int force) {
   if (!json)
     return;
 
-  if (profileId >= 1 && profileId <= SP_MAX && h != 0)
-    CS.lastPushHash[profileId] = h;
-
-  char tsKey[32], tsBuf[32];
-  snprintf(tsKey, sizeof tsKey, "csProfTs_%d", profileId);
-  snprintf(tsBuf, sizeof tsBuf, "%.0f", nowSec);
-  store_set(tsKey, tsBuf);
+  PushCtx *ctx = malloc(sizeof *ctx);
+  if (ctx) {
+    ctx->profileId = profileId;
+    ctx->hash = h;
+    ctx->nowSec = nowSec;
+  }
 
   char base[320], url[420], hdr[384];
   trim_url(base, sizeof base, store_get("cloudSyncUrl", ""));
@@ -519,7 +546,11 @@ static void push_profile(int profileId, int force) {
   snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\nContent-Type: application/json",
            store_get("cloudSyncToken", ""));
   CS.pushing++;
-  net_send("PUT", url, hdr, json, strlen(json), 15000, on_push_done, NULL);
+  if (!net_send("PUT", url, hdr, json, strlen(json), 15000, on_push_done, ctx)) {
+    if (CS.pushing > 0)
+      CS.pushing--;
+    free(ctx);
+  }
   free(json);
 }
 
@@ -620,19 +651,42 @@ void cloudsync_configure(const char *input, void (*done)(int ok, const char *msg
     return;
   }
 
-  /* Short pairing code: exchange at POST /api/pair */
-  char url[400], body[256];
+  /* Short pairing code: exchange at POST /api/pair (JSON-escaped via cJSON) */
+  char url[400];
   snprintf(url, sizeof url, "%s/api/pair", base);
-  snprintf(body, sizeof body, "{\"code\":\"%s\"}", code);
+  cJSON *req = cJSON_CreateObject();
+  cJSON_AddStringToObject(req, "code", code);
+  char *body = cJSON_PrintUnformatted(req);
+  cJSON_Delete(req);
+  if (!body) {
+    if (done)
+      done(0, "Out of memory");
+    return;
+  }
+  char *baseCopy = strdup(base);
   CS.pairing = 1;
   CS.pairCb = done;
-  net_post_json(url, body, on_pair_done, strdup(base));
+  if (!net_post_json(url, body, on_pair_done, baseCopy)) {
+    CS.pairing = 0;
+    CS.pairCb = NULL;
+    free(baseCopy);
+    free(body);
+    if (done)
+      done(0, "Network request failed");
+    return;
+  }
+  free(body);
 }
 
 void cloudsync_disconnect(void) {
   store_remove("cloudSyncUrl");
   store_remove("cloudSyncToken");
   CS.status[0] = 0;
+  CS.pulledOnce = 0;
+  CS.dirtyAt = 0;
+  CS.lastPull = 0;
+  CS.repull = 0;
+  memset(CS.lastPushHash, 0, sizeof CS.lastPushHash);
 }
 
 void cloudsync_init(void) {

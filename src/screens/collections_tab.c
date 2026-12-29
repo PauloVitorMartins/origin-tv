@@ -64,6 +64,8 @@ static struct {
   char draft[64];
   Osk osk;
   unsigned tmdbReq;
+  unsigned searchGen;
+  unsigned detGen;
   ItemList tmdbHits;
   int tmdbLoading;
 
@@ -227,7 +229,11 @@ static void refresh_det_progress(void) {
 }
 
 static void on_tmdb_search(ItemList *list, void *ud) {
-  (void)ud;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != C.searchGen) {
+    itemlist_free(list);
+    return;
+  }
   C.tmdbLoading = 0;
   C.tmdbReq = 0;
   itemlist_clear(&C.tmdbHits);
@@ -240,7 +246,11 @@ static void on_tmdb_search(ItemList *list, void *ud) {
 }
 
 static void on_tmdb_open(ItemList *list, void *ud) {
-  (void)ud;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != C.detGen || C.viewMode != 1) {
+    itemlist_free(list);
+    return;
+  }
   C.detLoading = 0;
   C.nItems = 0;
   if (list) {
@@ -267,6 +277,7 @@ static void open_card(int idx) {
   C.itemIdx = 0;
   C.nItems = 0;
   C.detLoading = 0;
+  C.detGen++;
   snprintf(C.openName, sizeof C.openName, "%s", cc->name);
   snprintf(C.openSub, sizeof C.openSub, "%s", cc->subtitle);
   orbs_push(&C.orbs, ORB_OK, 0.45f);
@@ -294,7 +305,7 @@ static void open_card(int idx) {
     det_ensure_visible(1);
   } else if (cc->isTmdb && cc->tmdbId > 0) {
     C.detLoading = 1;
-    tmcol_open(cc->tmdbId, i18n_lang(), on_tmdb_open, NULL);
+    tmcol_open(cc->tmdbId, i18n_lang(), on_tmdb_open, (void *)(uintptr_t)C.detGen);
   }
 }
 
@@ -333,15 +344,18 @@ static void apply_search_query(const char *q) {
     net_cancel_queued(C.tmdbReq);
     C.tmdbReq = 0;
   }
+  C.searchGen++;
   itemlist_clear(&C.tmdbHits);
   C.tmdbLoading = 0;
   snprintf(C.query, sizeof C.query, "%s", q ? q : "");
   size_t len = strlen(C.query);
   while (len && C.query[len - 1] == ' ')
     C.query[--len] = 0;
+  if (!C.query[0] && C.barIdx > 5)
+    C.barIdx = 5;
   if (C.query[0] && tmdb_has_key()) {
     C.tmdbLoading = 1;
-    C.tmdbReq = tmcol_search(C.query, i18n_lang(), on_tmdb_search, NULL);
+    C.tmdbReq = tmcol_search(C.query, i18n_lang(), on_tmdb_search, (void *)(uintptr_t)C.searchGen);
     if (!C.tmdbReq)
       C.tmdbLoading = 0;
   }
@@ -588,7 +602,7 @@ static int key(int k) {
         C.itemIdx += COL_DET_COLS;
         det_ensure_visible(0);
         sound_focus();
-      } else if (C.itemIdx < C.nItems - 1) {
+      } else if ((r + 1) * COL_DET_COLS < C.nItems) {
         C.itemIdx = C.nItems - 1;
         det_ensure_visible(0);
         sound_focus();
@@ -675,7 +689,7 @@ static int key(int k) {
       C.cardIdx += COL_HUB_COLS;
       hub_ensure_visible(0);
       sound_focus();
-    } else if (C.cardIdx < C.nCards - 1) {
+    } else if ((r + 1) * COL_HUB_COLS < C.nCards) {
       C.cardIdx = C.nCards - 1;
       hub_ensure_visible(0);
       sound_focus();
@@ -724,14 +738,14 @@ static void tick(float dt) {
   C.progAnim += (wantP - C.progAnim) * fminf(1.0f, dt * 6.0f);
 }
 
-static void h_hbar_foc(int i, int b) { (void)b; topNav.active = 0; C.zone = 0; C.barIdx = i; }
-static void h_hbar_act(int i, int b) { (void)b; topNav.active = 0; C.zone = 0; activate_hub_bar(i); }
-static void h_card_foc(int i, int b) { (void)b; topNav.active = 0; C.zone = 1; C.cardIdx = i; hub_ensure_visible(0); }
-static void h_card_act(int i, int b) { (void)b; topNav.active = 0; C.zone = 1; open_card(i); }
-static void h_dbar_foc(int i, int b) { (void)b; topNav.active = 0; C.zone = 0; C.barIdx = i; }
+static void h_hbar_foc(int i, int b) { (void)b; topnav_leave(); C.zone = 0; C.barIdx = i; }
+static void h_hbar_act(int i, int b) { (void)b; topnav_leave(); C.zone = 0; activate_hub_bar(i); }
+static void h_card_foc(int i, int b) { (void)b; topnav_leave(); C.zone = 1; C.cardIdx = i; hub_ensure_visible(0); }
+static void h_card_act(int i, int b) { (void)b; topnav_leave(); C.zone = 1; C.cardIdx = i; open_card(i); }
+static void h_dbar_foc(int i, int b) { (void)b; topnav_leave(); C.zone = 0; C.barIdx = i; }
 static void h_dbar_act(int i, int b) {
   (void)b;
-  topNav.active = 0;
+  topnav_leave();
   C.zone = 0;
   C.barIdx = i;
   if (i == 0) {
@@ -740,8 +754,8 @@ static void h_dbar_act(int i, int b) {
   } else
     jump_next_unwatched();
 }
-static void h_item_foc(int i, int b) { (void)b; topNav.active = 0; C.zone = 1; C.itemIdx = i; det_ensure_visible(0); }
-static void h_item_act(int i, int b) { (void)b; topNav.active = 0; C.zone = 1; C.itemIdx = i; open_current_item(); }
+static void h_item_foc(int i, int b) { (void)b; topnav_leave(); C.zone = 1; C.itemIdx = i; det_ensure_visible(0); }
+static void h_item_act(int i, int b) { (void)b; topnav_leave(); C.zone = 1; C.itemIdx = i; open_current_item(); }
 
 static void draw_search_overlay(void) {
   gfx_rect(0, 0, SB_W, SB_H, RGBA(7, 8, 12, 238));
@@ -919,7 +933,7 @@ static void draw_detail_view(void) {
         gfx_image(tex, cx, cy, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
       else {
         ph_surface(cx, cy, cw, ch, 16.0f);
-        text_draw_wrapped(it->name, cx + 18.0f, cy + ch * 0.40f, cw - 36.0f, 4, 20, 600, WHITE_A(195), 0, ALIGN_CENTER,
+        text_draw_wrapped(it->name, cx + cw * 0.5f, cy + ch * 0.40f, cw - 36.0f, 4, 20, 600, WHITE_A(195), 0, ALIGN_CENTER,
                           26.0f);
       }
       gfx_rrect_v(cx, cy + ch - 62.0f, cw, 62.0f, 16.0f, RGBA(6, 7, 11, 0), RGBA(6, 7, 11, 168));
@@ -1007,7 +1021,7 @@ static void draw(void) {
 
   lglass_light(0.16f + 0.18f * pillT);
   lglass_shell(padX, barY, capW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.92f);
-  if (C.catPill.a.v > 0.01f && !C.query[0]) {
+  if (C.catPill.a.v > 0.01f && ((barFoc && C.barIdx < 5) || !C.query[0])) {
     int lit = barFoc && C.barIdx < 5;
     float px0 = C.catPill.x.v, py0 = C.catPill.y.v, pw0 = C.catPill.w.v, ph0 = C.catPill.h.v, pa = C.catPill.a.v;
     if (lit) {

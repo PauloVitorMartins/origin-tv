@@ -552,6 +552,16 @@ static void load_curated(void) {
     }
     if (!match)
       continue;
+    /* Deduplicate curated fallback entries by IMDb ID */
+    int dup = 0;
+    for (int d = 0; d < S.n; d++) {
+      if (!strcmp(S.items[d].imdb, e->imdb)) {
+        dup = 1;
+        break;
+      }
+    }
+    if (dup)
+      continue;
     StreamCard *c = push_card();
     if (!c)
       break;
@@ -583,15 +593,26 @@ static void on_discover(int st, const unsigned char *body, size_t len, void *ud)
   S.loading = 0;
   S.activeReq = 0;
   if (st != 200 || !body) {
-    if (S.n == 0)
+    if (S.n == 0) {
       load_curated();
+    } else {
+      /* Roll back failed page and apply 8s backoff to prevent TMDB pagination request storm */
+      if (S.page > 1)
+        S.page--;
+      S.lastPageMs = SDL_GetTicks() + 8000U;
+    }
     return;
   }
   cJSON *j = net_json(body);
   if (!cJSON_IsObject(j)) {
     net_json_free(j);
-    if (S.n == 0)
+    if (S.n == 0) {
       load_curated();
+    } else {
+      if (S.page > 1)
+        S.page--;
+      S.lastPageMs = SDL_GetTicks() + 8000U;
+    }
     return;
   }
   S.totalPages = (int)js_num(j, "total_pages", 1);
@@ -651,11 +672,12 @@ static void load_page(int page) {
     return;
   }
   Uint32 nowMs = SDL_GetTicks();
-  if (page > 1 && S.lastPageMs && nowMs - S.lastPageMs < ST_PAGE_COOLDOWN_MS)
+  if (page > 1 && S.lastPageMs && (int)(nowMs - S.lastPageMs) < (int)ST_PAGE_COOLDOWN_MS)
     return;
   S.lastPageMs = nowMs | 1;
   if (page <= 1) {
     S.reqGen++;
+    S.resolvingIdx = -1;
     S.n = 0;
     S.idx = 0;
     S.page = 1;
@@ -741,11 +763,24 @@ static void open_item_with_imdb(const StreamCard *c, const char *imdb) {
   app_go(SCR_DETAIL, &dp, 0);
 }
 
+typedef struct {
+  unsigned gen;
+  int idx;
+  int tmdbId;
+} ExtResolveCtx;
+
 static void on_external_ids(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
-  int idx = (int)(intptr_t)ud;
+  ExtResolveCtx *rc = (ExtResolveCtx *)ud;
+  if (!rc)
+    return;
+  unsigned gen = rc->gen;
+  int idx = rc->idx;
+  int tmdbId = rc->tmdbId;
+  free(rc);
   S.resolveReq = 0;
-  if (idx != S.resolvingIdx || idx < 0 || idx >= S.n)
+  if (gen != S.reqGen || idx != S.resolvingIdx || idx < 0 || idx >= S.n || S.items[idx].tmdbId != tmdbId ||
+      SCR != SCR_STREAMINGS)
     return;
   S.resolvingIdx = -1;
   StreamCard *c = &S.items[idx];
@@ -769,11 +804,20 @@ static void activate_item(int idx) {
   }
   if (S.resolveReq)
     net_cancel_queued(S.resolveReq);
+  ExtResolveCtx *rc = malloc(sizeof *rc);
+  if (!rc) {
+    open_item_with_imdb(c, "");
+    return;
+  }
+  rc->gen = S.reqGen;
+  rc->idx = idx;
+  rc->tmdbId = c->tmdbId;
   S.resolvingIdx = idx;
   char path[96];
   snprintf(path, sizeof path, "/%s/%d/external_ids", c->isSeries ? "tv" : "movie", c->tmdbId);
-  S.resolveReq = tmdb_request(path, on_external_ids, (void *)(intptr_t)idx);
+  S.resolveReq = tmdb_request(path, on_external_ids, rc);
   if (!S.resolveReq) {
+    free(rc);
     S.resolvingIdx = -1;
     open_item_with_imdb(c, "");
   }
@@ -814,6 +858,13 @@ void streamings_tab_set_mode(int mode) {
   if (mode < ST_MODE_HUB || mode > ST_MODE_NOVELAS)
     mode = ST_MODE_HUB;
   if (S.mode != mode) {
+    if (S.activeReq) {
+      net_cancel_queued(S.activeReq);
+      S.activeReq = 0;
+    }
+    S.reqGen++;
+    S.loading = 0;
+    S.resolvingIdx = -1;
     S.mode = mode;
     if (mode >= 0 && mode < ST_PLAT_N)
       S.platIdx = mode;
@@ -821,7 +872,9 @@ void streamings_tab_set_mode(int mode) {
       S.platIdx = ST_MODE_GLOBOPLAY;
     S.filtIdx = 0;
     S.zone = (mode == ST_MODE_HUB) ? 0 : 1;
-    S.n = 0; /* trigger clean reload on enter */
+    S.n = 0;
+    S.idx = 0;
+    tween_set(&S.gridY, 0);
   }
 }
 
@@ -958,11 +1011,12 @@ static int key(int k) {
     return 1;
   }
   if (k == K_DOWN) {
+    int row = S.idx / ST_COLS;
     if (S.idx + ST_COLS < S.n) {
       S.idx += ST_COLS;
       ensure_visible(0);
       sound_focus();
-    } else if (S.idx < S.n - 1) {
+    } else if ((row + 1) * ST_COLS < S.n) {
       S.idx = S.n - 1;
       ensure_visible(0);
       sound_focus();
@@ -992,20 +1046,20 @@ static void tick(float dt) {
   pill_tick(&S.platPill, dt);
   pill_tick(&S.filtPill, dt);
   orbs_step(&S.orbs, dt, 0, 1.16f, 2.8f);
-  /* Trigger sustainable next page automatically if cooldown elapsed near bottom */
+  /* Trigger sustainable next page automatically if cooldown/backoff elapsed near bottom */
   if (S.usedTmdb && !S.loading && S.n > 0 && S.page < S.totalPages && S.n < ST_MAX_ITEMS) {
     int totalRows = (S.n + ST_COLS - 1) / ST_COLS;
-    if ((S.idx / ST_COLS) >= totalRows - 2 && SDL_GetTicks() - S.lastPageMs >= ST_PAGE_COOLDOWN_MS)
+    if ((S.idx / ST_COLS) >= totalRows - 2 && (int)(SDL_GetTicks() - S.lastPageMs) >= (int)ST_PAGE_COOLDOWN_MS)
       load_page(S.page + 1);
   }
 }
 
-static void h_plat_foc(int i, int b) { (void)b; topnav_leave(); S.zone = 0; select_plat(i); }
+static void h_plat_foc(int i, int b) { (void)b; topnav_leave(); S.zone = 0; (void)i; }
 static void h_plat_act(int i, int b) { (void)b; topnav_leave(); S.zone = 0; select_plat(i); }
-static void h_filt_foc(int i, int b) { (void)b; topnav_leave(); S.zone = 1; select_filt(i); }
+static void h_filt_foc(int i, int b) { (void)b; topnav_leave(); S.zone = 1; (void)i; }
 static void h_filt_act(int i, int b) { (void)b; topnav_leave(); S.zone = 1; select_filt(i); }
 static void h_card_foc(int i, int b) { (void)b; topnav_leave(); S.zone = 2; S.idx = i; ensure_visible(0); }
-static void h_card_act(int i, int b) { (void)b; topnav_leave(); S.zone = 2; activate_item(i); }
+static void h_card_act(int i, int b) { (void)b; topnav_leave(); S.zone = 2; S.idx = i; activate_item(i); }
 
 static void draw(void) {
   const StreamPlat *pl = &PLATS[S.platIdx];
@@ -1243,7 +1297,7 @@ static void draw(void) {
         gfx_image(tex, x, y, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
       else {
         ph_surface(x, y, cw, ch, 16.0f);
-        text_draw_wrapped(it->title, x + 16.0f, y + ch * 0.40f, cw - 32.0f, 4, 19, 600, WHITE_A(195), 0, ALIGN_CENTER,
+        text_draw_wrapped(it->title, x + cw * 0.5f, y + ch * 0.40f, cw - 32.0f, 4, 19, 600, WHITE_A(195), 0, ALIGN_CENTER,
                           25.0f);
       }
       if (it->imdb[0]) {

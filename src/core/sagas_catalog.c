@@ -1233,6 +1233,8 @@ static int ota_parse_and_install(const char *jsonText, size_t len, int minVer) {
         continue;
       const char *im = js_str(ti, "imdb", "");
       const char *tp = js_str(ti, "type", "movie");
+      if (!*tp)
+        tp = "movie";
       const char *tl = js_str(ti, "title", "");
       if (!*im || !*tl)
         continue;
@@ -1280,13 +1282,21 @@ static int ota_parse_and_install(const char *jsonText, size_t len, int minVer) {
 static void on_ota_fetch(int st, const unsigned char *body, size_t len, void *ud) {
   int isBackup = (int)(intptr_t)ud;
   if (st == 200 && body && len > 32) {
-    int curMin = OTA.dataVer > SAGAS_BUILTIN_VER ? OTA.dataVer : SAGAS_BUILTIN_VER;
+    /* Only install & write disk when newer than active OTA catalog (or >= builtin if no OTA active yet) */
+    int curMin = OTA.dataVer > 0 ? (OTA.dataVer + 1) : SAGAS_BUILTIN_VER;
     if (ota_parse_and_install((const char *)body, len, curMin)) {
       char path[1440];
       snprintf(path, sizeof path, "%s/sagas-ota.json", store_data_dir());
       store_write_atomic(path, (const char *)body, len);
+      return;
     }
-    return;
+    /* If already up to date with valid JSON, stop cleanly; only fall back to backup if corrupt/invalid */
+    cJSON *chk = cJSON_ParseWithLength((const char *)body, len);
+    int validSame = chk && cJSON_IsObject(chk) && (int)js_num(chk, "version", 0) >= SAGAS_BUILTIN_VER &&
+                    js_arr(chk, "sagas") != NULL;
+    cJSON_Delete(chk);
+    if (validSame)
+      return;
   }
   if (!isBackup)
     net_get(SAGAS_OTA_URL_BACKUP, on_ota_fetch, (void *)(intptr_t)1);

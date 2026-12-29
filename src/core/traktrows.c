@@ -808,11 +808,25 @@ static void finish_merged(TraktReq *r) {
 }
 
 static int watched_cache_valid(unsigned gen) {
-  return watchedCache && watchedCacheGen == gen && nWatchedCache > 0 && (app_now() - watchedCacheAt) < WATCHED_CACHE_TTL;
+  return wsLoaded && watchedCache && watchedCacheGen == gen && nWatchedCache > 0 &&
+         (app_now() - watchedCacheAt) < WATCHED_CACHE_TTL;
+}
+
+static void pb_cache_remove_entry(const char *imdb, const char *videoId) {
+  if (!imdb || !*imdb)
+    return;
+  const char *vid = (videoId && *videoId) ? videoId : imdb;
+  for (int i = 0; i < nPbCache;) {
+    if (!strcmp(pbCache[i].imdb, imdb) && (!videoId || !*videoId || !strcmp(pbCache[i].videoId, vid)))
+      pbCache[i] = pbCache[--nPbCache];
+    else
+      i++;
+  }
 }
 
 static void pb_cache_upsert_full(long long playbackId, const char *imdb, const char *type, const char *videoId,
-                                 const char *title, int year, int se, int ep, float progressPct, double pausedAtMs) {
+                                 const char *title, int year, int se, int ep, float progressPct, double pausedAtMs,
+                                 int overwrite) {
   if (!imdb || !*imdb)
     return;
   const char *vid = (videoId && *videoId) ? videoId : imdb;
@@ -828,7 +842,7 @@ static void pb_cache_upsert_full(long long playbackId, const char *imdb, const c
         pbCache[i].season = se;
       if (ep > 0)
         pbCache[i].episode = ep;
-      if (pausedAtMs >= pbCache[i].pausedAtMs || pbCache[i].pausedAtMs <= 0) {
+      if (overwrite || pausedAtMs >= pbCache[i].pausedAtMs || pbCache[i].pausedAtMs <= 0) {
         pbCache[i].progressPct = progressPct;
         pbCache[i].pausedAtMs = pausedAtMs;
         if (type && *type)
@@ -852,8 +866,9 @@ static void pb_cache_upsert_full(long long playbackId, const char *imdb, const c
   pbCache[slot].pausedAtMs = pausedAtMs;
 }
 
-static void pb_cache_upsert(const char *imdb, const char *type, const char *videoId, float progressPct, double pausedAtMs) {
-  pb_cache_upsert_full(0, imdb, type, videoId, NULL, 0, 0, 0, progressPct, pausedAtMs);
+static void pb_cache_upsert(const char *imdb, const char *type, const char *videoId, float progressPct, double pausedAtMs,
+                            int overwrite) {
+  pb_cache_upsert_full(0, imdb, type, videoId, NULL, 0, 0, 0, progressPct, pausedAtMs, overwrite);
 }
 
 static void parse_watched_shows_into_cache(const cJSON *arr, unsigned gen, TraktReq *r) {
@@ -1005,7 +1020,7 @@ static void parse_playback_into_cache(const cJSON *arr, TraktReq *r, int replace
     int en = epObj ? (int)js_num(epObj, "number", 0) : 0;
     if (prog > 0.5 && prog < 98.0) {
       pb_cache_upsert_full(pbId, it.id, it.type, it.videoId[0] ? it.videoId : it.id, it.name, year, se, en,
-                           (float)prog, iso_to_epoch_ms(ts));
+                           (float)prog, iso_to_epoch_ms(ts), 0);
     }
     if (!strcmp(it.type, "series") && is_hidden_show(it.id))
       continue;
@@ -1367,16 +1382,21 @@ void traktrows_watchlist_set(const char *type, const char *imdb, int add, void (
 
 void traktrows_rate_scoped(const char *imdb, int scope, int season, int episode, int rating,
                            void (*cb)(int ok, void *ud), void *ud) {
-  if (!imdb || !*imdb) {
+  if (!traktrows_available() || !imdb || !*imdb) {
     if (cb)
       cb(0, ud);
     return;
   }
   int valid = (rating >= 1 && rating <= 10);
-  ratings_upsert(imdb, scope, season, episode, valid ? rating : 0);
 
   char body[384];
-  if (scope == TRAKT_SCOPE_EPISODE && season > 0 && episode > 0) {
+  if (scope == TRAKT_SCOPE_EPISODE) {
+    if (season <= 0 || episode <= 0) {
+      if (cb)
+        cb(0, ud);
+      return;
+    }
+    ratings_upsert(imdb, scope, season, episode, valid ? rating : 0);
     if (valid) {
       snprintf(body, sizeof body,
                "{\"shows\":[{\"ids\":{\"imdb\":\"%s\"},\"seasons\":[{\"number\":%d,\"episodes\":[{\"number\":%d,\"rating\":%d}]}]}]}",
@@ -1401,7 +1421,13 @@ void traktrows_rate_scoped(const char *imdb, int scope, int season, int episode,
     }
     return;
   }
-  if (scope == TRAKT_SCOPE_SEASON && season > 0) {
+  if (scope == TRAKT_SCOPE_SEASON) {
+    if (season <= 0) {
+      if (cb)
+        cb(0, ud);
+      return;
+    }
+    ratings_upsert(imdb, scope, season, 0, valid ? rating : 0);
     /* Rating a Season NEVER auto-marks the season or series as watched */
     if (valid) {
       snprintf(body, sizeof body,
@@ -1417,6 +1443,7 @@ void traktrows_rate_scoped(const char *imdb, int scope, int season, int episode,
     return;
   }
   if (scope == TRAKT_SCOPE_SHOW) {
+    ratings_upsert(imdb, scope, 0, 0, valid ? rating : 0);
     /* Rating a whole Series NEVER auto-marks the series as watched */
     if (valid) {
       snprintf(body, sizeof body, "{\"shows\":[{\"rating\":%d,\"ids\":{\"imdb\":\"%s\"}}]}", rating, imdb);
@@ -1427,6 +1454,12 @@ void traktrows_rate_scoped(const char *imdb, int scope, int season, int episode,
     }
     return;
   }
+  if (scope != TRAKT_SCOPE_MOVIE) {
+    if (cb)
+      cb(0, ud);
+    return;
+  }
+  ratings_upsert(imdb, scope, 0, 0, valid ? rating : 0);
   /* TRAKT_SCOPE_MOVIE: auto-marks movie watched (30-day dedupe guarded!) */
   if (valid) {
     snprintf(body, sizeof body, "{\"movies\":[{\"rating\":%d,\"ids\":{\"imdb\":\"%s\"}}]}", rating, imdb);
@@ -2334,8 +2367,12 @@ void traktrows_record_watched_now(const char *imdb, int isSeries, int season, in
   recent_watch_key(k, sizeof k, imdb, isSeries, season, episode);
   recent_watch_store_set(k, nowSec);
   if (isSeries && season > 0 && episode > 0) {
+    char vid[48];
+    snprintf(vid, sizeof vid, "%s:%d:%d", imdb, season, episode);
+    pb_cache_remove_entry(imdb, vid);
     traktrows_mark_ep_watched_local(imdb, season, episode, 1);
   } else if (!isSeries) {
+    pb_cache_remove_entry(imdb, imdb);
     int found = 0;
     for (int i = 0; i < nWatchedMovies; i++) {
       if (!strcmp(watchedMovies[i].imdb, imdb)) {
@@ -2485,7 +2522,30 @@ void traktrows_set_watched(const char *type, const char *imdb, const char *video
       traktrows_fetch_show_progress(imdb);
     } else {
       trakt_post_action(TRAKT_API "/sync/history/remove", body, NULL, NULL);
+      /* Purge both show key and all <imdb>:S:E episode keys from traktRecentWatch */
       recent_watch_store_set(imdb, 0);
+      cJSON *rw = store_node("traktRecentWatch");
+      if (cJSON_IsObject(rw)) {
+        cJSON *next = cJSON_CreateObject();
+        size_t ilen = strlen(imdb);
+        const cJSON *e;
+        cJSON_ArrayForEach(e, rw) {
+          if (!e->string || !cJSON_IsNumber(e))
+            continue;
+          if (!strcmp(e->string, imdb) || (!strncmp(e->string, imdb, ilen) && e->string[ilen] == ':'))
+            continue;
+          cJSON_AddNumberToObject(next, e->string, e->valuedouble);
+        }
+        store_set_node("traktRecentWatch", next);
+      }
+      /* Prune from watchedCache so series disappears from Up Next / CW immediately */
+      if (watchedCache && nWatchedCache > 0) {
+        int w = 0;
+        for (int i = 0; i < nWatchedCache; i++)
+          if (strcmp(watchedCache[i].it.id, imdb) != 0)
+            watchedCache[w++] = watchedCache[i];
+        nWatchedCache = w;
+      }
       TraktWatchedShow *ws = ws_find_or_add(imdb);
       if (ws) {
         free(ws->eps);
@@ -2501,7 +2561,8 @@ void traktrows_set_watched(const char *type, const char *imdb, const char *video
   /* Movie */
   snprintf(body, sizeof body, "{\"movies\":[{\"ids\":{\"imdb\":\"%s\"}}]}", imdb);
   if (watched) {
-    if (traktrows_recently_watched(imdb, 0, 0, 0))
+    /* Only skip as duplicate if STILL watched on Trakt AND logged within 30 days */
+    if (traktrows_movie_watched(imdb) && traktrows_recently_watched(imdb, 0, 0, 0))
       return; /* already logged within 30 days — do not duplicate! */
     trakt_post_action(TRAKT_API "/sync/history", body, NULL, NULL);
     traktrows_record_watched_now(imdb, 0, 0, 0);
@@ -2537,8 +2598,8 @@ int traktrows_ep_watched(const char *imdb, int season, int episode) {
 void traktrows_remember_playback(const char *imdb, const char *type, const char *videoId, float progressPct, int forceFresh) {
   if (!imdb || !*imdb || progressPct < 0.5f || progressPct > 98.0f)
     return;
-  double ts = forceFresh ? ((double)time(NULL) * 1000.0 + 3600000.0) : ((double)time(NULL) * 1000.0);
-  pb_cache_upsert(imdb, type, videoId, progressPct, ts);
+  double ts = (double)time(NULL) * 1000.0;
+  pb_cache_upsert(imdb, type, videoId, progressPct, ts, forceFresh);
 }
 
 float traktrows_playback_progress(const char *imdb, const char *videoId, double *pausedAtMs) {
@@ -2586,7 +2647,9 @@ void traktrows_scrobble(const char *action, const char *type, const char *imdb, 
   if (progressPct > 99.0f)
     progressPct = 99.0f;
   if (!strcmp(action, "pause") && progressPct >= 1.0f && progressPct <= 94.0f)
-    traktrows_remember_playback(imdb, type, videoId, progressPct, 0);
+    traktrows_remember_playback(imdb, type, videoId, progressPct, 1);
+  else if (!strcmp(action, "stop") && progressPct >= 80.0f)
+    pb_cache_remove_entry(imdb, videoId);
   int isSeries = type && !strcmp(type, "series");
   char epUrl[128], body[384];
   snprintf(epUrl, sizeof epUrl, TRAKT_API "/scrobble/%s", action);
@@ -2901,16 +2964,52 @@ void traktrows_fetch_history(const char *filter, int page, int limit,
   }
 }
 
-void traktrows_remove_history_entry(unsigned long long histId, void (*cb)(int ok, void *ud), void *ud) {
-  if (!traktrows_available() || histId == 0) {
+void traktrows_remove_history_ids(const unsigned long long *histIds, int nIds,
+                                  void (*cb)(int ok, void *ud), void *ud) {
+  if (!traktrows_available() || !histIds || nIds <= 0) {
     if (cb)
       cb(0, ud);
     return;
   }
-  char body[96];
-  snprintf(body, sizeof body, "{\"ids\":[%llu]}", histId);
+  int cap = nIds > 256 ? 256 : nIds;
+  size_t bufCap = (size_t)cap * 24 + 32;
+  char *body = malloc(bufCap);
+  if (!body) {
+    if (cb)
+      cb(0, ud);
+    return;
+  }
+  size_t off = (size_t)snprintf(body, bufCap, "{\"ids\":[");
+  int added = 0;
+  for (int i = 0; i < cap; i++) {
+    if (histIds[i] == 0)
+      continue;
+    off += (size_t)snprintf(body + off, bufCap - off, "%s%llu", added ? "," : "", histIds[i]);
+    added++;
+  }
+  snprintf(body + off, bufCap - off, "]}");
+  if (added == 0) {
+    free(body);
+    if (cb)
+      cb(0, ud);
+    return;
+  }
   trakt_post_action(TRAKT_API "/sync/history/remove", body, cb, ud);
+  free(body);
+  actLastAt = 0;
+  watchedCacheAt = 0;
   watchedVersion++;
+}
+
+void traktrows_remove_history_entry(unsigned long long histId, void (*cb)(int ok, void *ud), void *ud) {
+  traktrows_remove_history_ids(&histId, 1, cb, ud);
+}
+
+static void json_set_num0(cJSON *obj, const char *k) {
+  if (!cJSON_IsObject(obj) || !k)
+    return;
+  cJSON_DeleteItemFromObjectCaseSensitive(obj, k);
+  cJSON_AddNumberToObject(obj, k, 0);
 }
 
 void traktrows_reset_title_history(const char *type, const char *imdb, const char *videoId,
@@ -2921,30 +3020,45 @@ void traktrows_reset_title_history(const char *type, const char *imdb, const cha
     return;
   }
   int isSeries = type && !strcmp(type, "series");
-  /* 1) Remove ALL watch history for this title (or episode) on Trakt */
+  int singleEp = isSeries && videoId && strchr(videoId, ':') != NULL;
+  /* 1) Remove watch history for this title (or specific episode) on Trakt */
   traktrows_set_watched(type, imdb, videoId, 0);
-  /* 2) Remove paused playback / Continue Watching on Trakt + local lib */
-  Item tmp;
-  memset(&tmp, 0, sizeof tmp);
-  snprintf(tmp.id, sizeof tmp.id, "%s", imdb);
-  snprintf(tmp.type, sizeof tmp.type, "%s", isSeries ? "series" : "movie");
-  if (videoId && *videoId)
-    snprintf(tmp.videoId, sizeof tmp.videoId, "%s", videoId);
-  traktrows_cw_remove(&tmp);
-  cJSON *lit = lib_get(imdb);
-  if (lit) {
-    lib_set_movie_watched(lit, 0);
-    cJSON *st = cJSON_GetObjectItem(lit, "state");
-    if (st) {
-      cJSON_DeleteItemFromObject(st, "watched");
-      cJSON_DeleteItemFromObject(st, "video_id");
-      cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
-      cJSON_ReplaceItemInObject(st, "timesWatched", cJSON_CreateNumber(0));
-      cJSON_ReplaceItemInObject(st, "flaggedWatched", cJSON_CreateNumber(0));
+  /* 2) Delete matching paused playback sessions WITHOUT hiding the show on Trakt (/users/hidden/progress_watched),
+        so resetting a series to rewatch from S01E01 still appears in Continue Watching / Up Next! */
+  char tok[512], cid[128], hdr[768];
+  if (trakt_auth(tok, sizeof tok, cid, sizeof cid)) {
+    trakt_hdr(hdr, sizeof hdr, tok, cid);
+    for (int i = 0; i < nPbCache;) {
+      int match = !strcmp(pbCache[i].imdb, imdb) && (!singleEp || !strcmp(pbCache[i].videoId, videoId));
+      if (match) {
+        if (pbCache[i].playbackId > 0) {
+          char url[160];
+          snprintf(url, sizeof url, TRAKT_API "/sync/playback/%lld", pbCache[i].playbackId);
+          net_send("DELETE", url, hdr, "", 0, 15000, on_trakt_delete_done, NULL);
+        }
+        pbCache[i] = pbCache[--nPbCache];
+      } else {
+        i++;
+      }
     }
-    lib_save(lit);
   }
-  lib_cw_remove(imdb);
+  if (!singleEp) {
+    cJSON *lit = lib_get(imdb);
+    if (lit) {
+      cJSON *st = cJSON_GetObjectItem(lit, "state");
+      if (cJSON_IsObject(st)) {
+        cJSON_DeleteItemFromObjectCaseSensitive(st, "watched");
+        cJSON_DeleteItemFromObjectCaseSensitive(st, "video_id");
+        json_set_num0(st, "timeOffset");
+        json_set_num0(st, "timesWatched");
+        json_set_num0(st, "flaggedWatched");
+      }
+      lib_save(lit);
+    }
+    lib_cw_remove(imdb);
+  }
+  actLastAt = 0;
+  watchedCacheAt = 0;
   watchedVersion++;
   app_cw_stale();
   if (cb)
@@ -2991,7 +3105,8 @@ void traktrows_set_watched_at(const char *type, const char *imdb, const char *vi
       }
     if (!found && nWatchedMovies < MAX_WATCHED_MOVIES) {
       snprintf(watchedMovies[nWatchedMovies].imdb, sizeof watchedMovies[0].imdb, "%s", imdb);
-      watchedMovies[nWatchedMovies].atSec = (double)time(NULL);
+      double atMs = iso_to_epoch_ms(watchedAt);
+      watchedMovies[nWatchedMovies].atSec = atMs > 0 ? (atMs / 1000.0) : 1.0;
       nWatchedMovies++;
     }
     watchedVersion++;
@@ -3058,15 +3173,14 @@ int traktrows_reconcile_local_lib(int notify) {
       if (!isSeries) {
         if (!traktrows_movie_watched(id)) {
           if (locHasWatched) {
-            lib_set_movie_watched(lit, 0);
-            cJSON_DeleteItemFromObject(st, "watched");
-            cJSON_ReplaceItemInObject(st, "timesWatched", cJSON_CreateNumber(0));
-            cJSON_ReplaceItemInObject(st, "flaggedWatched", cJSON_CreateNumber(0));
+            cJSON_DeleteItemFromObjectCaseSensitive(st, "watched");
+            json_set_num0(st, "timesWatched");
+            json_set_num0(st, "flaggedWatched");
             removed++;
           }
           if (!pb_has_imdb(id) && locOff > 0) {
-            cJSON_DeleteItemFromObject(st, "video_id");
-            cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
+            cJSON_DeleteItemFromObjectCaseSensitive(st, "video_id");
+            json_set_num0(st, "timeOffset");
             lib_cw_remove(id);
             if (!locHasWatched)
               removed++;
@@ -3081,14 +3195,14 @@ int traktrows_reconcile_local_lib(int notify) {
           }
         if (!hasAnyTrakt) {
           if (locHasWatched) {
-            cJSON_DeleteItemFromObject(st, "watched");
-            cJSON_ReplaceItemInObject(st, "timesWatched", cJSON_CreateNumber(0));
-            cJSON_ReplaceItemInObject(st, "flaggedWatched", cJSON_CreateNumber(0));
+            cJSON_DeleteItemFromObjectCaseSensitive(st, "watched");
+            json_set_num0(st, "timesWatched");
+            json_set_num0(st, "flaggedWatched");
             removed++;
           }
           if (!pb_has_imdb(id) && locOff > 0) {
-            cJSON_DeleteItemFromObject(st, "video_id");
-            cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
+            cJSON_DeleteItemFromObjectCaseSensitive(st, "video_id");
+            json_set_num0(st, "timeOffset");
             lib_cw_remove(id);
             if (!locHasWatched)
               removed++;
@@ -3139,6 +3253,9 @@ void traktrows_sync_and_reconcile_now(void) {
   watchedMoviesLoaded = 0;
   wsLoaded = 0;
   pbLoaded = 0;
+  pbWarmAt = 0;
+  pbWarming = 0;
+  watchedCacheAt = 0;
   lastReconcileGen = -1;
   actForceAt = 0;
   actLastAt = 0;

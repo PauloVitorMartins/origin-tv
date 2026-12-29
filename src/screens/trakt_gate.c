@@ -35,6 +35,7 @@ static struct {
   int open;
   int idx;
   int inSettingsOrQr; /* ONLY allows staying closed while actively inside SCR_SET or qrcard overlay — ZERO bypass! */
+  double qrWaitUntil; /* Grace deadline while /oauth/device/code is in flight before qrcard opens */
   int checkedProf;
   double openAt;
   double lastAutoPull;
@@ -52,8 +53,6 @@ int trakt_gate_is_open(void) {
 }
 
 void trakt_gate_close(void) {
-  if (!TG.open)
-    return;
   TG.open = 0;
   if (app_overlay == &overlay)
     app_overlay = NULL;
@@ -61,6 +60,7 @@ void trakt_gate_close(void) {
 
 void trakt_gate_reset_for_profile(void) {
   TG.inSettingsOrQr = 0;
+  TG.qrWaitUntil = 0;
   TG.checkedProf = -1;
   TG.quickUrl[0] = 0;
   TG.quickProf = 0;
@@ -102,6 +102,7 @@ static void request_quick_link(void) {
 }
 
 static void on_trakt_connected_cb(void) {
+  TG.qrWaitUntil = 0;
   if (traktrows_available()) {
     TG.inSettingsOrQr = 0;
     trakt_gate_close();
@@ -122,6 +123,7 @@ void trakt_gate_open(void) {
   TG.openAt = app_now();
   TG.lastAutoPull = app_now();
   TG.inSettingsOrQr = 0;
+  TG.qrWaitUntil = 0;
   memset(&TG.orbs, 0, sizeof TG.orbs);
   app_overlay = &overlay;
   topnav_leave();
@@ -130,18 +132,28 @@ void trakt_gate_open(void) {
 }
 
 void trakt_gate_maybe_open(void) {
+  /* Defensive guard: never allow a closed gate to linger as app_overlay and swallow input! */
+  if (!TG.open && app_overlay == &overlay)
+    app_overlay = NULL;
   if (TG.open)
     return;
   if (!sb_signed_in() || device_kids_active() || traktrows_available()) {
     TG.inSettingsOrQr = 0;
+    TG.qrWaitUntil = 0;
     return;
   }
   /* Allow staying inside Settings or an active overlay (like Trakt 8-digit QR Card or Profile Picker),
-     but the INSTANT the user exits Settings/overlay without connecting Trakt, re-lock immediately (ZERO bypass!). */
+     and allow brief grace while /oauth/device/code is in flight before qrcard opens;
+     the INSTANT the user exits Settings/overlay without connecting Trakt, re-lock immediately! */
   if (SCR == SCR_LOGIN || SCR == SCR_SET)
     return;
-  if (app_overlay || profiles_is_open())
+  if (app_overlay || profiles_is_open()) {
+    TG.qrWaitUntil = 0; /* qrcard (or another overlay) is now open; re-lock immediately once it closes */
     return;
+  }
+  if (TG.qrWaitUntil > 0 && app_now() < TG.qrWaitUntil)
+    return;
+  TG.qrWaitUntil = 0;
   TG.inSettingsOrQr = 0;
 
   int cur = prof_current();
@@ -173,6 +185,7 @@ static void activate_opt(int i) {
     /* Direct TV PKCE Device Flow (trakt.tv/activate + live 8-digit code + QR!) */
     if (history_registered(HISTORY_TRAKT)) {
       TG.inSettingsOrQr = 1;
+      TG.qrWaitUntil = app_now() + 15.0; /* prevent re-opening gate before async /oauth/device/code opens qrcard */
       trakt_gate_close();
       history_connect(HISTORY_TRAKT, on_trakt_connected_cb);
     } else {
@@ -200,8 +213,11 @@ static void activate_opt(int i) {
 }
 
 static int key(int k) {
-  if (!TG.open)
+  if (!TG.open) {
+    if (app_overlay == &overlay)
+      app_overlay = NULL;
     return 0;
+  }
   if (k == K_UP && TG.idx > 0) {
     TG.idx--;
     sound_focus();

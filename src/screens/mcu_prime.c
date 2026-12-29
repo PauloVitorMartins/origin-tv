@@ -416,12 +416,13 @@ static int key(int k) {
     return 1;
   }
   if (k == K_DOWN) {
+    int row = M.idx / MCU_COLS;
     if (M.idx + MCU_COLS < M.n) {
       M.idx += MCU_COLS;
       ensure_visible(0);
       orbs_push(&M.orbs, ORB_DOWN, 0.25f);
       sound_focus();
-    } else if (M.idx < M.n - 1) {
+    } else if ((row + 1) * MCU_COLS < M.n) {
       M.idx = M.n - 1;
       ensure_visible(0);
       orbs_push(&M.orbs, ORB_DOWN, 0.25f);
@@ -477,10 +478,10 @@ static void tick(float dt) {
   }
 }
 
-static void h_bar_foc(int i, int b) { (void)b; topNav.active = 0; M.zone = 0; M.barIdx = i; }
-static void h_bar_act(int i, int b) { (void)b; topNav.active = 0; M.zone = 0; activate_bar(i); }
-static void h_card_foc(int i, int b) { (void)b; topNav.active = 0; M.zone = 1; M.idx = i; ensure_visible(0); }
-static void h_card_act(int i, int b) { (void)b; topNav.active = 0; M.zone = 1; M.idx = i; open_current_item(); }
+static void h_bar_foc(int i, int b) { (void)b; topnav_leave(); M.zone = 0; M.barIdx = i; }
+static void h_bar_act(int i, int b) { (void)b; topnav_leave(); M.zone = 0; activate_bar(i); }
+static void h_card_foc(int i, int b) { (void)b; topnav_leave(); M.zone = 1; M.idx = i; ensure_visible(0); }
+static void h_card_act(int i, int b) { (void)b; topnav_leave(); M.zone = 1; M.idx = i; open_current_item(); }
 
 static void draw(void) {
   draw_hero_atmosphere();
@@ -709,7 +710,7 @@ static void draw(void) {
         gfx_image(tex, cx, cy, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
       } else {
         ph_surface(cx, cy, cw, ch, 16.0f);
-        text_draw_wrapped(e->title, cx + 18.0f, cy + ch * 0.40f, cw - 36.0f, 4, 20, 600, WHITE_A(195), 0, ALIGN_CENTER,
+        text_draw_wrapped(e->title, cx + cw * 0.5f, cy + ch * 0.40f, cw - 36.0f, 4, 20, 600, WHITE_A(195), 0, ALIGN_CENTER,
                           26.0f);
       }
 

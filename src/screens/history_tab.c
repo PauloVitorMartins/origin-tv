@@ -33,6 +33,8 @@
 #define HIST_MAX_ITEMS 2400
 #define HIST_PAGE_SIZE 40
 #define HIST_COOLDOWN_MS 350U
+#define HIST_PICK_MAX 128
+#define HIST_PICK_VIS 6
 #define CW_CARD_W 320.0f
 #define CW_CARD_H 180.0f
 #define CW_CARD_GAP 24.0f
@@ -59,6 +61,9 @@ typedef struct {
   int season;
   int episode;
   int groupCount; /* 1 = single watch; >1 = consecutive same-series watches collapsed to latest episode */
+  int rawStart;   /* index into H.raw[] where this card (or grouped streak) begins */
+  int firstSeason;  /* oldest/earliest episode in grouped streak (for range display S01E01 – S01E05) */
+  int firstEpisode;
 } HistCard;
 
 static struct {
@@ -89,11 +94,22 @@ static struct {
   unsigned reqGen;
   unsigned seenTraktVer;
 
-  /* Action sheet (works for BOTH CW items and History items!) */
+  /* Action sheet (works for CW, single History card, AND grouped episode streaks!) */
   int sheetOpen;
   int sheetFromCw; /* 1 = editing a Continue Watching card, 0 = editing a History card */
-  int sheetIdx;    /* 0..3 */
+  int sheetView;   /* 0 = action sheet, 1 = multi-select grouped episodes picker */
+  int sheetIdx;    /* 0..N-1 in sheetView 0 */
   int sheetItem;
+  int sheetGrouped; /* 1 when editing a grouped card (groupCount > 1) */
+
+  /* Multi-select grouped episodes picker state (sheetView == 1) */
+  HistCard pickItems[HIST_PICK_MAX];
+  unsigned char pickSel[HIST_PICK_MAX];
+  int pickN;
+  int pickZone;   /* 0 = episode rows, 1 = footer buttons [0=SelectAll, 1=RemoveSelected, 2=Back] */
+  int pickRow;
+  int pickScroll;
+  int pickBtn;
 
   Tween gridY;
   Orbs orbs;
@@ -198,17 +214,37 @@ static void rebuild_display_list(void) {
     if (!dst)
       break;
     *dst = H.raw[i];
+    dst->rawStart = i;
     dst->groupCount = 1;
+    dst->firstSeason = dst->season;
+    dst->firstEpisode = dst->episode;
     if (H.groupEps && !strcmp(dst->type, "series") && dst->season > 0 && dst->episode > 0 && dst->imdb[0]) {
       while (i + 1 < H.rawN && !strcmp(H.raw[i + 1].type, "series") && H.raw[i + 1].season > 0 &&
              !strcmp(H.raw[i + 1].imdb, dst->imdb)) {
         i++;
         dst->groupCount++;
+        dst->firstSeason = H.raw[i].season;
+        dst->firstEpisode = H.raw[i].episode;
       }
     }
   }
   if (H.idx >= H.n)
     H.idx = H.n > 0 ? H.n - 1 : 0;
+  if (H.zone == 2 && H.n == 0)
+    H.zone = H.cw.n > 0 ? 1 : 0;
+}
+
+static void fmt_group_range(const HistCard *c, char *out, size_t cap) {
+  if (!c || c->season <= 0 || c->episode <= 0) {
+    out[0] = 0;
+    return;
+  }
+  if (c->groupCount > 1 && c->firstSeason > 0 && c->firstEpisode > 0 &&
+      (c->firstSeason != c->season || c->firstEpisode != c->episode)) {
+    snprintf(out, cap, "S%02dE%02d \xe2\x80\x93 S%02dE%02d", c->firstSeason, c->firstEpisode, c->season, c->episode);
+  } else {
+    snprintf(out, cap, "S%02dE%02d", c->season, c->episode);
+  }
 }
 
 static void ensure_visible(int snap) {
@@ -385,19 +421,100 @@ static void load_page(int page) {
   traktrows_fetch_history(f, H.page, HIST_PAGE_SIZE, on_trakt_page, (void *)(uintptr_t)H.reqGen);
 }
 
+/* CUSTOM_FORK: Zero-flicker, focus-preserving optimistic removal helpers.
+   Never clears H.rawN or resets H.idx / H.gridY when deleting items from anywhere in history! */
+static void remove_raw_ids_local(const unsigned long long *ids, int nIds) {
+  if (!ids || nIds <= 0 || H.rawN <= 0)
+    return;
+  int w = 0;
+  for (int i = 0; i < H.rawN; i++) {
+    int drop = 0;
+    for (int j = 0; j < nIds; j++) {
+      if (ids[j] > 0 && H.raw[i].histId == ids[j]) {
+        drop = 1;
+        break;
+      }
+    }
+    if (!drop) {
+      if (w != i)
+        H.raw[w] = H.raw[i];
+      w++;
+    }
+  }
+  H.rawN = w;
+  rebuild_display_list();
+  ensure_visible(0);
+}
+
+static void remove_raw_imdb_local(const char *imdb) {
+  if (!imdb || !*imdb)
+    return;
+  int w = 0;
+  for (int i = 0; i < H.rawN; i++) {
+    if (strcmp(H.raw[i].imdb, imdb) != 0) {
+      if (w != i)
+        H.raw[w] = H.raw[i];
+      w++;
+    }
+  }
+  H.rawN = w;
+  if (H.cw.n > 0) {
+    int cwW = 0;
+    for (int i = 0; i < H.cw.n; i++) {
+      if (strcmp(H.cw.items[i].id, imdb) != 0) {
+        if (cwW != i)
+          H.cw.items[cwW] = H.cw.items[i];
+        cwW++;
+      }
+    }
+    H.cw.n = cwW;
+    if (H.cwIdx >= H.cw.n)
+      H.cwIdx = H.cw.n > 0 ? H.cw.n - 1 : 0;
+    if (H.zone == 1 && H.cw.n == 0)
+      H.zone = H.n > 0 ? 2 : 0;
+    ensure_cw_visible(0);
+  }
+  rebuild_display_list();
+  ensure_visible(0);
+}
+
+static void remove_cw_idx_local(int cwIdx) {
+  if (cwIdx < 0 || cwIdx >= H.cw.n)
+    return;
+  if (cwIdx + 1 < H.cw.n)
+    memmove(&H.cw.items[cwIdx], &H.cw.items[cwIdx + 1], (size_t)(H.cw.n - cwIdx - 1) * sizeof(Item));
+  H.cw.n--;
+  if (H.cwIdx >= H.cw.n)
+    H.cwIdx = H.cw.n > 0 ? H.cw.n - 1 : 0;
+  if (H.zone == 1 && H.cw.n == 0)
+    H.zone = H.n > 0 ? 2 : 0;
+  ensure_cw_visible(0);
+  ensure_visible(0);
+}
+
+/* ud encodes: 1 = single watch, 2 = full title reset, 3 = CW reset, >= 100 = batch (ud - 100) episodes removed */
 static void on_edit_done(int ok, void *ud) {
   int kind = (int)(intptr_t)ud;
   if (ok) {
-    toast(kind == 1 ? T("Removed from watch history!")
-                    : kind == 3 ? T("Reset progress & removed from Continue Watching!")
-                                : T("Title reset as unwatched!"),
-          2600, NULL);
+    if (kind >= 100) {
+      char cnt[16];
+      snprintf(cnt, sizeof cnt, "%d", kind - 100);
+      toast(T1("Removed {n} episodes from watch history!", "n", cnt), 2600, NULL);
+    } else {
+      toast(kind == 1 ? T("Removed from watch history!")
+                      : kind == 3 ? T("Reset progress & removed from Continue Watching!")
+                                  : T("Title reset as unwatched!"),
+            2600, NULL);
+    }
     traktrows_sync_now();
     app_cw_stale();
     app_refresh_boards();
-    load_page(1);
+    H.seenTraktVer = traktrows_watched_version();
+    /* Keep current H.raw / H.items / H.idx / H.gridY intact — NO load_page(1) flicker or scroll jump! */
   } else {
     toast(T("Could not update Trakt history"), 2600, NULL);
+    /* Restore authoritative state on server failure */
+    load_page(1);
   }
 }
 
@@ -431,13 +548,18 @@ static void open_detail_for_hist(int idx) {
   open_detail_for_item(&it);
 }
 
+static void hist_json_zero(cJSON *st, const char *k) {
+  cJSON_DeleteItemFromObjectCaseSensitive(st, k);
+  cJSON_AddNumberToObject(st, k, 0);
+}
+
 static void clear_local_progress_only(const char *id) {
   cJSON *lit = lib_get(id);
   if (lit) {
     cJSON *st = cJSON_GetObjectItem(lit, "state");
-    if (st) {
-      cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
-      cJSON_DeleteItemFromObject(st, "video_id");
+    if (cJSON_IsObject(st)) {
+      hist_json_zero(st, "timeOffset");
+      cJSON_DeleteItemFromObjectCaseSensitive(st, "video_id");
     }
     lib_save(lit);
   }
@@ -449,24 +571,70 @@ static void clear_local_watched_full(const char *id) {
   if (lit) {
     lib_set_movie_watched(lit, 0);
     cJSON *st = cJSON_GetObjectItem(lit, "state");
-    if (st) {
-      cJSON_DeleteItemFromObject(st, "watched");
-      cJSON_DeleteItemFromObject(st, "video_id");
-      cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
-      cJSON_ReplaceItemInObject(st, "timesWatched", cJSON_CreateNumber(0));
-      cJSON_ReplaceItemInObject(st, "flaggedWatched", cJSON_CreateNumber(0));
+    if (cJSON_IsObject(st)) {
+      cJSON_DeleteItemFromObjectCaseSensitive(st, "watched");
+      cJSON_DeleteItemFromObjectCaseSensitive(st, "video_id");
+      hist_json_zero(st, "timeOffset");
+      hist_json_zero(st, "timesWatched");
+      hist_json_zero(st, "flaggedWatched");
     }
     lib_save(lit);
   }
   lib_cw_remove(id);
 }
 
+static int sheet_opt_count(void) {
+  return (!H.sheetFromCw && H.sheetGrouped) ? 5 : 4;
+}
+
+static int picker_selected_count(void) {
+  int cnt = 0;
+  for (int i = 0; i < H.pickN; i++)
+    if (H.pickSel[i])
+      cnt++;
+  return cnt;
+}
+
+static void picker_ensure_visible(void) {
+  if (H.pickRow < H.pickScroll)
+    H.pickScroll = H.pickRow;
+  else if (H.pickRow >= H.pickScroll + HIST_PICK_VIS)
+    H.pickScroll = H.pickRow - HIST_PICK_VIS + 1;
+  int maxScr = H.pickN > HIST_PICK_VIS ? H.pickN - HIST_PICK_VIS : 0;
+  if (H.pickScroll < 0)
+    H.pickScroll = 0;
+  if (H.pickScroll > maxScr)
+    H.pickScroll = maxScr;
+}
+
+static void execute_picker_remove(void) {
+  unsigned long long ids[HIST_PICK_MAX];
+  int nIds = 0;
+  for (int i = 0; i < H.pickN; i++) {
+    if (H.pickSel[i] && H.pickItems[i].histId > 0)
+      ids[nIds++] = H.pickItems[i].histId;
+  }
+  if (nIds <= 0) {
+    toast(T("Select at least one episode"), 2000, NULL);
+    sound_focus();
+    return;
+  }
+  H.sheetOpen = 0;
+  H.sheetView = 0;
+  sound_play(SND_TOGGLE);
+  if (H.usingTrakt) {
+    int code = nIds == 1 ? 1 : (100 + nIds);
+    traktrows_remove_history_ids(ids, nIds, on_edit_done, (void *)(intptr_t)code);
+    remove_raw_ids_local(ids, nIds);
+  }
+}
+
 static void execute_sheet_action(void) {
   int i = H.sheetItem;
   int fromCw = H.sheetFromCw;
-  H.sheetOpen = 0;
 
   if (fromCw) {
+    H.sheetOpen = 0;
     if (i < 0 || i >= H.cw.n)
       return;
     Item it = H.cw.items[i];
@@ -475,15 +643,18 @@ static void execute_sheet_action(void) {
       if (traktrows_available())
         traktrows_cw_remove(&it);
       clear_local_progress_only(it.id);
+      remove_cw_idx_local(i);
       sound_play(SND_TOGGLE);
       on_edit_done(1, (void *)(intptr_t)3);
     } else if (H.sheetIdx == 1) {
       /* Full reset: Never watched (clears ALL Trakt history + playback + local state) */
       sound_play(SND_TOGGLE);
       if (traktrows_available() && !strncmp(it.id, "tt", 2)) {
+        remove_raw_imdb_local(it.id);
         traktrows_reset_title_history(it.type, it.id, NULL, on_edit_done, (void *)(intptr_t)2);
       } else {
         clear_local_watched_full(it.id);
+        remove_raw_imdb_local(it.id);
         on_edit_done(1, (void *)(intptr_t)2);
       }
     } else if (H.sheetIdx == 2) {
@@ -492,37 +663,84 @@ static void execute_sheet_action(void) {
     return;
   }
 
-  if (i < 0 || i >= H.n)
+  if (i < 0 || i >= H.n) {
+    H.sheetOpen = 0;
     return;
-  const HistCard *c = &H.items[i];
-  if (H.sheetIdx == 0) {
-    /* Remove this specific watch play from Trakt history */
-    if (H.usingTrakt && c->histId > 0) {
-      unsigned long long hid = c->histId;
-      traktrows_remove_history_entry(hid, on_edit_done, (void *)(intptr_t)1);
-      for (int k = 0; k < H.rawN; k++) {
-        if (H.raw[k].histId == hid) {
-          if (k + 1 < H.rawN)
-            memmove(&H.raw[k], &H.raw[k + 1], (size_t)(H.rawN - k - 1) * sizeof(HistCard));
-          H.rawN--;
-          break;
-        }
+  }
+  HistCard c = H.items[i];
+
+  /* Grouped card (5 options): 0=Remove all in group, 1=Choose episodes..., 2=Never watched, 3=Details, 4=Cancel */
+  if (H.sheetGrouped) {
+    if (H.sheetIdx == 0) {
+      H.sheetOpen = 0;
+      sound_play(SND_TOGGLE);
+      unsigned long long ids[HIST_PICK_MAX];
+      int nIds = 0;
+      for (int p = 0; p < H.pickN; p++)
+        if (H.pickItems[p].histId > 0)
+          ids[nIds++] = H.pickItems[p].histId;
+      if (H.usingTrakt && nIds > 0) {
+        traktrows_remove_history_ids(ids, nIds, on_edit_done, (void *)(intptr_t)(100 + nIds));
+        remove_raw_ids_local(ids, nIds);
+      } else {
+        clear_local_watched_full(c.imdb);
+        remove_raw_imdb_local(c.imdb);
+        toast(T("Removed from watch history!"), 2400, NULL);
       }
-      rebuild_display_list();
+      return;
+    }
+    if (H.sheetIdx == 1) {
+      /* Transition smoothly into multi-select grouped episode picker */
+      H.sheetView = 1;
+      H.pickZone = 0;
+      H.pickRow = 0;
+      H.pickScroll = 0;
+      H.pickBtn = 1;
+      memset(H.pickSel, 0, sizeof H.pickSel);
+      sound_play(SND_TOGGLE);
+      return;
+    }
+    H.sheetOpen = 0;
+    if (H.sheetIdx == 2) {
+      sound_play(SND_TOGGLE);
+      if (H.usingTrakt) {
+        remove_raw_imdb_local(c.imdb);
+        traktrows_reset_title_history(c.type, c.imdb, NULL, on_edit_done, (void *)(intptr_t)2);
+      } else {
+        clear_local_watched_full(c.imdb);
+        app_cw_stale();
+        remove_raw_imdb_local(c.imdb);
+        toast(T("Title reset as unwatched!"), 2400, NULL);
+      }
+    } else if (H.sheetIdx == 3) {
+      open_detail_for_hist(i);
+    }
+    return;
+  }
+
+  /* Single History card (4 options): 0=Remove this watch, 1=Never watched, 2=Details, 3=Cancel */
+  H.sheetOpen = 0;
+  if (H.sheetIdx == 0) {
+    /* Remove this specific watch play from Trakt history — zero flicker, keeps focus & scroll! */
+    if (H.usingTrakt && c.histId > 0) {
+      unsigned long long hid = c.histId;
+      traktrows_remove_history_entry(hid, on_edit_done, (void *)(intptr_t)1);
+      remove_raw_ids_local(&hid, 1);
     } else {
-      clear_local_watched_full(c->imdb);
-      load_page(1);
+      clear_local_watched_full(c.imdb);
+      remove_raw_imdb_local(c.imdb);
       toast(T("Removed from watch history!"), 2400, NULL);
     }
     sound_play(SND_TOGGLE);
   } else if (H.sheetIdx == 1) {
     /* Full reset: Never Watched + clear playback & Continue Watching */
     if (H.usingTrakt) {
-      traktrows_reset_title_history(c->type, c->imdb, NULL, on_edit_done, (void *)(intptr_t)2);
+      remove_raw_imdb_local(c.imdb);
+      traktrows_reset_title_history(c.type, c.imdb, NULL, on_edit_done, (void *)(intptr_t)2);
     } else {
-      clear_local_watched_full(c->imdb);
+      clear_local_watched_full(c.imdb);
       app_cw_stale();
-      load_page(1);
+      remove_raw_imdb_local(c.imdb);
       toast(T("Title reset as unwatched!"), 2400, NULL);
     }
     sound_play(SND_TOGGLE);
@@ -538,34 +756,132 @@ static void open_edit_sheet(int fromCw, int idx) {
     return;
   H.sheetOpen = 1;
   H.sheetFromCw = fromCw;
+  H.sheetView = 0;
   H.sheetIdx = 0;
   H.sheetItem = idx;
+  H.sheetGrouped = 0;
+  H.pickN = 0;
+  memset(H.pickSel, 0, sizeof H.pickSel);
+  if (!fromCw && H.items[idx].groupCount > 1) {
+    const HistCard *c = &H.items[idx];
+    int start = c->rawStart;
+    int end = start + c->groupCount;
+    if (start >= 0 && start < H.rawN) {
+      if (end > H.rawN)
+        end = H.rawN;
+      for (int p = start; p < end && H.pickN < HIST_PICK_MAX; p++)
+        H.pickItems[H.pickN++] = H.raw[p];
+    }
+    if (H.pickN > 1)
+      H.sheetGrouped = 1;
+  }
   sound_play(SND_HOLD);
 }
 
 static void enter(const void *params) {
   (void)params;
   H.sheetOpen = 0;
-  H.editMode = 0;
-  H.zone = 0;
-  H.barIdx = H.filter;
+  H.sheetView = 0;
   H.groupEps = !strcmp(store_get("histGroupEps", "false"), "true");
   unsigned tv = traktrows_watched_version();
   if (H.rawN == 0 || H.seenTraktVer != tv || H.usingTrakt != traktrows_available()) {
+    H.editMode = 0;
+    H.zone = 0;
+    H.barIdx = H.filter;
     H.seenTraktVer = tv;
     load_page(1);
   } else {
+    /* Returning from a title detail page: preserve exact zone, card focus, and scroll! */
     reload_cw();
     rebuild_display_list();
+    ensure_cw_visible(1);
+    ensure_visible(1);
   }
 }
 
 static void leave(void) {
   H.sheetOpen = 0;
+  H.sheetView = 0;
 }
 
 static int key(int k) {
   if (H.sheetOpen) {
+    if (H.sheetView == 1) {
+      /* Multi-select grouped episodes picker */
+      if (k == K_BACK) {
+        H.sheetView = 0;
+        sound_focus();
+        return 1;
+      }
+      if (H.pickZone == 0) {
+        if (k == K_UP && H.pickRow > 0) {
+          H.pickRow--;
+          picker_ensure_visible();
+          sound_focus();
+          return 1;
+        }
+        if (k == K_DOWN) {
+          if (H.pickRow + 1 < H.pickN) {
+            H.pickRow++;
+            picker_ensure_visible();
+            sound_focus();
+          } else {
+            H.pickZone = 1;
+            H.pickBtn = picker_selected_count() > 0 ? 1 : 0;
+            sound_focus();
+          }
+          return 1;
+        }
+        if (k == K_RIGHT) {
+          H.pickZone = 1;
+          H.pickBtn = picker_selected_count() > 0 ? 1 : 0;
+          sound_focus();
+          return 1;
+        }
+        if (k == K_OK && H.pickRow >= 0 && H.pickRow < H.pickN) {
+          H.pickSel[H.pickRow] = !H.pickSel[H.pickRow];
+          sound_play(SND_TOGGLE);
+          return 1;
+        }
+        return 1;
+      }
+      /* Footer buttons: 0 = Select/Clear all, 1 = Remove selected (K), 2 = Back */
+      if (k == K_UP && H.pickN > 0) {
+        H.pickZone = 0;
+        H.pickRow = H.pickN - 1;
+        picker_ensure_visible();
+        sound_focus();
+        return 1;
+      }
+      if (k == K_LEFT && H.pickBtn > 0) {
+        H.pickBtn--;
+        sound_focus();
+        return 1;
+      }
+      if (k == K_RIGHT && H.pickBtn < 2) {
+        H.pickBtn++;
+        sound_focus();
+        return 1;
+      }
+      if (k == K_OK) {
+        if (H.pickBtn == 0) {
+          int allSel = (picker_selected_count() == H.pickN);
+          for (int i = 0; i < H.pickN; i++)
+            H.pickSel[i] = allSel ? 0 : 1;
+          sound_play(SND_TOGGLE);
+        } else if (H.pickBtn == 1) {
+          execute_picker_remove();
+        } else {
+          H.sheetView = 0;
+          sound_focus();
+        }
+        return 1;
+      }
+      return 1;
+    }
+
+    /* Action sheet (sheetView == 0) */
+    int maxIdx = sheet_opt_count() - 1;
     if (k == K_BACK) {
       H.sheetOpen = 0;
       sound_focus();
@@ -576,7 +892,7 @@ static int key(int k) {
       sound_focus();
       return 1;
     }
-    if (k == K_DOWN && H.sheetIdx < 3) {
+    if (k == K_DOWN && H.sheetIdx < maxIdx) {
       H.sheetIdx++;
       sound_focus();
       return 1;
@@ -822,6 +1138,23 @@ static void h_card_foc(int i, int b) { (void)b; topnav_leave(); H.zone = 2; H.id
 static void h_card_act(int i, int b) { (void)b; topnav_leave(); H.zone = 2; H.idx = i; key(K_OK); }
 static void h_sheet_foc(int i, int b) { (void)b; H.sheetIdx = i; }
 static void h_sheet_act(int i, int b) { (void)b; H.sheetIdx = i; execute_sheet_action(); }
+static void h_pick_row_foc(int i, int b) { (void)b; H.pickZone = 0; H.pickRow = i; picker_ensure_visible(); }
+static void h_pick_row_act(int i, int b) {
+  (void)b;
+  H.pickZone = 0;
+  H.pickRow = i;
+  if (i >= 0 && i < H.pickN) {
+    H.pickSel[i] = !H.pickSel[i];
+    sound_play(SND_TOGGLE);
+  }
+}
+static void h_pick_btn_foc(int i, int b) { (void)b; H.pickZone = 1; H.pickBtn = i; }
+static void h_pick_btn_act(int i, int b) {
+  (void)b;
+  H.pickZone = 1;
+  H.pickBtn = i;
+  key(K_OK);
+}
 
 static void fmt_star_val(int rt, char *out, size_t cap) {
   if (rt % 2 == 0)
@@ -995,10 +1328,12 @@ static void draw(void) {
   } else if (fc) {
     text_draw(fc->title, padX, 142.0f, 44, 700, WHITE_A(255), -1.0f, 1120.0f, ALIGN_LEFT);
     char meta[260];
-    if (fc->season > 0 && fc->episode > 0 && fc->groupCount > 1)
-      snprintf(meta, sizeof meta, "S%02dE%02d   \xc2\xb7   %d %s   \xc2\xb7   %s %s", fc->season, fc->episode,
-               fc->groupCount, T("consecutive episodes"), T("Watched on"), fc->dateNice[0] ? fc->dateNice : "-");
-    else if (fc->season > 0 && fc->episode > 0)
+    if (fc->season > 0 && fc->episode > 0 && fc->groupCount > 1) {
+      char rng[40];
+      fmt_group_range(fc, rng, sizeof rng);
+      snprintf(meta, sizeof meta, "%s   \xc2\xb7   %d %s   \xc2\xb7   %s %s", rng, fc->groupCount,
+               T("consecutive episodes"), T("Watched on"), fc->dateNice[0] ? fc->dateNice : "-");
+    } else if (fc->season > 0 && fc->episode > 0)
       snprintf(meta, sizeof meta, "S%02dE%02d%s%s   \xc2\xb7   %s %s", fc->season, fc->episode,
                fc->epTitle[0] ? " · " : "", fc->epTitle, T("Watched on"), fc->dateNice[0] ? fc->dateNice : "-");
     else if (fc->year > 0)
@@ -1290,7 +1625,7 @@ static void draw(void) {
           gfx_image(tex, x, y, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
         else {
           ph_surface(x, y, cw, ch, 16.0f);
-          text_draw_wrapped(it->title, x + 16.0f, y + ch * 0.38f, cw - 32.0f, 4, 19, 600, WHITE_A(195), 0,
+          text_draw_wrapped(it->title, x + cw * 0.5f, y + ch * 0.38f, cw - 32.0f, 4, 19, 600, WHITE_A(195), 0,
                             ALIGN_CENTER, 25.0f);
         }
         gfx_rrect_v(x, y + ch - 78.0f, cw, 78.0f, 16.0f, RGBA(6, 7, 11, 0), RGBA(6, 7, 11, 210));
@@ -1339,10 +1674,133 @@ static void draw(void) {
   }
   gfx_clip_pop();
 
-  /* 4) Edit Action Sheet (Liquid Glass modal — tailored for Continue Watching OR Watch History) */
+  /* 4) Edit Action Sheet & Grouped Episode Picker (Apple tvOS Liquid Glass modal) */
   if (H.sheetOpen) {
-    char sTitle[160] = "", sSub[160] = "";
-    const char *opts[4];
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A(175));
+
+    /* 4a) Multi-select Grouped Episodes Picker (sheetView == 1) */
+    if (H.sheetView == 1 && H.pickN > 0) {
+      int selCnt = picker_selected_count();
+      int visN = H.pickN < HIST_PICK_VIS ? H.pickN : HIST_PICK_VIS;
+      float rowH = 62.0f, rowGap = 10.0f;
+      float sw = 860.0f, sh = 124.0f + visN * (rowH + rowGap) + 108.0f;
+      float sx = (SB_W - sw) * 0.5f, sy = (SB_H - sh) * 0.5f;
+      lglass_shell(sx, sy, sw, sh, 28.0f, RGBA(14, 15, 23, 244), 1.0f);
+      text_draw(H.pickItems[0].title, sx + 38.0f, sy + 30.0f, 28, 700, WHITE_A(252), -0.4f, sw - 220.0f, ALIGN_LEFT);
+
+      char sub[160];
+      snprintf(sub, sizeof sub, "%s  \xc2\xb7  %d / %d %s", T("Select episodes to remove"), selCnt, H.pickN,
+               T("selected"));
+      text_draw(sub, sx + 38.0f, sy + 70.0f, 17, 500, WHITE_A(162), 0, sw - 76.0f, ALIGN_LEFT);
+
+      if (H.pickN > HIST_PICK_VIS) {
+        int endVis = H.pickScroll + HIST_PICK_VIS;
+        if (endVis > H.pickN)
+          endVis = H.pickN;
+        char scrLbl[32];
+        snprintf(scrLbl, sizeof scrLbl, "%d\xe2\x80\x93%d / %d", H.pickScroll + 1, endVis, H.pickN);
+        text_draw(scrLbl, sx + sw - 38.0f, sy + 36.0f, 16, 600, WHITE_A(148), 0, 140.0f, ALIGN_RIGHT);
+      }
+
+      /* Hairline divider */
+      gfx_rrect(sx + 36.0f, sy + 108.0f, sw - 72.0f, 1.0f, 0, WHITE_A(26));
+
+      /* Visible episode rows */
+      float rowY = sy + 124.0f;
+      for (int vi = 0; vi < visN; vi++) {
+        int idx = H.pickScroll + vi;
+        if (idx >= H.pickN)
+          break;
+        const HistCard *ep = &H.pickItems[idx];
+        int foc = (H.pickZone == 0 && H.pickRow == idx);
+        int sel = H.pickSel[idx] != 0;
+        float rx = sx + 30.0f, rw = sw - 60.0f;
+
+        if (foc)
+          gfx_rrect(rx, rowY, rw, rowH, 14.0f, WHITE_A(248));
+        else if (sel)
+          gfx_rrect(rx, rowY, rw, rowH, 14.0f, RGBA(214, 62, 62, 54));
+        else
+          gfx_rrect(rx, rowY, rw, rowH, 14.0f, WHITE_A(14));
+        if (!foc && sel)
+          gfx_ring(rx, rowY, rw, rowH, 14.0f, 1.2f, RGBA(238, 92, 92, 130));
+
+        /* Circular Apple-style checkbox */
+        float cbx = rx + 18.0f, cby = rowY + (rowH - 26.0f) * 0.5f;
+        if (sel) {
+          gfx_rrect(cbx, cby, 26.0f, 26.0f, 13.0f, foc ? RGB(214, 54, 54) : RGB(228, 72, 72));
+          text_draw("\xe2\x9c\x93", cbx + 13.0f, cby + (26.0f - text_line_height(15)) * 0.5f, 15, 700, WHITE_A(255), 0,
+                    24.0f, ALIGN_CENTER);
+        } else {
+          gfx_ring(cbx, cby, 26.0f, 26.0f, 13.0f, 1.6f, foc ? RGBA(16, 18, 26, 155) : WHITE_A(115));
+        }
+
+        /* SxxExx badge */
+        char epCode[20];
+        snprintf(epCode, sizeof epCode, "S%02dE%02d", ep->season, ep->episode);
+        float bx = cbx + 40.0f;
+        gfx_rrect(bx, rowY + (rowH - 30.0f) * 0.5f, 88.0f, 30.0f, 10.0f,
+                  foc ? RGBA(14, 16, 24, 24) : WHITE_A(22));
+        text_draw(epCode, bx + 44.0f, rowY + (rowH - text_line_height(15)) * 0.5f, 15, 700,
+                  foc ? RGB(10, 11, 16) : WHITE_A(242), 0, 80.0f, ALIGN_CENTER);
+
+        /* Episode title + watched date */
+        const char *ename = ep->epTitle[0] ? ep->epTitle : ep->title;
+        text_draw(ename, bx + 104.0f, rowY + (rowH - text_line_height(19)) * 0.5f, 19, foc ? 600 : 500,
+                  foc ? RGB(10, 11, 16) : WHITE_A(234), -0.1f, rw - 380.0f, ALIGN_LEFT);
+        if (ep->dateNice[0]) {
+          text_draw(ep->dateNice, rx + rw - 18.0f, rowY + (rowH - text_line_height(15)) * 0.5f, 15, 500,
+                    foc ? RGBA(16, 18, 26, 175) : WHITE_A(145), 0, 170.0f, ALIGN_RIGHT);
+        }
+
+        hit_add(rx, rowY, rw, rowH, h_pick_row_foc, h_pick_row_act, idx, 0);
+        rowY += rowH + rowGap;
+      }
+
+      /* Footer bar: [Select all / Clear]  [Remove selected (K)]  [Back] */
+      float footY = sy + sh - 86.0f, footH = 54.0f;
+      gfx_rrect(sx + 36.0f, footY - 16.0f, sw - 72.0f, 1.0f, 0, WHITE_A(26));
+
+      char remLbl[80], cntStr[16];
+      snprintf(cntStr, sizeof cntStr, "%d", selCnt);
+      snprintf(remLbl, sizeof remLbl, "%s", T1("Remove selected ({n})", "n", cntStr));
+      const char *btnLbl[3] = {
+        (selCnt == H.pickN) ? T("Clear selection") : T("Select all"),
+        remLbl,
+        T("Back")
+      };
+      float btnW[3] = { 230.0f, 330.0f, 180.0f };
+      float gapB = 18.0f;
+      float totalBW = btnW[0] + btnW[1] + btnW[2] + gapB * 2.0f;
+      float bx0 = sx + (sw - totalBW) * 0.5f;
+      for (int bi = 0; bi < 3; bi++) {
+        int bf = (H.pickZone == 1 && H.pickBtn == bi);
+        uint32_t bg, fg;
+        if (bi == 1) {
+          if (bf) {
+            bg = selCnt > 0 ? RGB(232, 62, 62) : WHITE_A(220);
+            fg = selCnt > 0 ? WHITE_A(255) : RGB(10, 11, 16);
+          } else {
+            bg = selCnt > 0 ? RGBA(205, 52, 52, 200) : WHITE_A(14);
+            fg = selCnt > 0 ? WHITE_A(250) : WHITE_A(112);
+          }
+        } else {
+          bg = bf ? WHITE_A(248) : WHITE_A(18);
+          fg = bf ? RGB(10, 11, 16) : WHITE_A(232);
+        }
+        gfx_rrect(bx0, footY, btnW[bi], footH, 14.0f, bg);
+        text_draw(btnLbl[bi], bx0 + btnW[bi] * 0.5f, footY + (footH - text_line_height(18)) * 0.5f, 18,
+                  bf || (bi == 1 && selCnt > 0) ? 700 : 600, fg, 0, btnW[bi] - 20.0f, ALIGN_CENTER);
+        hit_add(bx0, footY, btnW[bi], footH, h_pick_btn_foc, h_pick_btn_act, bi, 0);
+        bx0 += btnW[bi] + gapB;
+      }
+      return;
+    }
+
+    /* 4b) Primary Action Sheet (sheetView == 0) */
+    char sTitle[160] = "", sSub[192] = "", opt0Buf[128] = "";
+    const char *opts[5];
+    int nOpts = 4, dangerIdx = 1;
     if (H.sheetFromCw && H.sheetItem >= 0 && H.sheetItem < H.cw.n) {
       const Item *ci = &H.cw.items[H.sheetItem];
       snprintf(sTitle, sizeof sTitle, "%s", ci->name);
@@ -1355,36 +1813,55 @@ static void draw(void) {
       opts[1] = T("Mark as never watched (clear ALL Trakt history)");
       opts[2] = T("Open title details");
       opts[3] = T("Cancel");
+      nOpts = 4;
+      dangerIdx = 1;
     } else if (!H.sheetFromCw && H.sheetItem >= 0 && H.sheetItem < H.n) {
       const HistCard *sc = &H.items[H.sheetItem];
       snprintf(sTitle, sizeof sTitle, "%s", sc->title);
-      if (sc->season > 0 && sc->episode > 0)
-        snprintf(sSub, sizeof sSub, "S%02dE%02d  \xc2\xb7  %s", sc->season, sc->episode, sc->dateNice);
-      else
-        snprintf(sSub, sizeof sSub, "%s", sc->dateNice[0] ? sc->dateNice : T("Watched"));
-      opts[0] = T("Remove this watch from history");
-      opts[1] = T("Mark as never watched (clear progress & Continue Watching)");
-      opts[2] = T("Open title details");
-      opts[3] = T("Cancel");
+      if (H.sheetGrouped && H.pickN > 1) {
+        char rng[40], nStr[16];
+        fmt_group_range(sc, rng, sizeof rng);
+        snprintf(sSub, sizeof sSub, "%s  \xc2\xb7  %d %s", rng, H.pickN, T("consecutive episodes"));
+        snprintf(nStr, sizeof nStr, "%d", H.pickN);
+        snprintf(opt0Buf, sizeof opt0Buf, "%s", T1("Remove all {n} episodes in this group", "n", nStr));
+        opts[0] = opt0Buf;
+        opts[1] = T("Choose episodes from group\xe2\x80\xa6");
+        opts[2] = T("Mark as never watched (clear progress & Continue Watching)");
+        opts[3] = T("Open title details");
+        opts[4] = T("Cancel");
+        nOpts = 5;
+        dangerIdx = 2;
+      } else {
+        if (sc->season > 0 && sc->episode > 0)
+          snprintf(sSub, sizeof sSub, "S%02dE%02d  \xc2\xb7  %s", sc->season, sc->episode, sc->dateNice);
+        else
+          snprintf(sSub, sizeof sSub, "%s", sc->dateNice[0] ? sc->dateNice : T("Watched"));
+        opts[0] = T("Remove this watch from history");
+        opts[1] = T("Mark as never watched (clear progress & Continue Watching)");
+        opts[2] = T("Open title details");
+        opts[3] = T("Cancel");
+        nOpts = 4;
+        dangerIdx = 1;
+      }
     } else {
       H.sheetOpen = 0;
       return;
     }
-    gfx_rect(0, 0, SB_W, SB_H, BLACK_A(170));
-    float sw = 720.0f, sh = 420.0f, sx = (SB_W - sw) * 0.5f, sy = (SB_H - sh) * 0.5f;
-    lglass_shell(sx, sy, sw, sh, 28.0f, RGBA(15, 16, 24, 240), 1.0f);
+    float sw = 740.0f, sh = 148.0f + nOpts * 70.0f, sx = (SB_W - sw) * 0.5f, sy = (SB_H - sh) * 0.5f;
+    lglass_shell(sx, sy, sw, sh, 28.0f, RGBA(15, 16, 24, 242), 1.0f);
     text_draw(sTitle, sx + 36.0f, sy + 32.0f, 28, 700, WHITE_A(252), -0.4f, sw - 72.0f, ALIGN_LEFT);
-    text_draw(sSub, sx + 36.0f, sy + 72.0f, 17, 500, WHITE_A(155), 0, sw - 72.0f, ALIGN_LEFT);
+    text_draw(sSub, sx + 36.0f, sy + 72.0f, 17, 500, WHITE_A(158), 0, sw - 72.0f, ALIGN_LEFT);
 
-    float ry = sy + 126.0f;
-    for (int i = 0; i < 4; i++) {
+    float ry = sy + 124.0f;
+    for (int i = 0; i < nOpts; i++) {
       int f = (H.sheetIdx == i);
+      int isDanger = (i == dangerIdx);
       float rh = 58.0f;
       if (f)
-        gfx_rrect(sx + 28.0f, ry, sw - 56.0f, rh, 14.0f, i == 1 ? RGB(224, 68, 68) : WHITE_A(248));
+        gfx_rrect(sx + 28.0f, ry, sw - 56.0f, rh, 14.0f, isDanger ? RGB(224, 68, 68) : WHITE_A(248));
       else
         gfx_rrect(sx + 28.0f, ry, sw - 56.0f, rh, 14.0f, WHITE_A(16));
-      uint32_t fg = f ? (i == 1 ? WHITE_A(255) : RGB(10, 11, 16)) : WHITE_A(230);
+      uint32_t fg = f ? (isDanger ? WHITE_A(255) : RGB(10, 11, 16)) : WHITE_A(230);
       text_draw(opts[i], sx + 48.0f, ry + (rh - text_line_height(19)) * 0.5f, 19, f ? 600 : 500, fg, 0, sw - 96.0f,
                 ALIGN_LEFT);
       hit_add(sx + 28.0f, ry, sw - 56.0f, rh, h_sheet_foc, h_sheet_act, i, 0);

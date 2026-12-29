@@ -89,6 +89,8 @@ typedef struct {
 void traktrows_fetch_history(const char *filter, int page, int limit,
                              void (*cb)(TraktHistItem *items, int n, int hasMore, void *ud), void *ud);
 void traktrows_remove_history_entry(unsigned long long histId, void (*cb)(int ok, void *ud), void *ud);
+void traktrows_remove_history_ids(const unsigned long long *histIds, int nIds,
+                                  void (*cb)(int ok, void *ud), void *ud);
 void traktrows_reset_title_history(const char *type, const char *imdb, const char *videoId,
                                    void (*cb)(int ok, void *ud), void *ud);
 

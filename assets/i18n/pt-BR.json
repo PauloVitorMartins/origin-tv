@@ -276,5 +276,14 @@
   "Season avg": "Média temp.",
   "Ep avg": "Média eps.",
   "Unrated": "Não avaliado",
-  "consecutive episodes": "episódios seguidos"
+  "consecutive episodes": "episódios seguidos",
+  "Remove all {n} episodes in this group": "Remover todos os {n} episódios deste grupo",
+  "Choose episodes from group…": "Escolher episódios do grupo…",
+  "Select episodes to remove": "Selecione os episódios para remover",
+  "selected": "selecionados",
+  "Select all": "Selecionar todos",
+  "Clear selection": "Limpar seleção",
+  "Remove selected ({n})": "Remover selecionados ({n})",
+  "Select at least one episode": "Selecione pelo menos um episódio",
+  "Removed {n} episodes from watch history!": "{n} episódios removidos do histórico!"
 }

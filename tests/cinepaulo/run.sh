@@ -1,0 +1,61 @@
+#!/bin/bash
+# CUSTOM_FORK: CinePaulo automated test & integrity audit suite
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+mkdir -p "$ROOT/build"
+
+echo "== 1/4: CinePaulo C unit tests (History grouping/focus + Autoplay high-bitrate) =="
+cc -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -Wall -Wextra -Wno-unused-parameter -O1 -g \
+  -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
+  "$ROOT/tests/cinepaulo/cinepaulo_test.c" \
+  "$ROOT/src/core/best.c" \
+  "$ROOT/third_party/cjson/cJSON.c" \
+  -lm -o "$ROOT/build/cinepaulo_test"
+"$ROOT/build/cinepaulo_test"
+
+echo "== 2/4: OTA Catalog (catalogs/sagas.json) integrity & sync check =="
+python3 - "$ROOT" <<'PY'
+import json, re, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+data = json.loads((root / "catalogs/sagas.json").read_text(encoding="utf-8"))
+assert isinstance(data.get("version"), int) and data["version"] >= 460, "bad OTA version"
+sagas = data.get("sagas", [])
+assert len(sagas) >= 56, f"expected >= 56 sagas, got {len(sagas)}"
+seen_saga_ids = set()
+total = 0
+for s in sagas:
+    sid = s["id"]
+    assert sid and sid not in seen_saga_ids, f"duplicate saga id {sid}"
+    seen_saga_ids.add(sid)
+    assert re.match(r"^tt\d+$", s["heroImdb"]), f"bad heroImdb in {sid}"
+    assert s["category"] in (1, 2, 3, 4), f"bad category in {sid}"
+    seen_imdb = set()
+    for t in s["titles"]:
+        assert re.match(r"^tt\d+$", t["imdb"]), f"bad imdb {t['imdb']} in {sid}"
+        assert t["type"] in ("movie", "series"), f"bad type {t['type']} in {sid}"
+        assert t["title"].strip(), f"empty title in {sid}"
+        assert t["imdb"] not in seen_imdb, f"duplicate {t['imdb']} inside saga {sid}"
+        seen_imdb.add(t["imdb"])
+        total += 1
+barbie = next(s for s in sagas if s["id"] == "barbie")
+assert len(barbie["titles"]) >= 48, f"expected >= 48 barbie titles, got {len(barbie['titles'])}"
+print(f"ok   catalogs/sagas.json v{data['version']}: {len(sagas)} sagas, {total} titles, barbie={len(barbie['titles'])}, 0 duplicates")
+PY
+
+echo "== 3/4: i18n integrity =="
+python3 "$ROOT/tools/i18n-check.py"
+
+echo "== 4/4: Core regression suites (best, subs, stprof, addons, reviews, history) =="
+bash "$ROOT/tests/best/rank.sh" >/dev/null
+bash "$ROOT/tests/best/tags.sh" >/dev/null
+bash "$ROOT/tests/best/lang.sh" >/dev/null
+bash "$ROOT/tests/best/first.sh" >/dev/null
+bash "$ROOT/tests/best/early.sh" >/dev/null
+bash "$ROOT/tests/subs/run.sh" >/dev/null
+bash "$ROOT/tests/stprof/run.sh" >/dev/null
+bash "$ROOT/tests/addons/run.sh" >/dev/null
+bash "$ROOT/tests/reviews/run.sh" >/dev/null
+bash "$ROOT/tests/history/run.sh" >/dev/null
+echo "ALL CINEPAULO & CORE TESTS PASSED!"

@@ -88,7 +88,7 @@ static struct {
   int ncats, catIdx;
 
   QuickChip chips[D_MAX_CHIPS];
-  int nchips, chipIdx;
+  int nchips, visChips, chipIdx;
 
   int genreIdx; /* 0 = All (unless genreReq, then genres[0]) */
 
@@ -338,8 +338,9 @@ static CatalogDef active_addon_def(void) {
     snprintf(d.extra, sizeof d.extra, "%s", ex);
     snprintf(d.url, sizeof d.url, "%s/%s.json", d.path, ex);
   } else {
-    d.extra[0] = 0;
-    snprintf(d.url, sizeof d.url, "%s.json", d.path);
+    /* Preserve default addon extras computed by addon_cat_default_extra() */
+    if (!d.extra[0])
+      snprintf(d.url, sizeof d.url, "%s.json", d.path);
   }
   return d;
 }
@@ -393,7 +394,11 @@ static void on_disc_page(ItemList *l, int more, void *ud) {
   int before = D.items.n;
   append_items_dedup(l);
   int add = D.items.n - before;
-  D.skipAt += l->total > 0 ? l->total : l->n;
+  /* For Trakt paginated rows (page = skip/42 + 1), always advance by 42 so 37..41-item pages don't loop page 1 */
+  if (D.catIdx >= 0 && D.catIdx < D.ncats && D.cats[D.catIdx].srcKind == SRC_TRAKT)
+    D.skipAt += 42;
+  else
+    D.skipAt += l->total > 0 ? l->total : l->n;
   if (more == 0 || !l->total || !add || D.items.n >= D_MAX_ITEMS)
     D.more = 0;
   D.loading = 0;
@@ -589,7 +594,7 @@ static void enter(const void *p) {
   (void)p;
   D.pickerOpen = 0;
   unsigned rv = recs_version();
-  if (!D.built || D.seenRecsVer != rv) {
+  if (!D.built) {
     D.seenRecsVer = rv;
     build_types();
     build_cats_for_type();
@@ -597,6 +602,14 @@ static void enter(const void *p) {
     D.focusZone = 0;
     D.pillIdx = 0;
     load_grid();
+  } else if (D.seenRecsVer != rv) {
+    /* Only refresh when actively viewing a Recs catalog; never wipe Trakt/Addon scroll & focus on Detail return! */
+    D.seenRecsVer = rv;
+    if (D.catIdx >= 0 && D.catIdx < D.ncats &&
+        (D.cats[D.catIdx].srcKind == SRC_RECS_MIX || D.cats[D.catIdx].srcKind == SRC_RECS_ROW)) {
+      build_cats_for_type();
+      load_grid();
+    }
   }
 }
 
@@ -670,13 +683,14 @@ static int key(int k) {
       sound_focus();
       return 1;
     }
+    int maxChips = D.visChips > 0 ? D.visChips : D.nchips;
     if (k == K_LEFT && D.chipIdx > 0) {
       D.chipIdx--;
       sound_focus();
-    } else if (k == K_RIGHT && D.chipIdx < D.nchips - 1) {
+    } else if (k == K_RIGHT && D.chipIdx < maxChips - 1) {
       D.chipIdx++;
       sound_focus();
-    } else if (k == K_OK && D.chipIdx < D.nchips) {
+    } else if (k == K_OK && D.chipIdx < maxChips) {
       int targetCat = D.chips[D.chipIdx].catIdx;
       if (targetCat != D.catIdx) {
         D.catIdx = targetCat;
@@ -749,19 +763,24 @@ static void tick(float dt) {
 static void h_pill_foc(int i, int b) {
   (void)b;
   if (!D.pickerOpen) {
+    topnav_leave();
     D.focusZone = 0;
     D.pillIdx = i;
   }
 }
 static void h_pill_act(int i, int b) {
   (void)b;
-  D.focusZone = 0;
-  D.pillIdx = i;
-  open_picker();
+  if (!D.pickerOpen) {
+    topnav_leave();
+    D.focusZone = 0;
+    D.pillIdx = i;
+    open_picker();
+  }
 }
 static void h_chip_foc(int i, int b) {
   (void)b;
   if (!D.pickerOpen) {
+    topnav_leave();
     D.focusZone = 1;
     D.chipIdx = i;
   }
@@ -769,6 +788,7 @@ static void h_chip_foc(int i, int b) {
 static void h_chip_act(int i, int b) {
   (void)b;
   if (!D.pickerOpen && i < D.nchips) {
+    topnav_leave();
     D.focusZone = 1;
     D.chipIdx = i;
     int targetCat = D.chips[i].catIdx;
@@ -783,6 +803,7 @@ static void h_chip_act(int i, int b) {
 static void h_card_foc(int i, int b) {
   (void)b;
   if (!D.pickerOpen) {
+    topnav_leave();
     D.focusZone = 2;
     D.idx = i;
   }
@@ -790,6 +811,7 @@ static void h_card_foc(int i, int b) {
 static void h_card_act(int i, int b) {
   (void)b;
   if (!D.pickerOpen) {
+    topnav_leave();
     D.focusZone = 2;
     D.idx = i;
     open_focused();
@@ -874,6 +896,7 @@ static void draw(void) {
 
   /* Row 2: Quick Mood / Suggestion Chips for instant 1-tap switching */
   float gridTop = 200.0f;
+  D.visChips = 0;
   if (D.nchips > 0) {
     float cy = 186.0f, ch = 42.0f, cx = sx;
     for (int i = 0; i < D.nchips; i++) {
@@ -883,6 +906,7 @@ static void draw(void) {
       float cw = tw + 38.0f;
       if (cx + cw > SB_W - 92.0f)
         break;
+      D.visChips = i + 1;
       uint32_t bg = foc ? WHITE_A(245) : (active ? acc_a(0.42f) : WHITE_A(16));
       gfx_rrect(cx, cy, cw, ch, 21.0f, bg);
       if (!foc)
@@ -933,7 +957,7 @@ static void draw(void) {
         if (tex)
           gfx_image(tex, cx, cy, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
         else
-          text_draw_wrapped(it->name, cx + 16.0f, cy + ch * 0.38f, cw - 32.0f, 4, 22, 600, WHITE_A(195), 0,
+          text_draw_wrapped(it->name, cx + cw * 0.5f, cy + ch * 0.38f, cw - 32.0f, 4, 22, 600, WHITE_A(195), 0,
                             ALIGN_CENTER, 28.0f);
         if (traktrows_effective_item_watched(it, lib_is_marked_watched(it))) {
           gfx_rrect(cx + cw - 42.0f, cy + 10.0f, 32.0f, 32.0f, 16.0f, RGBA(16, 185, 129, 238));
@@ -960,6 +984,7 @@ static void draw(void) {
 
   /* Filter dropdown overlay */
   if (D.pickerOpen) {
+    hit_shield(0, 0, SB_W, SB_H);
     gfx_rect(0, 0, SB_W, SB_H, RGBA(0, 0, 0, 160));
     int n = picker_count();
     float dw = 720.0f, rowH = 60.0f, maxVis = 10;

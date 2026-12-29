@@ -81,8 +81,8 @@ O CinePaulo usa o package exclusivo `io.github.paulovitormartins.origin`, podend
 - **Aba Histórico (`Histórico`):**
   - **Carrossel Continuar Assistindo** no topo (com nota da série/média ou filme e opção de zerar para `00:00` ou marcar como nunca assistido).
   - **Grade completa paginada** (até 2.400 registros) com **nota da série + nota individual do episódio (`Ep ★`)** e ícone minimalista de **estrela cortada** sempre que não avaliado.
-  - **Botão `Juntar episódios`:** colapsa episódios **estritamente consecutivos** da mesma série em 1 único card exibindo apenas o último episódio da sequência (ex.: `S01E06`) e a nota da série/média; assistir a um filme ou outra série no meio interrompe naturalmente o agrupamento.
-  - **Modo `Editar histórico`:** remova reproduções individuais ou resete títulos completos direto no Trakt.
+  - **Botão `Juntar episódios` + Edição Avançada de Grupos:** colapsa episódios **estritamente consecutivos** da mesma série em 1 único card exibindo apenas o último episódio da sequência (ex.: `S01E06`) e a nota da série/média; ao editar um card agrupado, um modal Liquid Glass oferece **remover todos os episódios do grupo de uma vez** ou abrir o **seletor multi-seleção** para escolher exatamente quais episódios daquela sequência remover.
+  - **Modo `Editar histórico` sem piscar nem perder posição:** remova reproduções individuais, grupos ou títulos completos direto no Trakt mantendo o foco e a rolagem exatamente onde você está (ideal para editar itens no final do histórico).
 
 ### 5. Coleções Auditadas, MCU Prime, Streamings, Novelas & Canais
 - **Coleção Prime: MCU & Multiverso (`MCU`):** sempre na última aba da barra superior, com **96 títulos Marvel pós-2000** (filmes e séries, sem os derivados mal avaliados da Sony) em ordem cronológica auditada, filtros *Multiverso Completo*, *Universo Principal (616)* e *Navegando o Multiverso*, além de *Filmes & Séries / Só Filmes / Só Séries* e progresso da maratona integrado ao Trakt.
@@ -118,20 +118,16 @@ O CinePaulo usa o package exclusivo `io.github.paulovitormartins.origin`, podend
 
 ## Compilação & Testes Locais
 
-### Rodar toda a suíte de testes
+### Rodar toda a suíte de testes (CinePaulo + Core)
 ```bash
-python3 tools/i18n-check.py && \
-bash tests/stprof/run.sh && \
-bash tests/addons/run.sh && \
-bash tests/reviews/run.sh && \
-bash tests/history/run.sh
+bash tests/cinepaulo/run.sh
 ```
 
 ### Gerar APK Android TV localmente
 ```bash
 export ANDROID_HOME=~/Android/Sdk ANDROID_SDK=~/Android/Sdk
 NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n1)
-NDK="$NDK" SB_VERSION=4.6.0 ABIS=x86_64 bash tools/android/build-apk.sh
+NDK="$NDK" SB_VERSION=4.7.0 ABIS=x86_64 bash tools/android/build-apk.sh
 ```
 Para publicar a release assinada multi-ABI (`arm64` + `armv7` + `x86_64` + Universal), execute a workflow [`android-custom-release.yml`](.github/workflows/android-custom-release.yml) no GitHub Actions informando o número da versão.
 

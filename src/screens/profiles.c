@@ -138,6 +138,8 @@ static void close_now(void) {
   P.holdOk = 0;
   PE.mode = 0;
   PE.reqGen++;
+  PE.catsLoading = 0;
+  PE.loading = 0;
   avatar_release_tab_textures();
   free(PE.items);
   PE.items = NULL;
@@ -587,13 +589,27 @@ static int pe_key(int k) {
         sound_focus();
         if (strcmp(PE.cats[PE.catIdx].id, "__url") != 0)
           avatar_load_cat(PE.catIdx, 0);
+        else {
+          avatar_release_tab_textures();
+          free(PE.items);
+          PE.items = NULL;
+          PE.nItems = 0;
+          PE.hasMore = 0;
+        }
       } else if (k == K_RIGHT && PE.catIdx + 1 < PE.nCats) {
         PE.catIdx++;
         sound_focus();
         if (strcmp(PE.cats[PE.catIdx].id, "__url") != 0)
           avatar_load_cat(PE.catIdx, 0);
+        else {
+          avatar_release_tab_textures();
+          free(PE.items);
+          PE.items = NULL;
+          PE.nItems = 0;
+          PE.hasMore = 0;
+        }
       } else if (k == K_DOWN) {
-        if (PE.nItems > 0) {
+        if (PE.nItems > 0 && strcmp(PE.cats[PE.catIdx].id, "__url") != 0) {
           PE.gZone = 1;
           sound_focus();
         }
@@ -635,7 +651,7 @@ static int pe_key(int k) {
       if (PE.gIdx + cols < PE.nItems) {
         PE.gIdx += cols;
         sound_focus();
-      } else if (PE.gIdx < PE.nItems - 1) {
+      } else if ((r + 1) * cols < PE.nItems) {
         PE.gIdx = PE.nItems - 1;
         sound_focus();
       }
@@ -1014,6 +1030,14 @@ static void on_pin(int ok, const char *err, void *ud) {
       f(idx);
       return;
     }
+    if (P.editPickMode) {
+      P.pinMode = 0;
+      P.pin[0] = 0;
+      P.err[0] = 0;
+      sound_play(SND_TOGGLE);
+      edit_open_for(idx, 1, 0);
+      return;
+    }
     leave_for(idx);
     return;
   }
@@ -1051,8 +1075,12 @@ static void on_added(int ok, const char *err, void *ud) {
   osk_close(&P.osk);
   NvProfile p;
   for (int i = 0; i < prof_count() && i < MAXP; i++)
-    if (prof_get(i, &p) && !strcasecmp(p.name, P.addName))
+    if (prof_get(i, &p) && !strcasecmp(p.name, P.addName)) {
       P.idx = i;
+      /* CUSTOM_FORK: immediately sync newly created TV profile to Cloud Sync so next pull never deletes it */
+      push_profile_meta_by_id(p.index, NULL);
+      break;
+    }
 }
 static void on_sync_paired(int ok, const char *msg) { /* CUSTOM_FORK */
   P.busy = 0;
@@ -1138,9 +1166,17 @@ static void choose(int i) {
   NvProfile p;
   if (!prof_get(i, &p))
     return;
-  if (P.editPickMode) { /* CUSTOM_FORK: open visual Profile Editor for this profile */
-    sound_play(SND_TOGGLE);
-    edit_open_for(p.index, 1, 0);
+  if (P.editPickMode) { /* CUSTOM_FORK: verify PIN before editing a PIN-protected profile! */
+    if (!p.pin) {
+      sound_play(SND_TOGGLE);
+      edit_open_for(p.index, 1, 0);
+      return;
+    }
+    P.pinFor = p;
+    P.pinMode = 1;
+    P.pad = 0;
+    P.pin[0] = 0;
+    P.err[0] = 0;
     return;
   }
   if (!p.pin) {
@@ -1213,8 +1249,8 @@ static int current_locked(void) {
   return 0;
 }
 int profiles_back_leaves(void) {
-  return P.open && app_splash_done && !P.addMode && !P.pinMode && !PE.mode && !P.editPickMode && P.mode == PF_START &&
-         current_locked();
+  return P.open && app_splash_done && !P.addMode && !P.pinMode && !PE.mode && !P.editPickMode && !P.reorderMode &&
+         !P.syncBtn && P.mode == PF_START && current_locked();
 }
 static int key(int k) {
   if (!P.open || (P.mode == PF_START && !app_splash_done))
@@ -1465,7 +1501,7 @@ static void h_field(int a, int b) { /* the keyboard back, when the system put it
   (void)a;
   (void)b;
   if (P.open && !P.busy)
-    osk_system_open(P.addName, KB_NAME);
+    osk_system_open(P.addName, P.syncMode ? KB_TEXT : KB_NAME);
 }
 static void h_save(int a, int b) {
   (void)a;
@@ -1682,7 +1718,7 @@ static void draw(void) {
     text_draw("feito com amor para Bruna e fam\xc3\xadlia", SB_W / 2, SB_H - 46, 15, 500, WHITE_A(155), 0.3f, SB_W - 48,
               ALIGN_CENTER);
   } else if (!P.pinMode) {
-    int n = P.editPickMode ? prof_count() : tile_count();
+    int n = (P.editPickMode || P.reorderMode) ? prof_count() : tile_count();
     float D = n <= 5 ? 218 : 158, G = n <= 5 ? 58 : 42, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
           y = SB_H / 2 - D / 2 - 22;
     /* CUSTOM_FORK: Understated monochrome CinePaulo wordmark at top center */
@@ -1905,7 +1941,7 @@ void profiles_open(int mode) {
   P.open = 1;
   P.was = 1;
   P.back = NULL;
-  P.direct = P.setPin = P.rename = P.syncMode = P.syncBtn = P.editPickMode = 0;
+  P.direct = P.setPin = P.rename = P.syncMode = P.syncBtn = P.editPickMode = P.reorderMode = P.holdOk = 0;
   PE.mode = 0;
   P.onPin = NULL;
   P.submit = NULL;
