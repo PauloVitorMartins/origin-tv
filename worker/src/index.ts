@@ -862,7 +862,7 @@ async function saveAll(){
     CFG.trakt = cid ? {client_id:cid, ...(sec ? {client_secret:sec} : {})} : undefined;
     CFG.iptvPlaylists = (Array.isArray(CFG.iptvPlaylists) ? CFG.iptvPlaylists : [])
       .map(p => ({ name: (p.name||'').trim(), url: (p.url||'').trim(), epgUrl: (p.epgUrl||'').trim() }))
-      .filter(p => /^https?:\/\//i.test(p.url))
+      .filter(p => p.url.startsWith('http://') || p.url.startsWith('https://'))
       .slice(0, 3);
     CFG.updatedAt = Math.floor(Date.now()/1000);
     await api('/api/admin/config', {method:'PUT', body:JSON.stringify(CFG)});
