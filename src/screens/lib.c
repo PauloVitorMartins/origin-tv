@@ -10,6 +10,10 @@
 #include "core/iptv_lists.h"
 #include "core/json.h"
 #include "core/store.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: My List Trakt Lists Hub */
+#include "core/form.h" /* CUSTOM_FORK: form_touch */
+#include "ui/osk.h" /* CUSTOM_FORK: New Trakt list keyboard */
+#include "platform/plat.h" /* CUSTOM_FORK: KB_NAME / plat_text_input */
 #include "ui/shared.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
@@ -18,6 +22,7 @@
 #include "ui/widgets.h"
 #include "ui/sound.h"
 #include "core/hit.h"
+#include <SDL2/SDL.h> /* CUSTOM_FORK: SDL_IsTextInputActive */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -378,8 +383,586 @@ static void paint(void) {
   if (!app_scroll_hold())
     tween_to(&L.gridY, -row * row_h(), 0.32f, EASE_OUT);
 } /* (a desktop's hover: the grid stays put) */
+
+/* ---- CUSTOM_FORK: Trakt-powered My List (Watchlist Movies, Watchlist Series, Personal Trakt Lists & + New List) ---- */
+#define TL_MAX_TABS 28
+typedef struct {
+  char label[80];
+  char url[160];
+  char slug[96];
+} TlTab;
+static struct {
+  TlTab tabs[TL_MAX_TABS];
+  int ntabs;
+  int tab;      /* active list tab index (0..ntabs-1) */
+  int ri;       /* focused rail pill index (0..ntabs; ntabs == "+ New list") */
+  int zone;     /* 0 = rail, 1 = poster grid */
+  int idx;      /* focused poster index */
+  ItemList items;
+  int loading, loaded, dirty;
+  unsigned gen, seenListVer;
+  Tween gridY, railOff;
+  Nudge nudge;
+  /* Create new Trakt list modal */
+  int creating, busy;
+  char newName[64];
+  Osk osk;
+} TL;
+
+void lib_trakt_dirty(void) {
+  TL.dirty = 1;
+}
+
+static int tl_mode(void) {
+  return !form_touch() && traktrows_available();
+}
+
+static void tl_build_tabs(const char *selectSlug) {
+  char keepUrl[160] = "";
+  if (!selectSlug && TL.ntabs > 0 && TL.tab >= 0 && TL.tab < TL.ntabs)
+    snprintf(keepUrl, sizeof keepUrl, "%s", TL.tabs[TL.tab].url);
+  TL.ntabs = 0;
+  snprintf(TL.tabs[TL.ntabs].label, sizeof TL.tabs[0].label, "%s", T("Watchlist \xc2\xb7 Movies"));
+  snprintf(TL.tabs[TL.ntabs].url, sizeof TL.tabs[0].url, "trakt:watchlist/movies");
+  TL.tabs[TL.ntabs].slug[0] = 0;
+  TL.ntabs++;
+
+  snprintf(TL.tabs[TL.ntabs].label, sizeof TL.tabs[0].label, "%s", T("Watchlist \xc2\xb7 Series"));
+  snprintf(TL.tabs[TL.ntabs].url, sizeof TL.tabs[0].url, "trakt:watchlist/shows");
+  TL.tabs[TL.ntabs].slug[0] = 0;
+  TL.ntabs++;
+
+  int nu = traktrows_user_list_count();
+  for (int i = 0; i < nu && TL.ntabs < TL_MAX_TABS; i++) {
+    char nm[72], sl[96];
+    if (!traktrows_user_list_get(i, nm, sizeof nm, sl, sizeof sl))
+      continue;
+    snprintf(TL.tabs[TL.ntabs].label, sizeof TL.tabs[0].label, "%s", nm);
+    snprintf(TL.tabs[TL.ntabs].url, sizeof TL.tabs[0].url, "trakt:list/%s", sl);
+    snprintf(TL.tabs[TL.ntabs].slug, sizeof TL.tabs[0].slug, "%s", sl);
+    TL.ntabs++;
+  }
+
+  int found = 0;
+  if (selectSlug && *selectSlug) {
+    for (int i = 0; i < TL.ntabs; i++)
+      if (!strcmp(TL.tabs[i].slug, selectSlug)) {
+        TL.tab = TL.ri = i;
+        found = 1;
+        break;
+      }
+  } else if (keepUrl[0]) {
+    for (int i = 0; i < TL.ntabs; i++)
+      if (!strcmp(TL.tabs[i].url, keepUrl)) {
+        TL.tab = i;
+        found = 1;
+        break;
+      }
+  }
+  if (!found && TL.tab >= TL.ntabs)
+    TL.tab = 0;
+  if (TL.ri > TL.ntabs)
+    TL.ri = TL.tab;
+  TL.seenListVer = traktrows_lists_version();
+}
+
+static void on_tl_items(ItemList *l, int cached, void *ud) {
+  (void)cached;
+  if ((unsigned)(uintptr_t)ud != TL.gen) {
+    itemlist_free(l);
+    return;
+  }
+  TL.loading = 0;
+  TL.loaded = 1;
+  itemlist_clear(&TL.items);
+  if (l && l->n > 0) {
+    TL.items = *l;
+    free(l);
+  } else {
+    itemlist_free(l);
+  }
+  if (TL.idx >= TL.items.n)
+    TL.idx = TL.items.n > 0 ? TL.items.n - 1 : 0;
+  if (TL.items.n == 0 && TL.zone == 1) {
+    TL.zone = 0;
+    TL.ri = TL.tab;
+  }
+}
+
+static void tl_load_active(void) {
+  if (TL.ntabs <= 0)
+    return;
+  if (TL.tab < 0 || TL.tab >= TL.ntabs)
+    TL.tab = 0;
+  TL.gen++;
+  TL.loading = 1;
+  TL.dirty = 0;
+  TL.idx = 0;
+  tween_set(&TL.gridY, 0);
+  itemlist_clear(&TL.items);
+  traktrows_fetch(TL.tabs[TL.tab].url, on_tl_items, (void *)(uintptr_t)TL.gen);
+}
+
+static void tl_text(const char *utf8) {
+  if (!TL.creating || TL.busy || !utf8 || !*utf8)
+    return;
+  size_t len = strlen(TL.newName);
+  if (!strcmp(utf8, "\b")) {
+    if (len) {
+      do {
+        len--;
+      } while (len && ((unsigned char)TL.newName[len] & 0xc0) == 0x80);
+      TL.newName[len] = 0;
+    }
+    return;
+  }
+  size_t add = strlen(utf8);
+  if (len + add < sizeof TL.newName - 1) {
+    memcpy(TL.newName + len, utf8, add);
+    TL.newName[len + add] = 0;
+  }
+}
+
+static void tl_create_close(void) {
+  if (osk_system())
+    nkb_close();
+  osk_close(&TL.osk);
+  TL.creating = 0;
+  TL.busy = 0;
+  libScreen.text = NULL;
+}
+
+static void tl_create_open(void) {
+  TL.creating = 1;
+  TL.busy = 0;
+  TL.newName[0] = 0;
+  libScreen.text = tl_text;
+  if (osk_system()) {
+    osk_system_open(TL.newName, KB_NAME);
+  } else {
+    osk_open(&TL.osk);
+    TL.osk.shift = 1;
+  }
+}
+
+static void on_tl_created(int ok, const char *slug, void *ud) {
+  (void)ud;
+  tl_create_close();
+  if (!ok) {
+    toast(T("Could not create Trakt list"), 2800, NULL);
+    return;
+  }
+  sound_play(SND_TOGGLE);
+  toast(T("Trakt list created!"), 2600, NULL);
+  tl_build_tabs(slug);
+  TL.zone = 0;
+  tl_load_active();
+}
+
+static void tl_create_submit(void) {
+  size_t n = strlen(TL.newName);
+  while (n && TL.newName[n - 1] == ' ')
+    TL.newName[--n] = 0;
+  const char *p = TL.newName;
+  while (*p == ' ')
+    p++;
+  if (!*p) {
+    toast(T("Enter a list name"), 2200, NULL);
+    return;
+  }
+  TL.busy = 1;
+  if (osk_system())
+    nkb_close();
+  traktrows_list_create(p, "private", on_tl_created, NULL);
+}
+
+static void tl_pill_foc(int i, int b) {
+  (void)b;
+  if (TL.creating)
+    return;
+  topnav_leave();
+  TL.zone = 0;
+  TL.ri = i;
+}
+static void tl_pill_act(int i, int b) {
+  (void)b;
+  if (TL.creating)
+    return;
+  topnav_leave();
+  TL.zone = 0;
+  TL.ri = i;
+  if (i == TL.ntabs) {
+    tl_create_open();
+    return;
+  }
+  if (i >= 0 && i < TL.ntabs && i != TL.tab) {
+    TL.tab = i;
+    sound_play(SND_FILTER);
+    tl_load_active();
+  }
+}
+static void tl_card_foc(int i, int b) {
+  (void)b;
+  if (TL.creating)
+    return;
+  topnav_leave();
+  TL.zone = 1;
+  TL.idx = i;
+}
+static void tl_card_act(int i, int b) {
+  (void)b;
+  if (TL.creating || i < 0 || i >= TL.items.n)
+    return;
+  TL.zone = 1;
+  TL.idx = i;
+  app_open_item(&TL.items.items[i]);
+}
+static void tl_create_done_hit(int a, int b) {
+  (void)a;
+  (void)b;
+  if (TL.creating && !TL.busy)
+    tl_create_submit();
+}
+
+static void tl_enter(void) {
+  bg_set(NULL, 0, NULL);
+  tl_create_close();
+  traktrows_refresh_lists(NULL);
+  int needBuild = TL.ntabs == 0 || TL.seenListVer != traktrows_lists_version();
+  if (needBuild)
+    tl_build_tabs(NULL);
+  if (!TL.loaded || TL.dirty || needBuild)
+    tl_load_active();
+  if (TL.items.n == 0) {
+    TL.zone = 0;
+    TL.ri = TL.tab;
+  }
+}
+
+static int tl_key(int k) {
+  if (TL.creating) {
+    if (TL.busy)
+      return 1;
+    if (k == K_BACK && (!TL.newName[0] || osk_system() || !TL.osk.open)) {
+      tl_create_close();
+      return 1;
+    }
+    if (osk_system()) {
+      if (k == K_OK && nkb_on() && !SDL_IsTextInputActive() && !TL.newName[0])
+        osk_system_open(TL.newName, KB_NAME);
+      else if (k == K_OK)
+        tl_create_submit();
+      return 1;
+    }
+    if (k == K_OK && plat_text_input() && !app_ptr_pressing()) {
+      tl_create_submit();
+      return 1;
+    }
+    if (osk_key(&TL.osk, k, TL.newName, sizeof TL.newName) == 2)
+      tl_create_submit();
+    return 1;
+  }
+
+  int totalPills = TL.ntabs + 1; /* tabs + "+ New list" */
+  if (TL.zone == 0) {
+    int r0 = TL.ri;
+    if (k == K_RIGHT) {
+      if (TL.ri < totalPills - 1)
+        TL.ri++;
+      else
+        nudge_start(&TL.nudge, k);
+    } else if (k == K_LEFT) {
+      if (TL.ri > 0)
+        TL.ri--;
+      else
+        nudge_start(&TL.nudge, k);
+    } else if (k == K_UP) {
+      topnav_focus();
+      return 1;
+    } else if (k == K_DOWN) {
+      if (TL.items.n > 0) {
+        TL.zone = 1;
+        sound_focus();
+      } else
+        nudge_start(&TL.nudge, k);
+      return 1;
+    } else if (k == K_OK) {
+      if (TL.ri == TL.ntabs) {
+        sound_play(SND_TOGGLE);
+        tl_create_open();
+      } else if (TL.ri != TL.tab) {
+        TL.tab = TL.ri;
+        sound_play(SND_FILTER);
+        tl_load_active();
+      } else if (TL.items.n > 0) {
+        TL.zone = 1;
+        sound_focus();
+      }
+      return 1;
+    } else if (k == K_BACK)
+      return 0;
+
+    if (TL.ri != r0) {
+      sound_play(SND_FILTER);
+      if (TL.ri < TL.ntabs && TL.ri != TL.tab) {
+        TL.tab = TL.ri;
+        tl_load_active();
+      }
+    }
+    return 1;
+  }
+
+  /* Grid navigation */
+  if (k == K_RIGHT) {
+    if (TL.idx % COLS < COLS - 1 && TL.idx < TL.items.n - 1) {
+      TL.idx++;
+      sound_focus();
+    } else
+      nudge_start(&TL.nudge, k);
+  } else if (k == K_LEFT) {
+    if (TL.idx % COLS > 0) {
+      TL.idx--;
+      sound_focus();
+    } else
+      nudge_start(&TL.nudge, k);
+  } else if (k == K_DOWN) {
+    if (TL.idx + COLS < TL.items.n) {
+      TL.idx += COLS;
+      sound_focus();
+    } else if (TL.idx / COLS < (TL.items.n - 1) / COLS) {
+      TL.idx = TL.items.n - 1;
+      sound_focus();
+    } else
+      nudge_start(&TL.nudge, k);
+  } else if (k == K_UP) {
+    if (TL.idx >= COLS) {
+      TL.idx -= COLS;
+      sound_focus();
+    } else {
+      TL.zone = 0;
+      TL.ri = TL.tab;
+      sound_focus();
+    }
+  } else if (k == K_BACK) {
+    TL.zone = 0;
+    TL.ri = TL.tab;
+    sound_focus();
+  }
+  return 1;
+}
+
+static void tl_tick(float dt) {
+  if (TL.seenListVer != traktrows_lists_version())
+    tl_build_tabs(NULL);
+  if (TL.dirty && !TL.loading)
+    tl_load_active();
+  if (TL.creating)
+    osk_tick(&TL.osk, dt);
+  nudge_tick(&TL.nudge, dt);
+  int row = TL.zone == 1 ? TL.idx / COLS : 0;
+  tween_to(&TL.gridY, -row * 486.0f, 0.28f, EASE_OUT);
+  tween_tick(&TL.gridY, dt);
+  tween_tick(&TL.railOff, dt);
+}
+
+static float col_x(int c);
+static void tl_draw(void) {
+  /* Header: My List + crimson TRAKT badge + focused title info */
+  float hx = 48.0f;
+  float tw = text_draw(T("My List"), hx, 118, 44, 600, WHITE_A(255), -0.4f, 0, ALIGN_LEFT);
+  gfx_rrect(hx + tw + 18, 129, 86, 28, 14, RGBA(237, 28, 36, 225));
+  text_draw("TRAKT", hx + tw + 61, 134, 14, 800, WHITE_A(255), 0.9f, 0, ALIGN_CENTER);
+
+  if (TL.zone == 1 && TL.idx >= 0 && TL.idx < TL.items.n) {
+    const Item *it = &TL.items.items[TL.idx];
+    char info[256];
+    if (it->metaLine[0])
+      snprintf(info, sizeof info, "%s  \xc2\xb7  %s", it->name, it->metaLine);
+    else
+      snprintf(info, sizeof info, "%s", it->name);
+    text_draw(info, SB_W - 48.0f, 128, 25, 600, WHITE_A(225), 0, 760.0f, ALIGN_RIGHT);
+  } else if (!TL.loading && TL.items.n > 0) {
+    char cnt[64];
+    snprintf(cnt, sizeof cnt, "%d %s", TL.items.n, T("titles"));
+    text_draw(cnt, SB_W - 48.0f, 132, 22, 500, WHITE_A(150), 0, 260.0f, ALIGN_RIGHT);
+  }
+
+  /* Scrollable Trakt list pill rail + "+ New list" pill */
+  int totalPills = TL.ntabs + 1;
+  float pwidths[TL_MAX_TABS + 1], pxpos[TL_MAX_TABS + 1];
+  float totalW = 0;
+  for (int i = 0; i < totalPills; i++) {
+    pxpos[i] = totalW;
+    if (i < TL.ntabs) {
+      char lb[112];
+      if (i == TL.tab && !TL.loading)
+        snprintf(lb, sizeof lb, "%s  %d", TL.tabs[i].label, TL.items.n);
+      else
+        snprintf(lb, sizeof lb, "%s", TL.tabs[i].label);
+      pwidths[i] = text_width(lb, 24, 600, 0) + 52.0f;
+    } else {
+      pwidths[i] = 24 + 22 + 10 + text_width(T("New list"), 24, 600, 0) + 28.0f;
+    }
+    totalW += pwidths[i] + 14.0f;
+  }
+  float availW = SB_W - 2 * RAIL_X;
+  float wantOff = TL.railOff.to;
+  if (TL.ri >= 0 && TL.ri < totalPills) {
+    float left = pxpos[TL.ri], right = left + pwidths[TL.ri];
+    if (right - wantOff > availW - 40.0f)
+      wantOff = right - (availW - 40.0f);
+    if (left - wantOff < 0)
+      wantOff = left;
+  }
+  float maxOff = totalW > availW ? totalW - availW : 0;
+  if (wantOff < 0)
+    wantOff = 0;
+  if (wantOff > maxOff)
+    wantOff = maxOff;
+  tween_to(&TL.railOff, wantOff, 0.22f, EASE_OUT);
+
+  float nx = TL.zone == 0 ? nudge_x(&TL.nudge) : 0;
+  gfx_clip_push(RAIL_X - 8, RAIL_Y - 6, availW + 16, PILL_H + 12);
+  for (int i = 0; i < totalPills; i++) {
+    float x = RAIL_X + pxpos[i] - TL.railOff.v;
+    float w = pwidths[i];
+    if (x + w < RAIL_X - 20 || x > SB_W - RAIL_X + 20)
+      continue;
+    int isNew = i == TL.ntabs;
+    int foc = !topNav.active && !TL.creating && TL.zone == 0 && TL.ri == i;
+    int active = !isNew && i == TL.tab;
+    float bx = x + (foc ? nx : 0);
+    uint32_t bg = foc ? RGB(0xeb, 0xeb, 0xee) : (isNew ? acc_a(0.32f) : (active ? WHITE_A(46) : WHITE_A(16)));
+    gfx_rrect(bx, RAIL_Y, w, PILL_H, PILL_H / 2, bg);
+    if (!foc)
+      gfx_ring(bx, RAIL_Y, w, PILL_H, PILL_H / 2, 1.2f,
+               isNew ? acc_a(0.70f) : (active ? WHITE_A(80) : WHITE_A(28)));
+    uint32_t fg = foc ? RGB(18, 18, 22) : WHITE_A(active || isNew ? 248 : 210);
+    float ty = RAIL_Y + PILL_H / 2 - text_line_height(24) / 2.0f;
+    if (isNew) {
+      icon_draw("plus", bx + 22, RAIL_Y + PILL_H / 2 - 11, 22, fg);
+      text_draw(T("New list"), bx + 52, ty, 24, 600, fg, 0, w - 70, ALIGN_LEFT);
+    } else {
+      float tx = bx + 26;
+      float tw1 = text_draw(TL.tabs[i].label, tx, ty, 24, foc || active ? 600 : 500, fg, 0, 0, ALIGN_LEFT);
+      if (i == TL.tab && !TL.loading) {
+        char nb[16];
+        snprintf(nb, sizeof nb, "%d", TL.items.n);
+        text_draw(nb, tx + tw1 + 10, ty, 24, 500, col_alpha(fg, 0.60f), 0, 0, ALIGN_LEFT);
+      }
+    }
+    hit_add(bx, RAIL_Y, w, PILL_H, tl_pill_foc, tl_pill_act, i, 0);
+  }
+  gfx_clip_pop();
+
+  /* Poster grid */
+  gfx_clip_push(34, GRID_TOP, SB_W - 34, SB_H - GRID_TOP);
+  if (TL.loading && TL.items.n == 0) {
+    text_draw(T("Loading Trakt list\xe2\x80\xa6"), hx, GRID_TOP + 54, 28, 500, WHITE_A(185), 0, SB_W - 96, ALIGN_LEFT);
+  } else if (TL.items.n == 0) {
+    float y = GRID_TOP + 44;
+    text_draw(T("This Trakt list is empty."), hx, y, 30, 600, WHITE_A(222), 0, SB_W - 96, ALIGN_LEFT);
+    text_draw(T("Press + Library on any movie or series to add it to your Trakt Watchlist or lists."), hx,
+              y + text_line_height(30) + 12, 24, 400, WHITE_A(170), 0, SB_W - 96, ALIGN_LEFT);
+  } else {
+    float gy = TL.gridY.v;
+    float ch = 450.0f, rh = 486.0f;
+    int r0 = (int)(-gy / rh + 0.5f), fr = TL.idx / COLS, rows = (TL.items.n + COLS - 1) / COLS;
+    float gx = TL.zone == 1 ? nudge_x(&TL.nudge) : 0, gyn = TL.zone == 1 ? nudge_y(&TL.nudge) : 0;
+    for (int pass = 0; pass < 2; pass++)
+      for (int r = r0 - 1; r < rows; r++) {
+        if (r < 0)
+          continue;
+        float y = ROW0_Y + r * rh + gy;
+        if (y > SB_H)
+          break;
+        if (y + ch < GRID_TOP)
+          continue;
+        int near = r >= fr - 1 && r <= fr + 3;
+        for (int c = 0; c < COLS; c++) {
+          int i = r * COLS + c;
+          if (i >= TL.items.n)
+            break;
+          int isF = !topNav.active && !TL.creating && TL.zone == 1 && i == TL.idx;
+          if (isF != pass)
+            continue;
+          const Item *it = &TL.items.items[i];
+          float x = col_x(c);
+          hit_add(x, y, LW, ch, tl_card_foc, tl_card_act, i, 0);
+          float hold = isF ? app_hold_progress() : 0;
+          unsigned long long lk = lift_key(&TL, i);
+          gfx_offset_push(isF ? gx : 0, isF ? gyn : 0);
+          lift_begin(lk, isF, hold, x, y, LW, ch, CARD_R);
+          char pbuf[512];
+          const char *src = sb_poster_of(it, pbuf, sizeof pbuf);
+          int fit = card_fit(it, 0);
+          GLuint tex = src && src[0] && (isF || near || img_shaped_loaded(src, (int)LW, (int)ch, CARD_R, fit))
+                           ? img_get_shaped(src, (int)LW, (int)ch, CARD_R, fit)
+                           : 0;
+          int failed = !tex && (!src || !src[0] || img_shaped_failed(src, (int)LW, (int)ch, CARD_R, fit));
+          if (!failed)
+            ph_picture(tex, x, y, LW, ch, CARD_R, WHITE_A(255));
+          else {
+            ph_surface(x, y, LW, ch, CARD_R);
+            text_draw_wrapped(it->name, x + 16, y + 16, LW - 32, 6, 28, 400, WHITE_A(230), 0, ALIGN_START, 36.0f);
+          }
+          if (lib_is_marked_watched(it)) {
+            float bx = x + LW - 12 - 46;
+            gfx_shadow(bx, y + 14, 46, 46, 23, 10, BLACK_A(140));
+            gfx_circle(bx + 23, y + 12 + 23, 23, acc_a(0.96f));
+            icon_draw("check", bx + 9, y + 12 + 9, 28, WHITE_A(255));
+          }
+          if (hold > 0)
+            hold_trace_draw(x, y, LW, ch, CARD_R, ease_apply(EASE_IN_OUT, hold));
+          lift_end(lk, x, y, LW, ch, CARD_R);
+          gfx_offset_pop();
+        }
+      }
+  }
+  gfx_clip_pop();
+
+  /* "+ New Trakt List" glass modal */
+  if (TL.creating) {
+    gfx_rect(0, 0, SB_W, SB_H, RGBA(0, 0, 0, 195));
+    hit_shield(0, 0, SB_W, SB_H);
+    float mw = 860.0f;
+    float oskH = osk_system() ? 92.0f : osk_height() + 24.0f;
+    float mh = 210.0f + oskH;
+    float mx = (SB_W - mw) * 0.5f, my = fmaxf(36.0f, (SB_H - mh) * 0.5f);
+    gfx_shadow(mx, my + 20, mw, mh, 26, 60, BLACK_A(185));
+    gfx_rrect(mx, my, mw, mh, 26, RGBA(18, 20, 28, 250));
+    gfx_ring(mx, my, mw, mh, 26, 1.5f, WHITE_A(52));
+    gfx_rrect(mx + 34, my + 28, 82, 24, 12, RGBA(237, 28, 36, 225));
+    text_draw("TRAKT", mx + 75, my + 31, 13, 800, WHITE_A(255), 0.9f, 0, ALIGN_CENTER);
+    text_draw(T("New Trakt list"), mx + 130, my + 24, 30, 700, WHITE_A(250), -0.3f, mw - 170, ALIGN_LEFT);
+    float fx = mx + 34, fy = my + 82, fw = mw - 68, fh = 64;
+    gfx_rrect(fx, fy, fw, fh, 16, WHITE_A(22));
+    gfx_ring(fx, fy, fw, fh, 16, 1.5f, WHITE_A(95));
+    text_draw(TL.newName[0] ? TL.newName : T("Enter a list name"), fx + 22, fy + 16, 26, 600,
+              TL.newName[0] ? WHITE_A(250) : WHITE_A(125), 0, fw - 44, ALIGN_LEFT);
+    if (TL.busy) {
+      text_draw(T("Creating list\xe2\x80\xa6"), mx + mw * 0.5f, fy + fh + 26, 22, 600, WHITE_A(200), 0, fw, ALIGN_CENTER);
+    } else if (osk_system()) {
+      gfx_rrect(fx, fy + fh + 20, fw, 54, 16, acc_a(0.65f));
+      text_draw(T("Create list"), fx + fw * 0.5f, fy + fh + 33, 24, 700, WHITE_A(255), 0, fw - 24, ALIGN_CENTER);
+      hit_act(fx, fy + fh + 20, fw, 54, tl_create_done_hit, 0, 0);
+    } else {
+      osk_draw(&TL.osk, fx, fy + fh + 22, fw);
+    }
+  }
+}
+
+static void leave(void) {
+  if (TL.creating)
+    tl_create_close();
+}
+
 static void enter(const void *p) {
   (void)p;
+  if (tl_mode()) {
+    tl_enter();
+    return;
+  }
   int keep = L.built && L.ver == lib_ver();
   if (!L.built)
     L.zone = 1; /* the first visit opens on the grid */
@@ -447,15 +1030,27 @@ int lib_warm(void) {
   return ok && sb_meta_cached(o->it.type, o->it.id) != NULL;
 }
 void lib_from_bar(void) {
+  if (tl_mode()) {
+    TL.zone = 0;
+    TL.ri = TL.tab;
+    return;
+  }
   L.zone = 0;
   L.ri = L.tab;
   paint();
 }
 static const Item *focused(void) {
+  if (tl_mode()) {
+    if (!TL.creating && TL.zone == 1 && TL.idx >= 0 && TL.idx < TL.items.n)
+      return &TL.items.items[TL.idx];
+    return NULL;
+  }
   const LibIt *o = L.zone == 1 ? at(L.idx) : NULL;
   return o ? &o->it : NULL;
 }
 static int key(int k) {
+  if (tl_mode())
+    return tl_key(k);
   if (L.zone == 0) {
     int r0 = L.ri;
     if (k == K_RIGHT) {
@@ -606,6 +1201,10 @@ static void lib_series_warm(void) {
   }
 }
 static void tick(float dt) {
+  if (tl_mode()) {
+    tl_tick(dt);
+    return;
+  }
   lib_series_warm();
   if (lib_meta_moved())
     L.ver = lib_ver() - 1;
@@ -751,6 +1350,10 @@ static void facts_draw(Facts *F, float hx, float y, int al, int rtl) {
 }
 /* one title in the head at alpha a; old = the facts it had a moment ago, still fading out under the new ones (fk) */
 static void draw(void) {
+  if (tl_mode()) {
+    tl_draw();
+    return;
+  }
   int rtl = app_rtl();
   int al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   float hx = rtl ? SB_W - 48 : 48;
@@ -884,6 +1487,14 @@ static void draw(void) {
   gfx_clip_pop();
 }
 static int origin(float *x, float *y) {
+  if (tl_mode()) {
+    if (TL.creating || TL.zone != 1 || TL.items.n <= 0 || topNav.active)
+      return 0;
+    int c = TL.idx % COLS, r = TL.idx / COLS;
+    *x = col_x(c) + LW / 2;
+    *y = ROW0_Y + r * 486.0f + TL.gridY.v + 225.0f;
+    return 1;
+  }
   if (L.zone != 1 || !L.n || topNav.active)
     return 0;
   int c = L.idx % COLS, r = L.idx / COLS;
@@ -891,7 +1502,7 @@ static int origin(float *x, float *y) {
   *y = ROW0_Y + r * row_h() + L.gridY.v + card_h() / 2;
   return 1;
 }
-Screen libScreen = { enter, NULL, key, tick, draw, focused, NULL, NULL, origin };
+Screen libScreen = { enter, leave, key, tick, draw, focused, NULL, NULL, origin };
 
 /* ---- phones (screens/phone_lib.c): the same titles, filters and orders, read as data ---- */
 void lib_ph_refresh(void) {

@@ -213,16 +213,6 @@ static void build_cats_for_type(void) {
     add_trakt_cat(T("For You (Trakt)"), u, wantType, 0, 0);
     add_chip(D.nchips == 0 ? T("For You") : T("Trakt For You"), fyIdx);
 
-    for (int s = 0; s < 2; s++) {
-      char stitle[80], simdb[24];
-      if (!traktrows_recent_seed(wantType, s, stitle, sizeof stitle, simdb, sizeof simdb))
-        break;
-      char rname[128];
-      snprintf(rname, sizeof rname, "%s", T1("Because you watched {s}", "s", stitle));
-      snprintf(u, sizeof u, "trakt:related/%s/%s", tkKind, simdb);
-      add_trakt_cat(rname, u, wantType, 0, 0);
-    }
-
     int trIdx = D.ncats;
     snprintf(u, sizeof u, "trakt:trending/%s", tkKind);
     add_trakt_cat(T("Trending Now"), u, wantType, 1, 1);

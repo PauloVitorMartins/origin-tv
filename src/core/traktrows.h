@@ -5,7 +5,7 @@
 #include "core/stremio.h"
 
 int traktrows_available(void); /* 1 when current profile has Trakt connected in watchHistoryGrant */
-int traktrows_defs(CatalogDef *out, int max); /* builds all Trakt rows for the dedicated Trakt tab */
+int traktrows_defs(CatalogDef *out, int max); /* builds focused Trakt rows for the dedicated Trakt tab */
 int traktrows_home_defs(CatalogDef *out, int max); /* personalized Trakt suggestion rows for Home */
 int traktrows_kind_defs(const char *type, CatalogDef *out, int max); /* personalized Trakt rows for Movies / Shows tabs */
 int traktrows_is(const char *url); /* 1 when url starts with "trakt:" */
@@ -13,11 +13,15 @@ void traktrows_fetch(const char *url, void (*cb)(ItemList *list, int cached, voi
 void traktrows_fetch_page(const char *url, int skip, void (*cb)(ItemList *list, int more, void *ud), void *ud);
 void traktrows_forget(void); /* clear cached lists/data on profile switch or Trakt disconnect */
 void traktrows_refresh_lists(void (*on_lists_ready)(void)); /* fetches /users/me/lists, hidden shows & recent seeds */
+void traktrows_refresh_lists_force(void); /* forces a fresh /users/me/lists fetch */
+unsigned traktrows_lists_version(void); /* increments whenever user lists change */
 int traktrows_user_list_count(void);
 int traktrows_user_list_get(int idx, char *name, size_t ncap, char *slug, size_t scap);
 int traktrows_recent_seed(const char *type, int idx, char *title, size_t tcap, char *imdb, size_t icap);
 void traktrows_watchlist_set(const char *type, const char *imdb, int add, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_rate(const char *type, const char *imdb, int rating, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_list_add(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud);
+void traktrows_list_remove(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud);
+void traktrows_list_create(const char *name, const char *privacy, void (*cb)(int ok, const char *slug, void *ud), void *ud);
 
 #endif

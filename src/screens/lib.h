@@ -4,6 +4,7 @@
 #include "core/app.h"
 extern Screen libScreen;
 void lib_from_bar(void);
+void lib_trakt_dirty(void); /* CUSTOM_FORK: refresh active Trakt list in My List after edits */
 int lib_warm(void); /* off screen, after start: the first screen made ready (1 when it is) */ /* the bar hands the focus
                                                                                                  down: the categories */
 /* phones (screens/phone_lib.c) */

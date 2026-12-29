@@ -696,7 +696,7 @@ static void on_catalog(ItemList *l, int cached, void *ud) {
 #endif
   if (r->col >= r->items.n)
     r->col = r->items.n ? r->items.n - 1 : 0;
-  if ((b->kind == 1 || b->kind == 2) && !r->hidden && b->rowIdx < b->n && b->rows[b->rowIdx].hidden)
+  if ((b->kind == 1 || b->kind == 2) && !r->hidden && b->rowIdx >= 0 && b->rowIdx < b->n && b->rows[b->rowIdx].hidden)
     b->rowIdx = row; /* (focus lands on the first visible row if earlier rows came back empty) */
   if (b->kind == 2 && !r->answered) {
     r->answered = 1;
@@ -719,11 +719,16 @@ static void on_catalog(ItemList *l, int cached, void *ud) {
   if (b->kind == 0 && b->winRow >= 0)
     home_ask(b, b->winRow); /* (a row came back empty: the rows past it are asked in its place) */
   else if (b->kind == 1 && r->hidden) { /* CUSTOM_FORK: if an early row on Shows/Movies/Trakt is empty, pull the next one */
-    for (int i = 0; i < b->n; i++)
-      if (b->rows[i].hasDef && !b->rows[i].asked) {
-        kind_ask(b, i);
-        break;
-      }
+    static int chaining;
+    if (!chaining) {
+      chaining = 1;
+      for (int i = 0; i < b->n; i++)
+        if (b->rows[i].hasDef && !b->rows[i].asked) {
+          kind_ask(b, i);
+          break;
+        }
+      chaining = 0;
+    }
   }
 }
 static int first_visible_row(Board *b, int from, int dir);
@@ -1120,7 +1125,7 @@ static void home_ask(Board *b, int anchor) {
   filling = 0;
 }
 static int kindb(const Board *b) {
-  return b->kind == 1 && (b->dtype == 1 || b->dtype == 2 || b->dtype == 4 || b->dtype == 5);
+  return b->kind == 1 && (b->dtype == 1 || b->dtype == 2 || b->dtype == 4 || b->dtype == 5 || b->dtype == 7);
 }
 /* Shows / Movies with For You on, a TMDB key and the kind's page built: its rows come from that page */
 static int fy_ok(const Board *b) {
@@ -1528,7 +1533,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     int ri = (int)(r - b->rows);
     row_set_def(r, &defs[d]);
     r->lazyHome = lazyHome;
-    if (!kb && !live && !phCat && !lazyHome) {
+    if (!kb && !live && !tk && !phCat && !lazyHome) {
       r->asked = 1;
       sb_catalog(&defs[d], on_catalog, tok(b, ri));
     } else if (!lazyHome && ri < 6)

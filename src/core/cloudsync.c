@@ -204,7 +204,6 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     store_set(tsKey, tsBuf);
     lib_invalidate();
     traktrows_forget();
-    board_trakt_stale();
     board_addons_changed();
     board_hero_changed();
     board_invalidate_all();
