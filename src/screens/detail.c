@@ -49,7 +49,7 @@
 #include "core/reltime.h"
 
 #define EP_W 617.0f /* episode card 589 + gap */
-#define MAXBTN 9
+#define MAXBTN 16 /* CUSTOM_FORK: raised from 9 to hold NB_KIND (11) safely including Restart+Shuffle+Sources+Trakt */
 #define MAXSEASON 64
 #define MAXPPL 9
 #define PP_STEP 154.0f /* a face's column 140 + 14 */
@@ -633,34 +633,40 @@ static void make_btns(void) {
   rsEp = D.epIdx;
   rsW = SB_W;
   rsGen = i18n_gen();
+#define ADD_BTN(k) \
+  do { \
+    if (n < MAXBTN) \
+      kinds[n++] = (k); \
+  } while (0)
   if (live_page()) { /* a channel: watched, or not; similar titles and reviews are not for it */
-    kinds[n++] = B_PLAY;
-    kinds[n++] = B_LIB;
+    ADD_BTN(B_PLAY);
+    ADD_BTN(B_LIB);
     if (!iptv_is_id(ID()))
-      kinds[n++] = B_SOURCES; /* (a playlist's channel has the one) */
+      ADD_BTN(B_SOURCES); /* (a playlist's channel has the one) */
     if (trailer_available(D.meta, ID()))
-      kinds[n++] = B_TRAILER;
+      ADD_BTN(B_TRAILER);
     if (livepage_desc_cut(live_desc()) || ((D.hide & H_SYNOPSIS) && !iptv_is_id(ID()) && *desc_text()))
-      kinds[n++] = B_SYNOPSIS;
+      ADD_BTN(B_SYNOPSIS);
     goto made;
   }
-  kinds[n++] = B_PLAY; /* always: the best stream on, it plays it (held: all of them); off, it opens the list */
+  ADD_BTN(B_PLAY); /* always: the best stream on, it plays it (held: all of them); off, it opens the list */
   if (restart_target(rv, sizeof rv, &rst))
-    kinds[n++] = B_RESTART;
+    ADD_BTN(B_RESTART);
   if (is_series() && cJSON_GetArraySize(js_arr(D.meta, "videos")) > 1)
-    kinds[n++] = B_SHUFFLE;
+    ADD_BTN(B_SHUFFLE);
   if (trailer_available(D.meta, ID()))
-    kinds[n++] = B_TRAILER;
+    ADD_BTN(B_TRAILER);
   if (desc_cut())
-    kinds[n++] = B_SYNOPSIS; /* the page shows 3 lines of it: this one reads all of it (#31), or a hidden one */
-  kinds[n++] = B_SIMILAR;
-  kinds[n++] = B_LIB;
-  kinds[n++] = B_SOURCES; /* CUSTOM_FORK: always show Sources button beside Library & Similar */
+    ADD_BTN(B_SYNOPSIS); /* the page shows 3 lines of it: this one reads all of it (#31), or a hidden one */
+  ADD_BTN(B_SIMILAR);
+  ADD_BTN(B_LIB);
+  ADD_BTN(B_SOURCES); /* CUSTOM_FORK: always show Sources button beside Library & Similar */
   if (traktrows_available() && imdb_of(im, sizeof im)[0])
-    kinds[n++] = B_TRAKT; /* CUSTOM_FORK: direct Trakt Watchlist, Rating (1-10) & Custom Lists */
+    ADD_BTN(B_TRAKT); /* CUSTOM_FORK: direct Trakt 5-Star Rating */
   if (imdb_of(im, sizeof im)[0])
-    kinds[n++] = B_REVIEWS;
-  kinds[n++] = B_EYE;
+    ADD_BTN(B_REVIEWS);
+  ADD_BTN(B_EYE);
+#undef ADD_BTN
 made:;
   int same = n == D.nbtn;
   for (int i = 0; same && i < n; i++)
