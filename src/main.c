@@ -317,6 +317,7 @@ static int vsyncOn
 #include "screens/login.h"
 #include "screens/detail.h"
 #include "screens/discover.h" /* CUSTOM_FORK */
+#include "screens/mcu_prime.h" /* CUSTOM_FORK */
 #include "screens/similar.h"
 #include "screens/catgrid.h"
 #include "screens/cwmenu.h"
@@ -1102,6 +1103,7 @@ int main(int argc, char **argv) {
   app_register(SCR_VIDS, &videosScreen);
   app_register(SCR_CHAN, &channelScreen);
   app_register(SCR_DISCOVER, &discoverScreen); /* CUSTOM_FORK */
+  app_register(SCR_MCU, &mcuPrimeScreen); /* CUSTOM_FORK */
   app_register(SCR_SEARCH, &searchScreen);
   app_register(SCR_SET, &setScreen);
   app_card_menu_hook = cwmenu_show;

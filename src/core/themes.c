@@ -395,6 +395,8 @@ static void draw_halloween(int motion) {
 }
 
 void themes_draw(void) {
+  if (SCR == SCR_MCU)
+    return; /* CUSTOM_FORK: MCU Prime has its own dedicated 60fps Multiverse visual engine */
   int th = themes_active();
   if (th == THEME_OFF)
     return;

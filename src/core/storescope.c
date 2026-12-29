@@ -376,7 +376,7 @@ int store_disconnect_scoped_key(const char *key) {
 #define SEEN "seen"
 static const char *const SEEN_KEYS[] = {
   "adOn_*",                  "hrow_*",         "heroSource",    "liveAddon",        "showsTab",
-  "moviesTab",               "animeTab",       "catalogueTab",  "liveTab",          "discoverTab",      "homeCollections",
+  "moviesTab",               "animeTab",       "catalogueTab",  "liveTab",          "discoverTab",      "mcuTab",          "homeCollections",
   "homeMyList",              "recsNoAnime",    "recsOn",        "seOn_*",           "sugLang",
   "addonMeta",               "videosTab",      "cwUpcoming",
   /* CUSTOM_FORK: full per-profile isolation for preferences, subtitles, audio, playback, recommendations & accent */

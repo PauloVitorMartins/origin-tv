@@ -20,6 +20,7 @@ typedef enum {
   SCR_VIDS, /* the Videos tab, and a channel's page (screens/vidfeed.h) */
   SCR_CHAN,
   SCR_DISCOVER, /* CUSTOM_FORK: Stremio-Origin style Discover filter grid */
+  SCR_MCU,      /* CUSTOM_FORK: Prime Collection #1 — MCU & Multiverse Chronological Screen */
   SCR_N
 } Scr;
 typedef struct {
@@ -165,16 +166,17 @@ float app_hold_k(double since); /* 0..1 of a hold begun then, on the same clock 
 #define NAV_SEARCH 0 /* the bar reads Search, then the four tabs (as the page); the profile picture before them */
 #define NAV_HOME 1
 #define NAV_DISCOVER 2 /* CUSTOM_FORK: Stremio-Origin style Discover filter grid */
-#define NAV_SHOWS 3 /* Shows and Movies: Discover's board, its titles of that kind (board_disc_type) */
-#define NAV_MOVIES 4
-#define NAV_ANIME 5 /* anime only (board_disc_type 4); a setting hides it (off by default) */
-#define NAV_CATALOGUE 6 /* the collections and every addon catalogue (board_disc_type 3); a setting hides it */
-#define NAV_LIVE 7 /* only with a live TV catalogue */
-#define NAV_VIDEOS 8 /* only with an addon of videos (core/videos.h); a setting hides it */
-#define NAV_TRAKT 9 /* CUSTOM_FORK: shown automatically when active profile is connected to Trakt (board_disc_type 7) */
-#define NAV_LIB 10 /* My List */
-#define NAV_SET 11 /* not an item: Settings (opened from the profile panel or the red key); its box is the picture's */
-#define NAV_N 12
+#define NAV_MCU 3      /* CUSTOM_FORK: Prime Collection #1 — Marvel / MCU Multiverse */
+#define NAV_SHOWS 4 /* Shows and Movies: Discover's board, its titles of that kind (board_disc_type) */
+#define NAV_MOVIES 5
+#define NAV_ANIME 6 /* anime only (board_disc_type 4); a setting hides it (off by default) */
+#define NAV_CATALOGUE 7 /* the collections and every addon catalogue (board_disc_type 3); a setting hides it */
+#define NAV_LIVE 8 /* only with a live TV catalogue */
+#define NAV_VIDEOS 9 /* only with an addon of videos (core/videos.h); a setting hides it */
+#define NAV_TRAKT 10 /* CUSTOM_FORK: shown automatically when active profile is connected to Trakt (board_disc_type 7) */
+#define NAV_LIB 11 /* My List */
+#define NAV_SET 12 /* not an item: Settings (opened from the profile panel or the red key); its box is the picture's */
+#define NAV_N 13
 typedef struct {
   int idx, active;
   int want;
