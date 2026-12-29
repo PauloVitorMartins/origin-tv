@@ -872,11 +872,17 @@ void traktrows_rate(const char *type, const char *imdb, int rating, void (*cb)(i
   }
   const char *arrKey = type && !strcmp(type, "series") ? "shows" : "movies";
   char body[256];
-  if (rating >= 1 && rating <= 10)
+  if (rating >= 1 && rating <= 10) {
     snprintf(body, sizeof body, "{\"%s\":[{\"rating\":%d,\"ids\":{\"imdb\":\"%s\"}}]}", arrKey, rating, imdb);
-  else
+    trakt_post_action(TRAKT_API "/sync/ratings", body, cb, ud);
+    /* CUSTOM_FORK: rating a title in CinePaulo also automatically marks it as watched on Trakt */
+    char hbody[256];
+    snprintf(hbody, sizeof hbody, "{\"%s\":[{\"ids\":{\"imdb\":\"%s\"}}]}", arrKey, imdb);
+    trakt_post_action(TRAKT_API "/sync/history", hbody, NULL, NULL);
+  } else {
     snprintf(body, sizeof body, "{\"%s\":[{\"ids\":{\"imdb\":\"%s\"}}]}", arrKey, imdb);
-  trakt_post_action(rating >= 1 && rating <= 10 ? TRAKT_API "/sync/ratings" : TRAKT_API "/sync/ratings/remove", body, cb, ud);
+    trakt_post_action(TRAKT_API "/sync/ratings/remove", body, cb, ud);
+  }
 }
 
 void traktrows_list_add(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud) {

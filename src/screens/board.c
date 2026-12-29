@@ -660,6 +660,7 @@ static void *tok(Board *b, int row) {
 }
 static void col_search(Board *b);
 static void home_ask(Board *b, int anchor);
+static void kind_ask(Board *b, int ri); /* CUSTOM_FORK */
 static int colPend, colSearched;
 static void on_catalog(ItemList *l, int cached, void *ud) {
   (void)cached;
@@ -695,8 +696,8 @@ static void on_catalog(ItemList *l, int cached, void *ud) {
 #endif
   if (r->col >= r->items.n)
     r->col = r->items.n ? r->items.n - 1 : 0;
-  if (b->kind == 2 && !r->hidden && b->rows[b->rowIdx].hidden)
-    b->rowIdx = row; /* (a tile's page: the focus waits on the first row that came) */
+  if ((b->kind == 1 || b->kind == 2) && !r->hidden && b->rowIdx < b->n && b->rows[b->rowIdx].hidden)
+    b->rowIdx = row; /* (focus lands on the first visible row if earlier rows came back empty) */
   if (b->kind == 2 && !r->answered) {
     r->answered = 1;
     if (--colPend <= 0) {
@@ -717,6 +718,13 @@ static void on_catalog(ItemList *l, int cached, void *ud) {
   }
   if (b->kind == 0 && b->winRow >= 0)
     home_ask(b, b->winRow); /* (a row came back empty: the rows past it are asked in its place) */
+  else if (b->kind == 1 && r->hidden) { /* CUSTOM_FORK: if an early row on Shows/Movies/Trakt is empty, pull the next one */
+    for (int i = 0; i < b->n; i++)
+      if (b->rows[i].hasDef && !b->rows[i].asked) {
+        kind_ask(b, i);
+        break;
+      }
+  }
 }
 static int first_visible_row(Board *b, int from, int dir);
 /* every row of a tile's page came back empty, or none could be made (its addon is not installed, its lists are gone):

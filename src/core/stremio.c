@@ -1749,6 +1749,10 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
 }
 static void catalog_url(const char *url, const char *type, int n, int noAnime, void (*cb)(ItemList *, int, void *),
                         void *ud) {
+  if (traktrows_is(url)) { /* CUSTOM_FORK: handle trakt: rows in Home, Shows, Movies & Trakt tabs */
+    traktrows_fetch(url, cb, ud);
+    return;
+  }
   if (iptv_is_def(url)) { /* a Live TV row of a playlist the viewer added: its channels are here, not on a server */
     iptv_catalog(url, 0, n, 1, cb, ud);
     return;

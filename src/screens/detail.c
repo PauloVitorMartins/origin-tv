@@ -703,9 +703,9 @@ static int eye_ep(const char **lbl, const char **icon, float *w) {
   *w = text_width(*lbl, 26, 600, 0);
   return 1;
 }
-/* CUSTOM_FORK: Direct Trakt action modal (Watchlist, 1-10 Star Rating, Add to Personal Trakt Lists) */
+/* CUSTOM_FORK: Native glass 5-Star Trakt Rating (auto-marks watched!), Watchlist & Personal Lists modal */
 static struct {
-  int open, idx, rating, busy;
+  int open, idx, stars, busy;
   char imdb[32];
   char type[16];
 } TK;
@@ -722,7 +722,7 @@ static void on_tk_done(int ok, void *ud) {
   else if (kind == 2)
     toast(T("Removed from Trakt Watchlist"), 2600, NULL);
   else if (kind == 3)
-    toast(T("Trakt rating saved!"), 2600, NULL);
+    toast(T("Rated & marked as watched on Trakt!"), 2800, NULL);
   else if (kind == 4)
     toast(T("Trakt rating removed"), 2600, NULL);
   else
@@ -733,16 +733,84 @@ static void trakt_menu_open(void) {
   if (!traktrows_available() || !imdb_of(im, sizeof im)[0])
     return;
   TK.open = 1;
-  TK.idx = 0;
+  TK.idx = 0; /* Row 0 = 5-Star Rating card */
   TK.busy = 0;
-  if (TK.rating <= 0 || TK.rating > 10)
-    TK.rating = 8;
+  if (TK.stars < 0 || TK.stars > 5)
+    TK.stars = 4;
+  if (TK.stars == 0)
+    TK.stars = 4;
   snprintf(TK.imdb, sizeof TK.imdb, "%s", im);
   snprintf(TK.type, sizeof TK.type, "%s", is_series() ? "series" : "movie");
   traktrows_refresh_lists(NULL);
 }
 static int trakt_menu_rows(void) {
   return 3 + traktrows_user_list_count();
+}
+static void trakt_submit_row(int rowIdx) {
+  if (TK.busy)
+    return;
+  TK.busy = 1;
+  sound_play(SND_TOGGLE);
+  if (rowIdx == 0) {
+    int st = TK.stars;
+    TK.open = 0;
+    if (st >= 1 && st <= 5) {
+      if (!is_series() && !watched_now()) {
+        Item it = meta_item();
+        cJSON *l = lib_get(ID());
+        if (!l)
+          l = lib_new_item(&it);
+        if (l) {
+          lib_set_movie_watched(l, 1);
+          app_refresh_boards();
+          detail_refresh_watched();
+        }
+      }
+      traktrows_rate(TK.type, TK.imdb, st * 2, on_tk_done, (void *)(intptr_t)3);
+    } else {
+      traktrows_rate(TK.type, TK.imdb, 0, on_tk_done, (void *)(intptr_t)4);
+    }
+  } else if (rowIdx == 1) {
+    TK.open = 0;
+    traktrows_watchlist_set(TK.type, TK.imdb, 1, on_tk_done, (void *)(intptr_t)1);
+  } else if (rowIdx == 2) {
+    TK.open = 0;
+    traktrows_watchlist_set(TK.type, TK.imdb, 0, on_tk_done, (void *)(intptr_t)2);
+  } else {
+    char nm[72], slug[96];
+    if (traktrows_user_list_get(rowIdx - 3, nm, sizeof nm, slug, sizeof slug)) {
+      TK.open = 0;
+      traktrows_list_add(slug, TK.type, TK.imdb, on_tk_done, (void *)(intptr_t)5);
+    } else
+      TK.busy = 0;
+  }
+}
+static void h_tk_star_foc(int st, int b) {
+  (void)b;
+  if (TK.open) {
+    TK.idx = 0;
+    TK.stars = st;
+  }
+}
+static void h_tk_star_act(int st, int b) {
+  (void)b;
+  if (TK.open) {
+    TK.idx = 0;
+    TK.stars = st;
+    trakt_submit_row(0);
+  }
+}
+static void h_tk_row_foc(int r, int b) {
+  (void)b;
+  if (TK.open)
+    TK.idx = r;
+}
+static void h_tk_row_act(int r, int b) {
+  (void)b;
+  if (TK.open) {
+    TK.idx = r;
+    trakt_submit_row(r);
+  }
 }
 static int trakt_menu_key(int k) {
   if (!TK.open)
@@ -760,35 +828,32 @@ static int trakt_menu_key(int k) {
   } else if (k == K_DOWN && TK.idx < rows - 1) {
     TK.idx++;
     sound_focus();
-  } else if (TK.idx == 2 && (k == K_LEFT || k == K_RIGHT)) {
+  } else if (TK.idx == 0 && (k == K_LEFT || k == K_RIGHT)) {
     if (k == K_LEFT)
-      TK.rating = TK.rating > 0 ? TK.rating - 1 : 10;
+      TK.stars = TK.stars > 0 ? TK.stars - 1 : 5;
     else
-      TK.rating = TK.rating < 10 ? TK.rating + 1 : 0;
+      TK.stars = TK.stars < 5 ? TK.stars + 1 : 0;
     sound_focus();
-  } else if (k == K_OK && !TK.busy) {
-    TK.busy = 1;
-    sound_play(SND_TOGGLE);
-    if (TK.idx == 0) {
-      TK.open = 0;
-      traktrows_watchlist_set(TK.type, TK.imdb, 1, on_tk_done, (void *)(intptr_t)1);
-    } else if (TK.idx == 1) {
-      TK.open = 0;
-      traktrows_watchlist_set(TK.type, TK.imdb, 0, on_tk_done, (void *)(intptr_t)2);
-    } else if (TK.idx == 2) {
-      int rt = TK.rating;
-      TK.open = 0;
-      traktrows_rate(TK.type, TK.imdb, rt, on_tk_done, (void *)(intptr_t)(rt > 0 ? 3 : 4));
-    } else {
-      char nm[72], slug[96];
-      if (traktrows_user_list_get(TK.idx - 3, nm, sizeof nm, slug, sizeof slug)) {
-        TK.open = 0;
-        traktrows_list_add(slug, TK.type, TK.imdb, on_tk_done, (void *)(intptr_t)5);
-      } else
-        TK.busy = 0;
-    }
+  } else if (k == K_OK) {
+    trakt_submit_row(TK.idx);
   }
   return 1;
+}
+static const char *star_verdict(int st) {
+  switch (st) {
+  case 1:
+    return T("Poor");
+  case 2:
+    return T("Fair");
+  case 3:
+    return T("Good");
+  case 4:
+    return T("Great");
+  case 5:
+    return T("Masterpiece");
+  default:
+    return T("Remove rating");
+  }
 }
 static void trakt_menu_draw(void) {
   if (!TK.open)
@@ -796,43 +861,102 @@ static void trakt_menu_draw(void) {
   int rows = trakt_menu_rows();
   if (TK.idx >= rows)
     TK.idx = rows - 1;
-  float mw = 600, rh = 62, gap = 8, pad = 28;
-  float mh = pad * 2 + 54 + rows * (rh + gap) + 26;
-  if (mh > SB_H - 120)
-    mh = SB_H - 120;
+  int actionRows = rows - 1;
+  if (actionRows > 6)
+    actionRows = 6;
+  float mw = 680, pad = 34, hdrH = 92, starBoxH = 158, rh = 58, rgap = 10;
+  float mh = pad + hdrH + 18 + starBoxH + 18 + actionRows * (rh + rgap) + 34;
+  if (mh > SB_H - 90)
+    mh = SB_H - 90;
   float mx = SB_W / 2 - mw / 2, my = SB_H / 2 - mh / 2;
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(170));
-  gfx_shadow(mx, my + 12, mw, mh, 22, 48, BLACK_A(190));
-  gfx_rrect(mx, my, mw, mh, 22, RGBA(18, 18, 24, 248));
-  gfx_ring(mx, my, mw, mh, 22, 1.5f, WHITE_A(40));
-  char head[128];
-  snprintf(head, sizeof head, "Trakt  \xc2\xb7  %s", mname());
-  text_draw(head, mx + pad, my + pad, 28, 700, WHITE_A(250), -0.3f, mw - pad * 2, ALIGN_LEFT);
-  float ry = my + pad + 52;
-  for (int i = 0; i < rows && ry + rh < my + mh - 24; i++) {
-    int foc = i == TK.idx;
-    gfx_rrect(mx + pad, ry, mw - pad * 2, rh, 14, foc ? WHITE_A(240) : WHITE_A(18));
-    char lbl[160];
-    if (i == 0)
-      snprintf(lbl, sizeof lbl, "+  %s", T("Add to Trakt Watchlist"));
-    else if (i == 1)
-      snprintf(lbl, sizeof lbl, "\xe2\x88\x92  %s", T("Remove from Trakt Watchlist"));
-    else if (i == 2) {
-      if (TK.rating > 0)
-        snprintf(lbl, sizeof lbl, "%s:   \xe2\x97\x80  \xe2\x98\x85 %d / 10  \xe2\x96\xb6", T("Rate on Trakt"), TK.rating);
-      else
-        snprintf(lbl, sizeof lbl, "%s:   \xe2\x97\x80  %s  \xe2\x96\xb6", T("Rate on Trakt"), T("Remove rating"));
-    } else {
-      char nm[72], slug[96];
-      traktrows_user_list_get(i - 3, nm, sizeof nm, slug, sizeof slug);
-      snprintf(lbl, sizeof lbl, "+  %s", T1("Add to list: {s}", "s", nm));
+
+  /* Backdrop & frosted glass panel */
+  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(185));
+  gfx_shadow(mx, my + 16, mw, mh, 26, 60, BLACK_A(215));
+  gfx_rrect(mx, my, mw, mh, 26, RGBA(14, 15, 22, 248));
+  gfx_rrect_v(mx, my, mw, 130, 26, WHITE_A(14), WHITE_A(0));
+  gfx_ring(mx, my, mw, mh, 26, 1.5f, WHITE_A(44));
+
+  /* Header: mini poster + title + TRAKT badge */
+  float hx = mx + pad, hy = my + pad;
+  float pw = 58, ph = 86;
+  char pbuf[512];
+  const char *purl = sb_poster_of(&D.p.it, pbuf, sizeof pbuf);
+  GLuint ptex = purl && *purl ? img_get_shaped(purl, (int)pw, (int)ph, 10, 1) : 0;
+  gfx_rrect(hx, hy, pw, ph, 10, WHITE_A(20));
+  if (ptex)
+    gfx_image(ptex, hx, hy, pw, ph, 0, WHITE_A(255), 0, 0, 1, 1);
+  float tx = hx + pw + 20, tw = mw - pad * 2 - pw - 20;
+  /* Crimson TRAKT pill badge */
+  gfx_rrect(tx, hy + 2, 82, 24, 12, RGBA(237, 28, 36, 225));
+  text_draw("TRAKT", tx + 41, hy + 4, 13, 800, WHITE_A(255), 0.9f, 0, ALIGN_CENTER);
+  text_draw(mname(), tx, hy + 32, 28, 700, WHITE_A(252), -0.4f, tw, ALIGN_LEFT);
+  text_draw(is_series() ? T("Series") : T("Movie"), tx, hy + 65, 18, 500, WHITE_A(145), 0, tw, ALIGN_LEFT);
+
+  /* Interactive 5-Star Rating Card (Row 0) */
+  float sx = mx + pad, sy = hy + hdrH + 16, sw = mw - pad * 2;
+  int starFoc = TK.idx == 0;
+  uint32_t gold = RGB(0xf5, 0xc5, 0x18);
+  gfx_rrect(sx, sy, sw, starBoxH, 18, starFoc ? RGBA(245, 197, 24, 24) : WHITE_A(12));
+  gfx_ring(sx, sy, sw, starBoxH, 18, starFoc ? 2.0f : 1.0f, starFoc ? RGBA(245, 197, 24, 190) : WHITE_A(28));
+
+  /* 5 large filled/unfilled stars centered */
+  float starSz = 50, starGap = 24;
+  float starsW = 5 * starSz + 4 * starGap;
+  float stx0 = sx + sw / 2 - starsW / 2, sty = sy + 24;
+  for (int i = 1; i <= 5; i++) {
+    float cx = stx0 + (i - 1) * (starSz + starGap);
+    int filled = i <= TK.stars;
+    int active = starFoc && i == TK.stars;
+    if (active) {
+      gfx_rrect(cx - 10, sty - 10, starSz + 20, starSz + 20, (starSz + 20) / 2, RGBA(245, 197, 24, 46));
+      gfx_scale_push(1.16f, 1.16f, cx + starSz / 2, sty + starSz / 2);
+    } else if (filled && starFoc) {
+      gfx_scale_push(1.06f, 1.06f, cx + starSz / 2, sty + starSz / 2);
     }
-    text_draw(lbl, mx + pad + 20, ry + rh / 2 - text_line_height(24) / 2, 24, foc ? 700 : 500,
-              foc ? RGB(10, 10, 16) : WHITE_A(232), 0, mw - pad * 2 - 40, ALIGN_LEFT);
-    ry += rh + gap;
+    icon_draw(filled ? "lt_star" : "g_star", cx, sty, starSz, filled ? gold : WHITE_A(starFoc ? 110 : 65));
+    if (active || (filled && starFoc))
+      gfx_scale_pop();
+    hit_add(cx - 8, sty - 8, starSz + 16, starSz + 16, h_tk_star_foc, h_tk_star_act, i, 0);
   }
-  text_draw(T("Left / Right to pick rating  \xc2\xb7  OK to confirm  \xc2\xb7  Back to close"), SB_W / 2, my + mh - 32, 17, 400,
-            WHITE_A(130), 0, mw - 32, ALIGN_CENTER);
+  /* Verdict label + auto-watched hint */
+  char vline[128];
+  if (TK.stars > 0)
+    snprintf(vline, sizeof vline, "%d / 5  \xc2\xb7  %s", TK.stars, star_verdict(TK.stars));
+  else
+    snprintf(vline, sizeof vline, "0 / 5  \xc2\xb7  %s", star_verdict(0));
+  text_draw(vline, sx + sw / 2, sy + 92, 22, 700, TK.stars > 0 ? gold : WHITE_A(190), 0, sw - 32, ALIGN_CENTER);
+  text_draw(T("Left / Right to fill stars  \xc2\xb7  OK rates & marks as watched"), sx + sw / 2, sy + 124, 16, 500,
+            WHITE_A(starFoc ? 185 : 115), 0, sw - 28, ALIGN_CENTER);
+
+  /* Action rows below the 5-star card (Watchlist + Personal Lists) */
+  float ry = sy + starBoxH + 18;
+  int startRow = 1;
+  if (TK.idx >= 1 + actionRows)
+    startRow = TK.idx - actionRows + 1;
+  for (int k = 0; k < actionRows && startRow + k < rows; k++) {
+    int r = startRow + k;
+    int foc = r == TK.idx;
+    gfx_rrect(sx, ry, sw, rh, 14, foc ? WHITE_A(245) : WHITE_A(15));
+    if (!foc)
+      gfx_ring(sx, ry, sw, rh, 14, 1.0f, WHITE_A(24));
+    const char *ic = r == 1 ? "plus" : r == 2 ? "minus" : "lt_star";
+    uint32_t fg = foc ? RGB(14, 15, 22) : WHITE_A(232);
+    icon_draw(ic, sx + 20, ry + rh / 2 - 12, 24, foc ? RGB(14, 15, 22) : (r >= 3 ? gold : WHITE_A(195)));
+    char lbl[160];
+    if (r == 1)
+      snprintf(lbl, sizeof lbl, "%s", T("Add to Trakt Watchlist"));
+    else if (r == 2)
+      snprintf(lbl, sizeof lbl, "%s", T("Remove from Trakt Watchlist"));
+    else {
+      char nm[72], slug[96];
+      traktrows_user_list_get(r - 3, nm, sizeof nm, slug, sizeof slug);
+      snprintf(lbl, sizeof lbl, "%s", T1("Add to list: {s}", "s", nm));
+    }
+    text_draw(lbl, sx + 58, ry + rh / 2 - text_line_height(22) * 0.5f, 22, foc ? 700 : 500, fg, 0, sw - 82, ALIGN_LEFT);
+    hit_add(sx, ry, sw, rh, h_tk_row_foc, h_tk_row_act, r, 0);
+    ry += rh + rgap;
+  }
 }
 
 static void btn_act(int kind) {
