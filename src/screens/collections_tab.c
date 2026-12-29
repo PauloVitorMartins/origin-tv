@@ -38,7 +38,7 @@
 
 typedef struct {
   int isTmdb;
-  const SagaDef *saga;
+  char sagaId[48];
   int tmdbId;
   char name[128];
   char subtitle[160];
@@ -86,6 +86,7 @@ static struct {
   float progAnim;
   unsigned seenLibVer;
   unsigned seenTraktVer;
+  unsigned seenOtaVer;
   char bgCur[512];
   char bgPrev[512];
   double bgSwitch;
@@ -179,7 +180,7 @@ static void rebuild_hub(int resetIdx) {
     ColCard *dst = &C.cards[C.nCards++];
     memset(dst, 0, sizeof *dst);
     dst->isTmdb = 0;
-    dst->saga = s;
+    snprintf(dst->sagaId, sizeof dst->sagaId, "%s", s->id ? s->id : "");
     snprintf(dst->name, sizeof dst->name, "%s", s->name);
     snprintf(dst->subtitle, sizeof dst->subtitle, "%s", s->subtitle);
     snprintf(dst->backdrop, sizeof dst->backdrop, "https://images.metahub.space/background/medium/%s/img", s->heroImdb);
@@ -207,6 +208,7 @@ static void rebuild_hub(int resetIdx) {
     C.cardIdx = 0;
   C.seenLibVer = lib_version();
   C.seenTraktVer = traktrows_watched_version();
+  C.seenOtaVer = sagas_ota_version();
   hub_ensure_visible(1);
 }
 
@@ -270,13 +272,23 @@ static void open_card(int idx) {
   orbs_push(&C.orbs, ORB_OK, 0.45f);
   sound_play(SND_TOGGLE);
 
-  if (!cc->isTmdb && cc->saga) {
-    const SagaDef *s = cc->saga;
-    for (int i = 0; i < s->count && C.nItems < COL_MAX_ITEMS; i++) {
-      saga_title_to_item(&s->titles[i], &C.items[C.nItems]);
-      snprintf(C.years[C.nItems], sizeof C.years[0], "%s", s->titles[i].year);
-      snprintf(C.notes[C.nItems], sizeof C.notes[0], "%s", s->titles[i].note);
-      C.nItems++;
+  if (!cc->isTmdb && cc->sagaId[0]) {
+    const SagaDef *s = NULL;
+    int sn = sagas_count();
+    for (int i = 0; i < sn; i++) {
+      const SagaDef *cand = sagas_get(i);
+      if (cand && cand->id && !strcmp(cand->id, cc->sagaId)) {
+        s = cand;
+        break;
+      }
+    }
+    if (s) {
+      for (int i = 0; i < s->count && C.nItems < COL_MAX_ITEMS; i++) {
+        saga_title_to_item(&s->titles[i], &C.items[C.nItems]);
+        snprintf(C.years[C.nItems], sizeof C.years[0], "%s", s->titles[i].year);
+        snprintf(C.notes[C.nItems], sizeof C.notes[0], "%s", s->titles[i].note);
+        C.nItems++;
+      }
     }
     refresh_det_progress();
     det_ensure_visible(1);
@@ -695,11 +707,14 @@ static void tick(float dt) {
   tween_tick(&C.detY, dt);
   pill_tick(&C.catPill, dt);
   orbs_step(&C.orbs, dt, 0, 1.15f, 2.8f);
-  if (C.seenLibVer != lib_version() || C.seenTraktVer != traktrows_watched_version()) {
+  if (C.seenLibVer != lib_version() || C.seenTraktVer != traktrows_watched_version() ||
+      C.seenOtaVer != sagas_ota_version()) {
     if (C.viewMode == 0)
       rebuild_hub(0);
-    else
+    else {
+      C.seenOtaVer = sagas_ota_version();
       refresh_det_progress();
+    }
   }
   float wantP = 0.0f;
   if (C.viewMode == 1 && C.nItems > 0)

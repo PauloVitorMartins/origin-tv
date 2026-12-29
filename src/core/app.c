@@ -2,6 +2,7 @@
 #include "core/themes.h" /* CUSTOM_FORK */
 #include "core/cloudsync.h" /* CUSTOM_FORK */
 #include "core/traktrows.h" /* CUSTOM_FORK */
+#include "core/sagas_catalog.h" /* CUSTOM_FORK: OTA remote curated sagas catalog */
 #include "screens/discover.h" /* CUSTOM_FORK */
 #include "screens/collections_tab.h" /* CUSTOM_FORK: Curated Iconic Sagas + TMDB Collection Search */
 #include "screens/streamings_tab.h"  /* CUSTOM_FORK: Streaming Hubs, Direct Platform Tabs & Brazilian Novelas */
@@ -3108,6 +3109,7 @@ void app_init(void) {
   accent_tick(0);
   sync_init();
   themes_init(); /* CUSTOM_FORK */
+  sagas_ota_init(); /* CUSTOM_FORK: OTA remote curated sagas catalog (GitHub CDN + disk cache) */
   cloudsync_init(); /* CUSTOM_FORK */
   recs_set_no_anime(app_anime_on()); /* (the stored choice; a change of it rebuilds the pages, none: nothing) */
   if (app_anime_on())

@@ -1013,7 +1013,9 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   if ((dts && cdts) || (thd && c->truehd))
     sc += 16; /* the TV decodes the special track: the best sound it can give */
   else if (dts || thd || dd) {
-    sc -= 45; /* the file's other tracks have to stand in */
+    /* CUSTOM_FORK: only heavily penalize unsupported audio when the file has NO fallback track (mute);
+       keep weak=1 so early-pick still waits briefly for a native EAC3/AC3 stream if another addon has one */
+    sc -= mute ? 45 : 10;
     weak = 1;
   } else if (!strcmp(a0, "EAC3"))
     sc += 14;
@@ -1034,12 +1036,20 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   if (!isfinite(mb) || mb < 0 || mb > 1e8)
     mb = 0; /* a size no file has (a label's "99999999999 GB" too): none */
   double need = mb > 0 ? mb * 8 / (dur * 60) : by_res(rr, 22, 12, 8, 4, 2);
-  if (mb > 0)
-    sc += fmin(18, need / by_res(rr, 20, 10, 6, 3, 1.5) * 8); /* more bitrate for the same picture: better */
+  if (mb > 0) {
+    /* CUSTOM_FORK: strongly reward crisp high-bitrate rips (up to +42) and penalize starved micro-rips (-20) */
+    double refRate = by_res(rr, 22.0, 12.0, 7.0, 3.5, 1.5);
+    double minRate = by_res(rr, 6.0, 4.0, 2.2, 1.0, 0.5);
+    sc += fmin(42.0, need / refRate * 16.0);
+    if (need < minRate)
+      sc -= 20.0;
+  } else {
+    sc -= 12.0; /* unknown-size mystery stream loses to verified high-bitrate rips */
+  }
   double line = mbps ? mbps : (p2p ? 40 : 100),
          cap = p2p ? fmin(line, sd > 0 ? 2 + sd * 1.5 : 4) : line; /* a swarm gives roughly 1.5 Mbps a seed */
   sc +=
-      p2p ? (sd < 0 ? -80 : fmin(45, 7 * log(sd + 1) / M_LN2) - 35) : 40; /* seeds unknown: its health can't be told */
+      p2p ? (sd < 0 ? -80 : fmin(45, 7 * log(sd + 1) / M_LN2) - 35) : 65; /* cached Direct/Debrid strongly preferred over P2P */
   if (!o)
     return 1;
   o->s = s;
@@ -1126,10 +1136,14 @@ int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, Best
    it by the line, as a direct stream) is played by the swarm all the same. So does a stream whose size is not named
    (its need is a guess from the resolution). An estimate, not a promise: the line is the one measured when the setting
    was switched on (before any test, 100 Mbps; 40 for a flagged swarm) */
+/* CUSTOM_FORK: 4K UHD & lossless Remuxes (rank >= 4) keep 2.5x headroom for bursty disc peaks;
+   Full HD (1080p) BluRay/WEB-DL encodes use 1.65x so crisp 10–22 GB rips fit cleanly on normal TV Wi-Fi */
 #define FIT_DIRECT 2.5
+#define FIT_DIRECT_HD 1.65
 #define FIT_GUESS 1.3
 static int fits_line(const BestRate *r) {
-  return r->need * (is_p2p(r->s) || !r->sized ? FIT_GUESS : FIT_DIRECT) <= r->cap;
+  double mult = (is_p2p(r->s) || !r->sized) ? FIT_GUESS : ((r->res >= 2160 || r->rank >= 4) ? FIT_DIRECT : FIT_DIRECT_HD);
+  return r->need * mult <= r->cap;
 }
 /* Picture mode: a stream the line should carry (fits_line) first; then the preferences (pref_cmp: an unticked source
    type last, a P2P stream first when P2P is preferred), the highest resolution (never above the panel's or the
@@ -1554,6 +1568,9 @@ static int ideal_ord(const BestRate *r, const TvCaps *c, double mbps, const Best
   if (r->s->cache == STREAM_CACHE_PENDING || !r->sized)
     return 0;
   if (r->mute || r->weak || !fits_line(r))
+    return 0;
+  /* CUSTOM_FORK: never early-pick a starved micro-rip (e.g. 1.2 GB 1080p YTS) while better addons are still answering */
+  if (r->need < by_res(r->res ? r->res : 720, 6.0, 4.0, 2.5, 1.2, 0.6))
     return 0;
   return !langs || !langs->pri[0] || best_lang_tier(r->s, langs) == 0;
 }

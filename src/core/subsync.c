@@ -324,7 +324,7 @@ static int near(const double *arr, int n, double v) {
       h = m;
   }
   double a = fabs(arr[l] - v), b = l > 0 ? fabs(arr[l - 1] - v) : 1e9;
-  return (a < b ? a : b) < 0.35;
+  return (a < b ? a : b) < 0.28; /* CUSTOM_FORK: tighter 280ms boundary match for crisper lip-sync */
 }
 static double score(const Ref *R, const double *xs, int n, double dd) {
   double ov = 0, tot = 0;
@@ -492,6 +492,29 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
   }
   if (best.r < 0 || j->cancel)
     goto out;
+  /* CUSTOM_FORK: 25ms fine-refinement sweep around winning offset for exact dialogue lock */
+  {
+    int nFine = 0;
+    for (int i = 0; i < j->nx; i++) {
+      double a = j->x[i].s * best.f, b = j->x[i].e * best.f;
+      if (b > W0 - rg - 5 && a < W1 + rg + 5) {
+        xs[2 * nFine] = a;
+        xs[2 * nFine + 1] = b;
+        nFine++;
+      }
+    }
+    if (nFine >= 6) {
+      double baseD = best.d;
+      for (int s = -5; s <= 5; s++) {
+        double fd = baseD + s * 0.025;
+        double r = score(&R, xs, nFine, fd);
+        if (r > best.r) {
+          best.r = r;
+          best.d = fd;
+        }
+      }
+    }
+  }
   /* the three best answers that are clearly apart, for the log; the second is the winner's rival */
   Cand top[3];
   int nt = 0;
@@ -513,9 +536,8 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
   *d = round(best.d * 100) / 100;
   *f = best.f;
   *sc = (float)s2;
-  ok = s2 >= 0.45 && m >= 0.08 &&
-       (rg <= 60 ||
-        bestZ >= 4.5); /* over a wide range: another film's subtitle peaks at z 2-4, the right one at 6 and more */
+  /* CUSTOM_FORK: stricter precision gate — always require peak z >= 4.2, score >= 0.50, margin >= 0.10 */
+  ok = s2 >= 0.50 && m >= 0.10 && bestZ >= 4.2;
   {
     char ln[300];
     int o = 0;
@@ -660,6 +682,7 @@ SubSync *subsync_start(const Cue *X, int nx, const SyncLine *R, int nr, double c
   SubSync *j = job_new(center, SYNC_BEHIND_S, SYNC_AHEAD_S, nx, nr);
   if (!j)
     return NULL;
+  j->range = 120.0; /* CUSTOM_FORK: +-2 min range catches long studio intros & episode recaps cleanly */
   load_x(j, X, nx);
   char tmp[TXT_MAX + 1];
   for (int i = 0; i < nr && j->nr < R_MAX; i++) {
@@ -950,7 +973,7 @@ static int same_times(SubSync *j, const Cue *c, int n) {
 /* each reference's answer; several are asked for, and the job decides once one is clearly right or two agree */
 typedef struct {
   double f, d, r, m;
-  int ok, local;
+  int ok, local, verified;
 } RefAns;
 #define REF_TRIES 6
 static int agree(const SubSync *j, const RefAns *a, const RefAns *b) {
@@ -1085,6 +1108,7 @@ static void *ref_main(void *arg) {
     int ok = match_ref(j, &one, &tm);
     RefAns a;
     memset(&a, 0, sizeof a);
+    a.verified = (c->r.hm || c->r.own || c->score >= 3.0f); /* CUSTOM_FORK: only hash/stream/strong-release matches are ground truth */
     if (ok) {
       a.ok = 1;
       a.f = one.f;
@@ -1105,19 +1129,20 @@ static void *ref_main(void *arg) {
     }
     if (na < REF_TRIES)
       ans[na++] = a;
-    fprintf(stderr, "[sync] reference %d says %+.2f s x%.4f (score %.2f, margin %.2f)%s\n", tried, a.d, a.f, a.r, a.m,
-            a.ok ? "" : ", not clear alone");
-    if (a.ok && a.r >= .55 && a.m >= .15) {
+    fprintf(stderr, "[sync] reference %d says %+.2f s x%.4f (score %.2f, margin %.2f, %s)%s\n", tried, a.d, a.f, a.r,
+            a.m, a.verified ? "verified" : "unverified", a.ok ? "" : ", not clear alone");
+    /* CUSTOM_FORK: never let a single unverified subtitle (different release/cut) shift timing alone! */
+    if (a.verified && a.ok && a.r >= .55 && a.m >= .15) {
       r.st = SYNC_OK;
       r.f = a.f;
       r.d = a.d;
       r.score = (float)a.r;
       done = 1;
-      fprintf(stderr, "[sync] clear answer from reference %d\n", tried);
+      fprintf(stderr, "[sync] clear answer from verified reference %d\n", tried);
       break;
     }
     for (int q2 = 0; q2 < na - 1 && !done; q2++)
-      if (agree(j, &ans[q2], &a)) {
+      if (agree(j, &ans[q2], &a) && ((ans[q2].verified || a.verified) || (ans[q2].r >= .55 && a.r >= .55))) {
         const RefAns *w = ans[q2].r >= a.r ? &ans[q2] : &a;
         r.st = SYNC_OK;
         r.f = w->f;
@@ -1128,9 +1153,9 @@ static void *ref_main(void *arg) {
       }
   }
   if (!done && !j->cancel) {
-    int best = -1, clash = 0; /* the clear answers left: taken when they do not contradict each other */
+    int best = -1, clash = 0; /* only verified clear answers may win alone without a second opinion */
     for (int i = 0; i < na; i++)
-      if (ans[i].ok && (best < 0 || ans[i].r > ans[best].r))
+      if (ans[i].verified && ans[i].ok && (best < 0 || ans[i].r > ans[best].r))
         best = i;
     for (int i = 0; i < na && best >= 0; i++)
       if (ans[i].ok && i != best && !agree(j, &ans[i], &ans[best]))
@@ -1140,7 +1165,7 @@ static void *ref_main(void *arg) {
       r.f = ans[best].f;
       r.d = ans[best].d;
       r.score = (float)ans[best].r;
-      fprintf(stderr, "[sync] one clear answer, none against it: %+.2f s x%.4f\n", r.d, r.f);
+      fprintf(stderr, "[sync] one clear verified answer, none against it: %+.2f s x%.4f\n", r.d, r.f);
     } else if (clash)
       fprintf(stderr, "[sync] the references disagree\n");
   }

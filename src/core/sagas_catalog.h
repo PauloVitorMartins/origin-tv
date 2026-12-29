@@ -34,5 +34,8 @@ int sagas_count(void);
 const SagaDef *sagas_get(int idx);
 void saga_title_to_item(const SagaTitle *t, Item *out);
 void saga_progress(const SagaDef *s, int *watchedOut, int *totalOut, int *firstUnwatchedOut);
+/* CUSTOM_FORK: OTA Remote Catalog loader (GitHub CDN raw.githubusercontent.com + local cache + compiled fallback) */
+void sagas_ota_init(void);
+unsigned sagas_ota_version(void);
 
 #endif

@@ -25,8 +25,9 @@ typedef struct {
   float score;
   int byWords;
 } SyncResult;
-#define SYNC_BEHIND_S 180.0 /* the reference is read around the playhead: this much before it... */
-#define SYNC_AHEAD_S 260.0 /* ...and this much after */
+/* CUSTOM_FORK: wider dialogue window (5m behind, 15m ahead) so opening recaps/credits never starve MKV sync */
+#define SYNC_BEHIND_S 300.0
+#define SYNC_AHEAD_S 900.0
 /* X: the subtitle's own times (original, unshifted); R: the reference's lines near center (copied, any order) */
 SubSync *subsync_start(const Cue *X, int nx, const SyncLine *R, int nr, double center);
 /* When the file has no text track: another subtitle made for this file as the reference, looked for, downloaded and

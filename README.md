@@ -22,7 +22,7 @@
 | :---: | :---: |
 | ![Home CinePaulo](docs/screenshots/04-home.png) | ![Histórico CinePaulo](docs/screenshots/05-historico.png) |
 
-| Conexão Trakt Obrigatória (QR 1-Toque & PKCE) | Aba Coleções (54 Sagas Auditadas + Busca TMDB) |
+| Conexão Trakt Obrigatória (QR 1-Toque & PKCE) | Aba Coleções (56 Sagas Auditadas + Catálogo OTA) |
 | :---: | :---: |
 | ![Trakt Gate QR 1-Toque](docs/screenshots/03-trakt-gate.png) | ![Aba Coleções](docs/screenshots/06-colecoes.png) |
 
@@ -86,13 +86,16 @@ O CinePaulo usa o package exclusivo `io.github.paulovitormartins.origin`, podend
 
 ### 5. Coleções Auditadas, MCU Prime, Streamings, Novelas & Canais
 - **Coleção Prime: MCU & Multiverso (`MCU`):** sempre na última aba da barra superior, com **96 títulos Marvel pós-2000** (filmes e séries, sem os derivados mal avaliados da Sony) em ordem cronológica auditada, filtros *Multiverso Completo*, *Universo Principal (616)* e *Navegando o Multiverso*, além de *Filmes & Séries / Só Filmes / Só Séries* e progresso da maratona integrado ao Trakt.
-- **Aba Coleções (`Collections`):** **54 sagas auditadas (840+ títulos verificados ao vivo no Cinemeta)** + busca ao vivo no TMDB:
+- **Aba Coleções (`Collections`) + Catálogo Remoto OTA:** **56 sagas auditadas (859 títulos verificados ao vivo no Cinemeta)** + busca ao vivo no TMDB + atualização instantânea de coleções via **`catalogs/sagas.json`** direto da CDN do GitHub (`raw.githubusercontent.com`, 0% de carga no Cloudflare Worker, cache local em disco de 0 ms e fallback automático para o backup standalone e para o catálogo embutido):
   - ***Clássicos TV Cultura, Futura & Discovery Kids (95 títulos):*** *Castelo Rá-Tim-Bum*, *Cocoricó*, *Mundo da Lua*, *Os Sete Monstrinhos*, *Os Backyardigans*, *Charlie e Lola*, *As Pistas de Blue*, *Dora*, *Barney*, *Bob o Construtor*, *LazyTown*, *Hi-5*, *Pinky Dinky Doo*, *Sid o Cientista*, *Super Why!*, *Sagwa*, *Urso na Casa Azul*, *Historinhas de Dragões*, *O Pequeno George*, *Wishbone*, *Carmen Sandiego*, *Teca na TV*, *Cyberchase*, *Zoboomafoo*, *O Mundo de Beakman*, *O Ônibus Mágico*, *Pingu*, *Pequeno Urso*, *Kipper*, *Peixonauta*, *Show da Luna*, *Irmão do Jorel*, *Tromba Trem*, etc.
   - ***Desenhos Clássicos de Baixo Estímulo (65 títulos):*** *O Pequeno Urso*, *Os Sete Monstrinhos*, *Charlie e Lola*, *Os Backyardigans*, *Pingu*, *Kipper*, *Bluey*, *Puffin Rock*, *Hilda*, *Tumble Leaf*, *Sarah & Duck*, *Oswald*, *Maisy*, *Max & Ruby*, *George o Curioso*, *Pocoyo*, *Stillwater*, *Sapo e Sapão*, etc.
-  - ***Sagas Completas:*** *Clássicos Disney (65 filmes)*, *Pixar (28)*, *DreamWorks (44)*, *Looney Tunes (21)*, *Tom & Jerry (13)*, *Scooby-Doo (27)*, *Cartoon Network (37)*, *Hanna-Barbera (29)*, *Nickelodeon & Disney Channel (30)*, *Terra-Média (Senhor dos Anéis & Hobbit, sem Anéis de Poder)*, *Harry Potter*, *Jogos Vorazes*, *Barbie*, *007 James Bond (25)*, *Exterminador do Futuro (8)*, *Alien & Predador (13)*, *DC Snyderverse*, *DCU*, *Animações DC*, *Star Wars* e dezenas de outras.
+  - ***Sagas Completas:*** *Barbie Completo (48 filmes e séries, de Quebra-Nozes 2001 até 2025 + Live-Action)*, *Monster High, Ever After High & Clube das Winx (16)*, *Transformers (8)*, *Clássicos Disney (65 filmes)*, *Pixar (28)*, *DreamWorks (44)*, *Looney Tunes (21)*, *Tom & Jerry (13)*, *Scooby-Doo (27)*, *Cartoon Network (37)*, *Hanna-Barbera (29)*, *Nickelodeon & Disney Channel (30)*, *Terra-Média (Senhor dos Anéis & Hobbit, sem Anéis de Poder)*, *Harry Potter (12)*, *Jogos Vorazes*, *007 James Bond (25)*, *Exterminador do Futuro (8)*, *Alien & Predador (13)*, *Planeta dos Macacos (9)*, *DC Snyderverse (16)*, *DCU*, *Gotham & Cavaleiro das Trevas (12)*, *Animações DC (30)*, *Star Wars (21)*, *Jogos Mortais (10)*, *Premonição (6)*, *Invocação do Mal (9)* e dezenas de outras.
 - **Streamings + Abas Diretas + Novelas Brasileiras:** hubs gratuitos para **Netflix**, **Apple TV+**, **Max**, **Prime Video**, **Disney+**, **Globoplay** e **Paramount+** + aba dedicada **Novelas** (47 clássicas e atuais verificadas como *O Cravo e a Rosa*, *Mulheres de Areia*, *Por Amor*, *Laços de Família*, *Avenida Brasil*, *Pantanal*, *Todas as Flores*, etc.) com rolamento infinito sustentável (0% de carga no Cloudflare Worker).
 - **Canais ao Vivo (`Canais`):** suporte a até 3 listas M3U gratuitas + EPG XMLTV configuráveis no Painel Web (com carregamento em 1 clique da lista gratuita **IPTV-Org Brasil**).
-- **Player & TV Integration:** prévia visual de cena ao avançar/voltar (`Seek Previews` via `libseekpreview.so`), `AutoSync` de legendas ativado por padrão, avaliação rápida de episódio/temporada/filme ao final da reprodução e fileira **Continuar Assistindo na tela inicial da Android TV (`Watch Next`)**.
+- **Autoplay Full HD Inteligente, Legendas em 3 Camadas & TV Integration:**
+  - **Seleção Automática de Fontes (`best.c`):** prioriza arquivos **Debrid/Direct em cache de alto bitrate** (`10–22 GB` 1080p BluRay/WEB-DL), penaliza micro-rips supercomprimidos (YTS/1 GB) e impede *early-pick* prematuro de arquivos de baixa taxa enquanto outros addons respondem, mantendo proteção de folga 2,5× em Remux 4K.
+  - **Sincronia Automática de Legendas em 3 Camadas (`player.c` + `subsync.c`):** (1) pontua todas as legendas externas do idioma por **hash do vídeo**, **release/grupo**, **tipo (WEB-DL vs BluRay)** e **FPS** em vez de escolher cegamente a primeira da lista; (2) na referência MKV ignora trilhas *Forced/Signs*, analisa **15 minutos de diálogo** com alcance de **±120 s**, refinamento fino de **25 ms** e trava estatística (`z ≥ 4.2`), sem jamais corromper legendas já validadas por hash contra referências externas não verificadas; (3) exige referência verificada ou consenso de 2 referências independentes antes de deslocar qualquer legenda.
+  - **Player & Android TV:** prévia visual de cena ao avançar/voltar (`Seek Previews` via `libseekpreview.so`), avaliação rápida de episódio/temporada/filme ao final da reprodução e fileira **Continuar Assistindo na tela inicial da Android TV (`Watch Next`)**.
 
 ---
 
@@ -128,7 +131,7 @@ bash tests/history/run.sh
 ```bash
 export ANDROID_HOME=~/Android/Sdk ANDROID_SDK=~/Android/Sdk
 NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n1)
-NDK="$NDK" SB_VERSION=4.5.0 ABIS=x86_64 bash tools/android/build-apk.sh
+NDK="$NDK" SB_VERSION=4.6.0 ABIS=x86_64 bash tools/android/build-apk.sh
 ```
 Para publicar a release assinada multi-ABI (`arm64` + `armv7` + `x86_64` + Universal), execute a workflow [`android-custom-release.yml`](.github/workflows/android-custom-release.yml) no GitHub Actions informando o número da versão.
 

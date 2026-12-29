@@ -1,7 +1,11 @@
 /* CUSTOM_FORK: Curated Iconic Film & Series Sagas Catalog (35 Sagas, 231 Live-Verified Titles, Excl. MCU & Zero Anime) */
 #include "core/sagas_catalog.h"
+#include "core/json.h"
+#include "core/net.h"
+#include "core/store.h"
 #include "core/traktrows.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* 1. Terra-Média: O Senhor dos Anéis & O Hobbit (SEM Anéis de Poder!) */
@@ -17,17 +21,18 @@ static const SagaTitle S_LOTR[] = {
 
 /* 2. Mundo Bruxo: Harry Potter & Animais Fantásticos */
 static const SagaTitle S_HP[] = {
-  { "tt3183660", "movie", "Animais Fantásticos e Onde Habitam", "2016", "Mundo Bruxo · 1926" },
-  { "tt4123430", "movie", "Animais Fantásticos: Os Crimes de Grindelwald", "2018", "Mundo Bruxo · 1927" },
-  { "tt4123432", "movie", "Animais Fantásticos: Os Segredos de Dumbledore", "2022", "Mundo Bruxo · 1932" },
-  { "tt0241527", "movie", "Harry Potter e a Pedra Filosofal", "2001", "Ano 1 · Hogwarts" },
-  { "tt0295297", "movie", "Harry Potter e a Câmara Secreta", "2002", "Ano 2 · Hogwarts" },
-  { "tt0304141", "movie", "Harry Potter e o Prisioneiro de Azkaban", "2004", "Ano 3 · Hogwarts" },
-  { "tt0330373", "movie", "Harry Potter e o Cálice de Fogo", "2005", "Ano 4 · Torneio Tribruxo" },
-  { "tt0373889", "movie", "Harry Potter e a Ordem da Fênix", "2007", "Ano 5 · Armada de Dumbledore" },
-  { "tt0417741", "movie", "Harry Potter e o Enigma do Príncipe", "2009", "Ano 6 · Horcruxes" },
-  { "tt0926084", "movie", "Harry Potter e as Relíquias da Morte: Parte 1", "2010", "Ano 7 · A Caçada" },
-  { "tt1201607", "movie", "Harry Potter e as Relíquias da Morte: Parte 2", "2011", "Ano 7 · Batalha de Hogwarts" },
+  { "tt3183660",  "movie", "Animais Fantásticos e Onde Habitam", "2016", "Mundo Bruxo · 1926" },
+  { "tt4123430",  "movie", "Animais Fantásticos: Os Crimes de Grindelwald", "2018", "Mundo Bruxo · 1927" },
+  { "tt4123432",  "movie", "Animais Fantásticos: Os Segredos de Dumbledore", "2022", "Mundo Bruxo · 1932" },
+  { "tt0241527",  "movie", "Harry Potter e a Pedra Filosofal", "2001", "Ano 1 · Hogwarts" },
+  { "tt0295297",  "movie", "Harry Potter e a Câmara Secreta", "2002", "Ano 2 · Hogwarts" },
+  { "tt0304141",  "movie", "Harry Potter e o Prisioneiro de Azkaban", "2004", "Ano 3 · Hogwarts" },
+  { "tt0330373",  "movie", "Harry Potter e o Cálice de Fogo", "2005", "Ano 4 · Torneio Tribruxo" },
+  { "tt0373889",  "movie", "Harry Potter e a Ordem da Fênix", "2007", "Ano 5 · Armada de Dumbledore" },
+  { "tt0417741",  "movie", "Harry Potter e o Enigma do Príncipe", "2009", "Ano 6 · Horcruxes" },
+  { "tt0926084",  "movie", "Harry Potter e as Relíquias da Morte: Parte 1", "2010", "Ano 7 · A Caçada" },
+  { "tt1201607",  "movie", "Harry Potter e as Relíquias da Morte: Parte 2", "2011", "Ano 7 · Batalha de Hogwarts" },
+  { "tt16116174", "movie", "Harry Potter: De Volta a Hogwarts (20 Anos)", "2022", "Especial de Reunião" },
 };
 
 /* 3. Jogos Vorazes */
@@ -39,21 +44,56 @@ static const SagaTitle S_HG[] = {
   { "tt1951266",  "movie", "Jogos Vorazes: A Esperança — O Final", "2015", "Queda da Capital" },
 };
 
-/* 4. Barbie: Clássicos Animados & Live-Action */
+/* 4. Barbie: Coleção Completa (46 Filmes Clássicos, Modernos, Séries & Live-Action) */
 static const SagaTitle S_BARBIE[] = {
-  { "tt1517268", "movie", "Barbie", "2023", "Live-Action · Greta Gerwig" },
-  { "tt0288441", "movie", "Barbie em O Quebra-Nozes", "2001", "Clássico Animado" },
-  { "tt0313255", "movie", "Barbie como Rapunzel", "2002", "Clássico Animado" },
-  { "tt0383206", "movie", "Barbie: Lago dos Cisnes", "2003", "Clássico Animado" },
-  { "tt0426955", "movie", "Barbie em A Princesa e a Plebeia", "2004", "Clássico Favorito" },
-  { "tt0450982", "movie", "Barbie: Fairytopia", "2005", "Clássico Animado" },
-  { "tt0859594", "movie", "Barbie em As 12 Princesas Bailarinas", "2006", "Clássico Animado" },
-  { "tt1092053", "movie", "Barbie em A Princesa da Ilha", "2007", "Clássico Animado" },
-  { "tt1294138", "movie", "Barbie e o Castelo de Diamante", "2008", "Clássico Favorito" },
-  { "tt2066832", "movie", "Barbie: Escola de Princesas", "2011", "Clássico Favorito" },
-  { "tt2396690", "movie", "Barbie: A Princesa e a Pop Star", "2012", "Clássico Musical" },
-  { "tt2946582", "movie", "Barbie: Mariposa e a Princesa Fairy", "2013", "Clássico Animado" },
-  { "tt3921852", "movie", "Barbie e o Portal Secreto", "2014", "Clássico Animado" },
+  { "tt1517268",  "movie",  "Barbie", "2023", "Live-Action · Greta Gerwig" },
+  { "tt0288441",  "movie",  "Barbie em O Quebra-Nozes", "2001", "Clássico #01" },
+  { "tt0313255",  "movie",  "Barbie como Rapunzel", "2002", "Clássico #02" },
+  { "tt0383206",  "movie",  "Barbie: Lago dos Cisnes", "2003", "Clássico #03" },
+  { "tt0426955",  "movie",  "Barbie em A Princesa e a Plebeia", "2004", "Clássico #04 · Favorito" },
+  { "tt0450982",  "movie",  "Barbie: Fairytopia", "2005", "Clássico #05" },
+  { "tt0480345",  "movie",  "Barbie e a Magia de Aladus", "2005", "Clássico #06 · Pegasus" },
+  { "tt0775425",  "movie",  "Barbie Fairytopia: Mermaidia", "2006", "Clássico #07" },
+  { "tt0795338",  "movie",  "O Diário da Barbie", "2006", "Clássico #08" },
+  { "tt0859594",  "movie",  "Barbie em As 12 Princesas Bailarinas", "2006", "Clássico #09 · Favorito" },
+  { "tt1007920",  "movie",  "Barbie Fairytopia: A Magia do Arco-Íris", "2007", "Clássico #10" },
+  { "tt1092053",  "movie",  "Barbie em A Princesa da Ilha", "2007", "Clássico #11" },
+  { "tt1201561",  "movie",  "Barbie Butterfly (Mariposa)", "2008", "Clássico #12" },
+  { "tt1294138",  "movie",  "Barbie e o Castelo de Diamante", "2008", "Clássico #13 · Favorito" },
+  { "tt1314715",  "movie",  "Barbie em A Canção de Natal", "2008", "Clássico #14" },
+  { "tt1398940",  "movie",  "Barbie em Polegarzinha", "2009", "Clássico #15" },
+  { "tt1484922",  "movie",  "Barbie e as Três Mosqueteiras", "2009", "Clássico #16" },
+  { "tt1610301",  "movie",  "Barbie em Vida de Sereia", "2010", "Clássico #17" },
+  { "tt1725929",  "movie",  "Barbie: Moda e Magia", "2010", "Clássico #18" },
+  { "tt1800254",  "movie",  "Barbie: O Segredo das Fadas", "2011", "Clássico #19" },
+  { "tt2066832",  "movie",  "Barbie: Escola de Princesas", "2011", "Clássico #20 · Favorito" },
+  { "tt2091240",  "movie",  "Barbie: Um Natal Perfeito", "2011", "Clássico #21" },
+  { "tt2197823",  "movie",  "Barbie em Vida de Sereia 2", "2012", "Clássico #22" },
+  { "tt2396690",  "movie",  "Barbie: A Princesa e a Pop Star", "2012", "Clássico #23 · Musical" },
+  { "tt2630134",  "movie",  "Barbie e as Sapatilhas Mágicas", "2013", "Clássico #24" },
+  { "tt2946582",  "movie",  "Barbie: Mariposa e a Princesa Fairy", "2013", "Clássico #25" },
+  { "tt3504064",  "movie",  "Barbie: A Sereia das Pérolas", "2014", "Clássico #26" },
+  { "tt3921852",  "movie",  "Barbie e o Portal Secreto", "2014", "Clássico #27" },
+  { "tt4215332",  "movie",  "Barbie: Super Princesa", "2015", "Clássico #28" },
+  { "tt4955162",  "movie",  "Barbie: Rainhas do Rock", "2015", "Clássico #29 · Musical" },
+  { "tt5042426",  "movie",  "Barbie e Suas Irmãs em Uma Aventura dos Cachorrinhos", "2015", "Clássico #30" },
+  { "tt5042436",  "movie",  "Barbie e as Agentes Secretas", "2016", "Clássico #31" },
+  { "tt5502946",  "movie",  "Barbie: Aventura nas Estrelas", "2016", "Clássico #32" },
+  { "tt5888384",  "movie",  "Barbie e Suas Irmãs em Busca dos Cachorrinhos", "2016", "Clássico #33" },
+  { "tt6185658",  "movie",  "Barbie: Heroína dos Games", "2017", "Clássico #34" },
+  { "tt7130740",  "movie",  "Barbie e os Golfinhos Mágicos", "2017", "Clássico #35" },
+  { "tt12767498", "movie",  "Barbie: Aventura da Princesa", "2020", "Era Moderna · Musical" },
+  { "tt14317062", "movie",  "Barbie e Chelsea: O Aniversário Perdido", "2021", "Era Moderna" },
+  { "tt15053428", "movie",  "Barbie: Big City, Big Dreams", "2021", "Era Moderna · Nova York" },
+  { "tt21933210", "movie",  "Barbie: Poder de Sereia", "2022", "Era Moderna" },
+  { "tt22695064", "movie",  "Barbie: Uma Viagem Épica", "2022", "Era Moderna" },
+  { "tt26931203", "movie",  "Barbie: Skipper e a Grande Aventura de Babá", "2023", "Era Moderna" },
+  { "tt31181357", "movie",  "Barbie e Stacie ao Resgate", "2024", "Era Moderna" },
+  { "tt33550838", "movie",  "Barbie e Teresa: Receita para a Amizade", "2025", "Lançamento 2025" },
+  { "tt2644032",  "series", "Barbie: Life in the Dreamhouse", "2012–2015", "Série Cult · Comédia" },
+  { "tt7661472",  "series", "Barbie Dreamhouse Adventures", "2018–2020", "Série Animada · Netflix" },
+  { "tt19178656", "series", "Barbie: It Takes Two", "2022", "Série Animada" },
+  { "tt28692268", "series", "Barbie: Um Toque de Mágica", "2023–2024", "Série Animada" },
 };
 
 /* 5. Scooby-Doo: Coleção Completa (27 Séries Clássicas, Filmes Animados & Live-Action) */
@@ -87,9 +127,10 @@ static const SagaTitle S_SCOOBY[] = {
   { "tt3152592", "movie",  "Scooby! O Filme", "2020", "Animação 3D · Cinema" },
 };
 
-/* 6. DC: Snyderverse (DCEU) */
+/* 6. DC: Snyderverse (DCEU Completo — 16 Títulos) */
 static const SagaTitle S_SNYDER[] = {
   { "tt0451279",  "movie",  "Mulher-Maravilha", "2017", "1918 · Primeira Guerra" },
+  { "tt7126948",  "movie",  "Mulher-Maravilha 1984", "2020", "1984 · Guerra Fria" },
   { "tt0770828",  "movie",  "O Homem de Aço", "2013", "Início do Snyderverse" },
   { "tt2975590",  "movie",  "Batman vs Superman: A Origem da Justiça", "2016", "Trindade DC" },
   { "tt1386697",  "movie",  "Esquadrão Suicida", "2016", "Força-Tarefa X" },
@@ -100,8 +141,10 @@ static const SagaTitle S_SNYDER[] = {
   { "tt6334354",  "movie",  "O Esquadrão Suicida", "2021", "James Gunn · Corto Maltese" },
   { "tt13146488", "series", "Pacificador", "2022–", "Série · Spin-off" },
   { "tt6443346",  "movie",  "Adão Negro", "2022", "Sociedade da Justiça" },
+  { "tt10151854", "movie",  "Shazam! Fúria dos Deuses", "2023", "Filhas de Atlas" },
   { "tt0439572",  "movie",  "The Flash", "2023", "Flashpoint · Multiverso" },
   { "tt9362930",  "movie",  "Besouro Azul", "2023", "Jaime Reyes" },
+  { "tt9663764",  "movie",  "Aquaman 2: O Reino Perdido", "2023", "Encerramento DCEU" },
 };
 
 /* 7. DCU (Novo Universo James Gunn) */
@@ -112,48 +155,76 @@ static const SagaTitle S_DCU[] = {
   { "tt5950044",  "movie",  "Superman", "2025", "DCU · Capítulo 1: Deuses e Monstros" },
 };
 
-/* 8. DC: Cavaleiro das Trevas & Gotham */
+/* 8. DC: Cavaleiro das Trevas & Gotham (Todas as Eras — 12 Títulos) */
 static const SagaTitle S_GOTHAM[] = {
+  { "tt0096895",  "movie",  "Batman", "1989", "Tim Burton · Michael Keaton" },
+  { "tt0103776",  "movie",  "Batman: O Retorno", "1992", "Tim Burton · Mulher-Gato & Pinguim" },
+  { "tt0112462",  "movie",  "Batman Eternamente", "1995", "Val Kilmer · Charada" },
+  { "tt0118688",  "movie",  "Batman & Robin", "1997", "George Clooney · Sr. Frio" },
   { "tt0372784",  "movie",  "Batman Begins", "2005", "Trilogia Nolan · Origem" },
   { "tt0468569",  "movie",  "Batman: O Cavaleiro das Trevas", "2008", "Trilogia Nolan · Obra-Prima" },
   { "tt1345836",  "movie",  "Batman: O Cavaleiro das Trevas Ressurge", "2012", "Trilogia Nolan · Final" },
+  { "tt3749900",  "series", "Gotham", "2014–2019", "Série · Origem de Gotham" },
   { "tt7286456",  "movie",  "Coringa", "2019", "Gotham · Elseworlds" },
+  { "tt11315808", "movie",  "Coringa: Delírio a Dois", "2024", "Arthur Fleck & Arlequina" },
   { "tt1877830",  "movie",  "Batman (The Batman)", "2022", "Universo Matt Reeves" },
   { "tt15435876", "series", "Pinguim", "2024", "Universo Matt Reeves · Série" },
 };
 
-/* 9. Animações DC (Clássicos & Universo Animado) */
+/* 9. Animações DC (Clássicos, DCAU & DCAMU — 28 Obras) */
 static const SagaTitle S_DCANIM[] = {
   { "tt0103359",  "series", "Batman: A Série Animada", "1992–1995", "DCAU · Clássico Absoluto" },
   { "tt0106364",  "movie",  "Batman: A Máscara do Fantasma", "1993", "DCAU · Obra-Prima" },
+  { "tt0115378",  "series", "Superman: A Série Animada", "1996–2000", "DCAU · Metrópolis" },
+  { "tt0147746",  "series", "Batman do Futuro (Batman Beyond)", "1999–2001", "DCAU · Terry McGinnis" },
+  { "tt0233298",  "movie",  "Batman do Futuro: O Retorno do Coringa", "2000", "DCAU · Cult" },
   { "tt0275137",  "series", "Liga da Justiça", "2001–2004", "DCAU · Série Clássica" },
   { "tt6025022",  "series", "Liga da Justiça Sem Limites", "2004–2006", "DCAU · Expansão" },
   { "tt0343314",  "series", "Os Jovens Titãs", "2003–2006", "Série Animada Clássica" },
-  { "tt1641384",  "series", "Justiça Jovem", "2010–2022", "Série Animada Aclamada" },
+  { "tt1494772",  "movie",  "Liga da Justiça: Crise em Duas Terras", "2010", "Sindicato do Crime" },
   { "tt1569923",  "movie",  "Batman Contra o Capuz Vermelho", "2010", "Filme Animado · Favorito" },
+  { "tt1641384",  "series", "Justiça Jovem", "2010–2022", "Série Animada Aclamada" },
   { "tt1672723",  "movie",  "Batman: Ano Um", "2011", "Frank Miller · Adaptação" },
+  { "tt2027128",  "movie",  "Liga da Justiça: A Legião do Mal", "2012", "Planos de Contingência" },
   { "tt2313197",  "movie",  "Batman: O Cavaleiro das Trevas — Parte 1", "2012", "Frank Miller · Parte 1" },
   { "tt2166834",  "movie",  "Batman: O Cavaleiro das Trevas — Parte 2", "2013", "Frank Miller · Parte 2" },
   { "tt2820466",  "movie",  "Liga da Justiça: Ponto de Ignição", "2013", "Flashpoint · Início DCAMU" },
+  { "tt3060952",  "movie",  "Liga da Justiça: Guerra", "2014", "DCAMU · Darkseid" },
+  { "tt3139072",  "movie",  "O Filho do Batman", "2014", "DCAMU · Damian Wayne" },
+  { "tt4324274",  "movie",  "Batman vs. Robin", "2015", "DCAMU · Corte das Corujas" },
   { "tt4853102",  "movie",  "Batman: A Piada Mortal", "2016", "Alan Moore · Adaptação" },
+  { "tt7167658",  "movie",  "A Morte do Superman", "2018", "DCAMU · Apocalypse" },
+  { "tt7167686",  "movie",  "Reino dos Supermen", "2019", "DCAMU · Continuação" },
+  { "tt8752440",  "movie",  "Batman: Silêncio (Hush)", "2019", "DCAMU · Mistério" },
+  { "tt7658402",  "series", "Arlequina (Harley Quinn)", "2019–", "Série Animada Adulta" },
+  { "tt10985510", "movie",  "Superman: Entre a Foice e o Martelo", "2020", "Red Son · Elseworlds" },
   { "tt11079148", "movie",  "Liga da Justiça Sombria: Guerra de Apokolips", "2020", "Final Épico do DCAMU" },
+  { "tt14324650", "movie",  "Batman: O Longo Dia das Bruxas — Parte 1", "2021", "Tomorrowverse · Clássico" },
+  { "tt14402926", "movie",  "Batman: O Longo Dia das Bruxas — Parte 2", "2021", "Tomorrowverse · Final" },
+  { "tt5012504",  "movie",  "Injustice", "2021", "Adaptação dos Games" },
+  { "tt8912936",  "movie",  "DC Liga dos Superpets", "2022", "Animação Família · Krypto" },
 };
 
-/* 10. Star Wars: Saga Skywalker & Séries Canônicas */
+/* 10. Star Wars: Saga Skywalker & Séries Canônicas (21 Obras) */
 static const SagaTitle S_SW[] = {
   { "tt0120915",  "movie",  "Star Wars: Episódio I — A Ameaça Fantasma", "1999", "32 ABY · República" },
+  { "tt20723374", "series", "Star Wars: Histórias dos Jedi", "2022", "Antologia Canônica" },
   { "tt0121765",  "movie",  "Star Wars: Episódio II — Ataque dos Clones", "2002", "22 ABY · Guerras Clônicas" },
   { "tt0458290",  "series", "Star Wars: The Clone Wars", "2008–2020", "22–19 ABY · Animação Canônica" },
   { "tt0121766",  "movie",  "Star Wars: Episódio III — A Vingança dos Sith", "2005", "19 ABY · Queda Jedi" },
   { "tt12708542", "series", "Star Wars: The Bad Batch", "2021–2024", "19–18 ABY · Era Imperial" },
+  { "tt3778644",  "movie",  "Han Solo: Uma História Star Wars", "2018", "10 ABY · Millennium Falcon" },
   { "tt8466564",  "series", "Obi-Wan Kenobi", "2022", "9 ABY · Era Imperial" },
+  { "tt2930604",  "series", "Star Wars Rebels", "2014–2018", "5–1 ABY · Aliança Rebelde" },
   { "tt9253284",  "series", "Andor", "2022–2025", "5–0 ABY · Origem da Rebelião" },
   { "tt3748528",  "movie",  "Rogue One: Uma História Star Wars", "2016", "0 ABY · Planos da Estrela da Morte" },
   { "tt0076759",  "movie",  "Star Wars: Episódio IV — Uma Nova Esperança", "1977", "0 ABY · Trilogia Original" },
   { "tt0080684",  "movie",  "Star Wars: Episódio V — O Império Contra-Ataca", "1980", "3 DBY · Trilogia Original" },
   { "tt0086190",  "movie",  "Star Wars: Episódio VI — O Retorno de Jedi", "1983", "4 DBY · Trilogia Original" },
   { "tt8111088",  "series", "The Mandalorian", "2019–2023", "9 DBY · Nova República" },
+  { "tt13668894", "series", "O Livro de Boba Fett", "2021–2022", "9 DBY · Tatooine" },
   { "tt13622776", "series", "Ahsoka", "2023", "9 DBY · Nova República" },
+  { "tt20600980", "series", "Star Wars: Skeleton Crew", "2024–", "9 DBY · Aventura" },
   { "tt2488496",  "movie",  "Star Wars: Episódio VII — O Despertar da Força", "2015", "34 DBY · Sequência" },
   { "tt2527336",  "movie",  "Star Wars: Episódio VIII — Os Últimos Jedi", "2017", "34 DBY · Sequência" },
   { "tt2527338",  "movie",  "Star Wars: Episódio IX — A Ascensão Skywalker", "2019", "35 DBY · Final da Saga" },
@@ -169,6 +240,7 @@ static const SagaTitle S_BB[] = {
 /* 12. Mundo de Westeros */
 static const SagaTitle S_GOT[] = {
   { "tt11198330", "series", "A Casa do Dragão", "2022–", "172 anos antes · Dinastia Targaryen" },
+  { "tt27497448", "series", "O Cavaleiro dos Sete Reinos", "2026–", "90 anos antes · Dunk & Egg" },
   { "tt0944947",  "series", "Game of Thrones", "2011–2019", "Guerra dos Cinco Reis · Westeros" },
 };
 
@@ -238,6 +310,7 @@ static const SagaTitle S_JW[] = {
 /* 19. Matrix */
 static const SagaTitle S_MAT[] = {
   { "tt0133093",  "movie", "Matrix", "1999", "O Despertar" },
+  { "tt0328832",  "movie", "Animatrix", "2003", "Antologia Canônica" },
   { "tt0234215",  "movie", "Matrix Reloaded", "2003", "Zion & O Arquiteto" },
   { "tt0242653",  "movie", "Matrix Revolutions", "2003", "A Batalha Final" },
   { "tt10838180", "movie", "Matrix Resurrections", "2021", "O Retorno" },
@@ -288,8 +361,13 @@ static const SagaTitle S_007[] = {
   { "tt2382320", "movie", "007 — Sem Tempo para Morrer", "2021", "Daniel Craig · #25" },
 };
 
-/* 23. Planeta dos Macacos (Saga Moderna) */
+/* 23. Planeta dos Macacos (Clássicos & Saga Moderna — 9 Filmes) */
 static const SagaTitle S_APES[] = {
+  { "tt0063442",  "movie", "O Planeta dos Macacos", "1968", "Clássico Original" },
+  { "tt0065462",  "movie", "De Volta ao Planeta dos Macacos", "1970", "Clássico #2" },
+  { "tt0067065",  "movie", "Fuga do Planeta dos Macacos", "1971", "Clássico #3" },
+  { "tt0068408",  "movie", "A Conquista do Planeta dos Macacos", "1972", "Clássico #4" },
+  { "tt0069768",  "movie", "A Batalha do Planeta dos Macacos", "1973", "Clássico #5" },
   { "tt1318514",  "movie", "Planeta dos Macacos: A Origem", "2011", "César · Parte 1" },
   { "tt2103281",  "movie", "Planeta dos Macacos: O Confronto", "2014", "César · Parte 2" },
   { "tt3450958",  "movie", "Planeta dos Macacos: A Guerra", "2017", "César · Parte 3" },
@@ -315,10 +393,11 @@ static const SagaTitle S_SHREK[] = {
 
 /* 26. Como Treinar o Seu Dragão */
 static const SagaTitle S_HTTYD[] = {
-  { "tt0892769",  "movie", "Como Treinar o Seu Dragão", "2010", "Berk · Parte 1" },
-  { "tt1646971",  "movie", "Como Treinar o Seu Dragão 2", "2014", "Berk · Parte 2" },
-  { "tt2386490",  "movie", "Como Treinar o Seu Dragão 3", "2019", "O Mundo Escondido" },
-  { "tt26743210", "movie", "Como Treinar o Seu Dragão (Live-Action)", "2025", "Releitura Live-Action" },
+  { "tt0892769",  "movie",  "Como Treinar o Seu Dragão", "2010", "Berk · Parte 1" },
+  { "tt2325846",  "series", "Dragões: Pilotos de Berk", "2012–2014", "Série Entre 1 e 2" },
+  { "tt1646971",  "movie",  "Como Treinar o Seu Dragão 2", "2014", "Berk · Parte 2" },
+  { "tt2386490",  "movie",  "Como Treinar o Seu Dragão 3", "2019", "O Mundo Escondido" },
+  { "tt26743210", "movie",  "Como Treinar o Seu Dragão (Live-Action)", "2025", "Releitura Live-Action" },
 };
 
 /* 27. Pixar Animation Studios — Coleção Completa (Todos os 28 Filmes) */
@@ -355,11 +434,12 @@ static const SagaTitle S_PIXAR[] = {
 
 /* 28. A Era do Gelo */
 static const SagaTitle S_ICEAGE[] = {
-  { "tt0268380", "movie", "A Era do Gelo", "2002", "Capítulo 1" },
-  { "tt0438097", "movie", "A Era do Gelo 2: O Degelo", "2006", "Capítulo 2" },
-  { "tt1080016", "movie", "A Era do Gelo 3: Despertar dos Dinossauros", "2009", "Capítulo 3" },
-  { "tt1667889", "movie", "A Era do Gelo 4", "2012", "Capítulo 4" },
-  { "tt3416828", "movie", "A Era do Gelo: O Big Bang", "2016", "Capítulo 5" },
+  { "tt0268380",  "movie", "A Era do Gelo", "2002", "Capítulo 1" },
+  { "tt0438097",  "movie", "A Era do Gelo 2: O Degelo", "2006", "Capítulo 2" },
+  { "tt1080016",  "movie", "A Era do Gelo 3: Despertar dos Dinossauros", "2009", "Capítulo 3" },
+  { "tt1667889",  "movie", "A Era do Gelo 4", "2012", "Capítulo 4" },
+  { "tt3416828",  "movie", "A Era do Gelo: O Big Bang", "2016", "Capítulo 5" },
+  { "tt13634480", "movie", "A Era do Gelo: As Aventuras de Buck", "2022", "Spin-off · Buck" },
 };
 
 /* 29. Meu Malvado Favorito & Minions */
@@ -389,6 +469,7 @@ static const SagaTitle S_CONJ[] = {
   { "tt8350360",  "movie", "Annabelle 3: De Volta para Casa", "2019", "1972 · Sala de Artefatos" },
   { "tt3065204",  "movie", "Invocação do Mal 2", "2016", "1977 · Enfield" },
   { "tt7069210",  "movie", "Invocação do Mal 3: A Ordem do Demônio", "2021", "1981 · Caso Arne Johnson" },
+  { "tt22898462", "movie", "Invocação do Mal 4: O Último Ritual", "2025", "Capítulo Final dos Warren" },
 };
 
 /* 32. O Poderoso Chefão & Clássicos da Máfia */
@@ -934,9 +1015,10 @@ static const SagaTitle S_FINDEST[] = {
   { "tt0309593", "movie", "Premonição 2", "2003", "Rodovia · Capítulo 2" },
   { "tt0414982", "movie", "Premonição 3", "2006", "Montanha-Russa" },
   { "tt1144884", "movie", "Premonição 4", "2009", "Autódromo" },
+  { "tt9619824", "movie", "Premonição 6: Laços de Sangue", "2025", "Retorno da Franquia" },
 };
 
-/* 51. Jogos Mortais (Saw) */
+/* 51. Jogos Mortais (Saw — Completo) */
 static const SagaTitle S_SAW[] = {
   { "tt0387564",  "movie", "Jogos Mortais", "2004", "Jigsaw · Original" },
   { "tt21807222", "movie", "Jogos Mortais X", "2023", "Cronológico · Entre 1 e 2" },
@@ -945,6 +1027,9 @@ static const SagaTitle S_SAW[] = {
   { "tt0890870",  "movie", "Jogos Mortais IV", "2007", "Capítulo 4" },
   { "tt1132626",  "movie", "Jogos Mortais V", "2008", "Capítulo 5" },
   { "tt1233227",  "movie", "Jogos Mortais VI", "2009", "Capítulo 6" },
+  { "tt1477076",  "movie", "Jogos Mortais: O Final (3D)", "2010", "Capítulo 7" },
+  { "tt3348730",  "movie", "Jogos Mortais: Jigsaw", "2017", "Capítulo 8" },
+  { "tt10342730", "movie", "Espiral: O Legado de Jogos Mortais", "2021", "Capítulo 9" },
 };
 
 /* 52. Mad Max: Saga Completa */
@@ -974,13 +1059,46 @@ static const SagaTitle S_DIEHARD[] = {
   { "tt1606378", "movie", "Duro de Matar: Um Bom Dia para Morrer", "2013", "Moscou" },
 };
 
+/* 55. Transformers: Saga Completa (8 Filmes) */
+static const SagaTitle S_TRANSF[] = {
+  { "tt8864596", "movie", "Transformers: O Início (Transformers One)", "2024", "Cybertron · Origem Animada" },
+  { "tt4701182", "movie", "Bumblebee", "2018", "1987 · Reboot" },
+  { "tt5090568", "movie", "Transformers: O Despertar das Feras", "2023", "1994 · Maximals" },
+  { "tt0418279", "movie", "Transformers", "2007", "Michael Bay · Capítulo 1" },
+  { "tt1055369", "movie", "Transformers: A Vingança dos Derrotados", "2009", "Capítulo 2" },
+  { "tt1399103", "movie", "Transformers: O Lado Oculto da Lua", "2011", "Capítulo 3" },
+  { "tt2109248", "movie", "Transformers: A Era da Extinção", "2014", "Dinobots · Capítulo 4" },
+  { "tt3371366", "movie", "Transformers: O Último Cavaleiro", "2017", "Capítulo 5" },
+};
+
+/* 56. Monster High, Ever After High & Clube das Winx (15 Filmes & Séries) */
+static const SagaTitle S_MONSTER[] = {
+  { "tt0421482",  "series", "O Clube das Winx (Winx Club)", "2004–2019", "Clássico Nostálgico · Fadas" },
+  { "tt2615666",  "movie",  "Monster High: Choque de Cultura", "2011", "Clássico Animado" },
+  { "tt2168938",  "movie",  "Monster High: Por Que os Monstros Se Apaixonam?", "2012", "Clássico Animado" },
+  { "tt2395337",  "movie",  "Monster High: Fuga da Ilha do Esqueleto", "2012", "Clássico Animado" },
+  { "tt2446108",  "movie",  "Monster High: Uma Festa de Arrepiar", "2012", "Clássico Animado" },
+  { "tt3611432",  "movie",  "Monster High: Scaris — A Cidade Sem Luz", "2013", "Clássico Animado" },
+  { "tt3159812",  "movie",  "Monster High: 13 Desejos", "2013", "Clássico Favorito" },
+  { "tt3312378",  "series", "Ever After High", "2013–2016", "Contos de Fadas · Mattel" },
+  { "tt3565904",  "movie",  "Monster High: Monstros, Câmera, Ação!", "2014", "Clássico Animado" },
+  { "tt3824344",  "movie",  "Monster High: Fusão Assustadora", "2014", "Clássico Animado" },
+  { "tt4137924",  "movie",  "Monster High: Assombrada", "2015", "Clássico Animado" },
+  { "tt5898034",  "movie",  "Monster High: Bem-Vindas a Monster High", "2016", "Reboot Animado" },
+  { "tt6536944",  "movie",  "Monster High: Eletrizante", "2017", "Animação Musical" },
+  { "tt14118188", "series", "Monster High (Nova Série)", "2022–", "Nickelodeon · Nova Geração" },
+  { "tt1447981",  "movie",  "Monster High: O Filme", "2022", "Live-Action Musical" },
+  { "tt23026954", "movie",  "Monster High 2", "2023", "Live-Action · Continuação" },
+};
+
 #define ARR_LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 static const SagaDef SAGAS[] = {
   { "lotr",       "Terra-Média: Senhor dos Anéis & Hobbit", "Os 6 épicos de Peter Jackson + A Guerra dos Rohirrim em ordem cronológica", "tt0120737", SAGA_CAT_FANTASY,   ARR_LEN(S_LOTR),       S_LOTR },
-  { "hp",         "Mundo Bruxo: Harry Potter",              "Animais Fantásticos e os 8 filmes de Hogwarts em ordem cronológica",        "tt0241527", SAGA_CAT_FANTASY,   ARR_LEN(S_HP),         S_HP },
+  { "hp",         "Mundo Bruxo: Harry Potter",              "Animais Fantásticos, os 8 filmes de Hogwarts e o Especial de 20 Anos",      "tt0241527", SAGA_CAT_FANTASY,   ARR_LEN(S_HP),         S_HP },
   { "hg",         "Jogos Vorazes",                          "Da Cantiga dos Pássaros e das Serpentes até a queda da Capital",            "tt1392170", SAGA_CAT_FANTASY,   ARR_LEN(S_HG),         S_HG },
-  { "barbie",     "Barbie: Clássicos & Live-Action",        "Barbie (2023) e os clássicos animados mais amados",                           "tt1517268", SAGA_CAT_ANIMATION, ARR_LEN(S_BARBIE),     S_BARBIE },
+  { "barbie",     "Barbie: Coleção Completa (48 Obras)",    "Todos os clássicos de Quebra-Nozes (2001) até 2025, séries e Live-Action",  "tt1517268", SAGA_CAT_ANIMATION, ARR_LEN(S_BARBIE),     S_BARBIE },
+  { "monsterhigh","Monster High, Ever After High & Winx",   "16 filmes clássicos, Clube das Winx, Ever After High e Live-Actions",       "tt3159812", SAGA_CAT_ANIMATION, ARR_LEN(S_MONSTER),    S_MONSTER },
   { "scooby",     "Scooby-Doo: Coleção Completa",           "27 séries clássicas, filmes animados cult, Mistério S/A e live-actions",    "tt0267913", SAGA_CAT_ANIMATION, ARR_LEN(S_SCOOBY),     S_SCOOBY },
   { "looney",     "Looney Tunes & Merrie Melodies",         "21 séries e filmes: Pernalonga, Patolino, Tiny Toons, Animaniacs e Space Jam","tt0117705",SAGA_CAT_ANIMATION, ARR_LEN(S_LOONEY),     S_LOONEY },
   { "tomjerry",   "Tom & Jerry: Coleção Completa",          "Todas as séries clássicas, Tom & Jerry Kids e filmes animados e live-action", "tt37522729",SAGA_CAT_ANIMATION, ARR_LEN(S_TOMJERRY),   S_TOMJERRY },
@@ -993,20 +1111,21 @@ static const SagaDef SAGAS[] = {
   { "hb",         "Hanna-Barbera & Animação Retrô",         "29 clássicos: Flintstones, Jetsons, Pica-Pau, Corrida Maluca e Caverna",    "tt0053502", SAGA_CAT_ANIMATION, ARR_LEN(S_HB),         S_HB },
   { "nick",       "Clássicos Nickelodeon & Disney Channel", "30 séries: Bob Esponja, Rugrats, Hey Arnold!, DuckTales, Phineas e Gravity","tt0206512", SAGA_CAT_ANIMATION, ARR_LEN(S_NICK),       S_NICK },
   { "branim",     "Turma da Mônica & Animação Brasileira",  "Turma da Mônica, Irmão do Jorel, Castelo Rá-Tim-Bum, O Menino e o Mundo",   "tt8169552", SAGA_CAT_ANIMATION, ARR_LEN(S_BRANIM),     S_BRANIM },
-  { "snyder",     "DC: Snyderverse (DCEU)",                 "Homem de Aço, Batman vs Superman, Snyder Cut, Mulher-Maravilha e Aquaman",  "tt12361974",SAGA_CAT_ACTION,    ARR_LEN(S_SNYDER),     S_SNYDER },
+  { "snyder",     "DC: Snyderverse (DCEU Completo)",        "16 obras: Homem de Aço, BvS, Snyder Cut, Mulher-Maravilha, Shazam e Aquaman","tt12361974",SAGA_CAT_ACTION,   ARR_LEN(S_SNYDER),     S_SNYDER },
   { "dcu",        "DCU: Novo Universo (James Gunn)",        "Comando das Criaturas, Superman (2025), O Esquadrão Suicida e Pacificador",   "tt5950044", SAGA_CAT_ACTION,    ARR_LEN(S_DCU),        S_DCU },
-  { "gotham",     "DC: Cavaleiro das Trevas & Gotham",      "Trilogia Nolan, The Batman, Pinguim e Coringa",                             "tt0468569", SAGA_CAT_ACTION,    ARR_LEN(S_GOTHAM),     S_GOTHAM },
-  { "dcanim",     "Animações DC (Clássicos & DCAU)",        "Batman TAS, Liga da Justiça, Capuz Vermelho, Flashpoint e Jovens Titãs",    "tt2820466", SAGA_CAT_ANIMATION, ARR_LEN(S_DCANIM),     S_DCANIM },
-  { "sw",         "Star Wars: Saga Skywalker",              "Os 9 episódios principais, Rogue One, Andor, Clone Wars e Mandalorian",       "tt0080684", SAGA_CAT_ACTION,    ARR_LEN(S_SW),         S_SW },
+  { "gotham",     "DC: Cavaleiro das Trevas & Gotham",      "12 obras: Batman 1989/1992, Trilogia Nolan, Gotham, Coringa, The Batman e Pinguim","tt0468569",SAGA_CAT_ACTION,ARR_LEN(S_GOTHAM),    S_GOTHAM },
+  { "dcanim",     "Animações DC (Clássicos, DCAU & DCAMU)", "30 obras: Batman TAS, Batman Beyond, Liga da Justiça, Flashpoint e Red Son","tt2820466", SAGA_CAT_ANIMATION, ARR_LEN(S_DCANIM),     S_DCANIM },
+  { "sw",         "Star Wars: Cronologia Completa",         "21 obras: 9 episódios, Clone Wars, Rebels, Rogue One, Andor, Mando e Ahsoka","tt0080684", SAGA_CAT_ACTION,    ARR_LEN(S_SW),         S_SW },
   { "bb",         "Breaking Bad & Better Call Saul",        "O universo completo de Albuquerque em ordem cronológica",                   "tt0903747", SAGA_CAT_CLASSICS,  ARR_LEN(S_BB),         S_BB },
-  { "got",        "Mundo de Westeros",                      "A Casa do Dragão e Game of Thrones em ordem cronológica",                   "tt0944947", SAGA_CAT_FANTASY,   ARR_LEN(S_GOT),        S_GOT },
+  { "got",        "Mundo de Westeros",                      "A Casa do Dragão, O Cavaleiro dos Sete Reinos e Game of Thrones",             "tt0944947", SAGA_CAT_FANTASY,   ARR_LEN(S_GOT),        S_GOT },
   { "dune",       "Duna",                                   "A saga épica de Arrakis nos cinemas e na série A Profecia",                 "tt15239678",SAGA_CAT_ACTION,    ARR_LEN(S_DUNE),       S_DUNE },
   { "potc",       "Piratas do Caribe",                      "Todas as aventuras do Capitão Jack Sparrow pelos sete mares",               "tt0325980", SAGA_CAT_FANTASY,   ARR_LEN(S_POTC),       S_POTC },
   { "jp",         "Jurassic Park & Jurassic World",         "Da Ilha Nublar original até o novo capítulo Recomeço",                      "tt0107290", SAGA_CAT_ACTION,    ARR_LEN(S_JP),         S_JP },
   { "ff",         "Velozes e Furiosos",                     "A saga da família Toretto na ordem cronológica oficial",                    "tt1596343", SAGA_CAT_ACTION,    ARR_LEN(S_FF),         S_FF },
   { "mi",         "Missão: Impossível",                     "Todas as missões de Ethan Hunt de 1996 até O Acerto Final",                 "tt4912910", SAGA_CAT_ACTION,    ARR_LEN(S_MI),         S_MI },
   { "jw",         "John Wick",                              "Os 4 capítulos de Baba Yaga + Bailarina no universo Continental",           "tt10366206",SAGA_CAT_ACTION,    ARR_LEN(S_JW),         S_JW },
-  { "matrix",     "Matrix",                                 "A quadrilogia cyberpunk que redefiniu a ficção científica",                 "tt0133093", SAGA_CAT_ACTION,    ARR_LEN(S_MAT),        S_MAT },
+  { "matrix",     "Matrix & Animatrix",                     "Os 4 filmes + a antologia animada Animatrix em ordem cronológica",          "tt0133093", SAGA_CAT_ACTION,    ARR_LEN(S_MAT),        S_MAT },
+  { "transformers","Transformers: Saga Completa",           "8 filmes: Transformers One, Bumblebee, Despertar das Feras e saga Michael Bay","tt0418279",SAGA_CAT_ACTION,    ARR_LEN(S_TRANSF),     S_TRANSF },
   { "term",       "O Exterminador do Futuro (Completo)",    "Todos os 6 filmes + As Crônicas de Sarah Connor e Terminator Zero",         "tt0103064", SAGA_CAT_ACTION,    ARR_LEN(S_TERM),       S_TERM },
   { "alien",      "Alien & Predador: Cronologia Completa",  "13 filmes: Prey, Predador, AVP, Prometheus, Covenant, Alien e Romulus",     "tt0078748", SAGA_CAT_ACTION,    ARR_LEN(S_ALIEN),      S_ALIEN },
   { "007",        "007 James Bond (Todos os 25 Filmes)",    "De Dr. No (1962) a Sem Tempo para Morrer — todas as eras de James Bond",    "tt1074638", SAGA_CAT_ACTION,    ARR_LEN(S_007),        S_007 },
@@ -1016,31 +1135,203 @@ static const SagaDef SAGAS[] = {
   { "rocky",      "Rocky & Creed: Saga Completa",           "A jornada inspiradora de Rocky Balboa até a trilogia Creed",                "tt0075148", SAGA_CAT_CLASSICS,  ARR_LEN(S_ROCKY),      S_ROCKY },
   { "bttf",       "De Volta para o Futuro",                 "A trilogia definitiva de viagens no tempo com Marty e Doc Brown",           "tt0088763", SAGA_CAT_CLASSICS,  ARR_LEN(S_BTTF),       S_BTTF },
   { "ij",         "Indiana Jones",                          "As 5 aventuras arqueológicas do Dr. Jones em ordem cronológica",            "tt0082971", SAGA_CAT_CLASSICS,  ARR_LEN(S_IJ),         S_IJ },
-  { "apes",       "Planeta dos Macacos",                    "A aclamada saga moderna da origem de César até O Reinado",                  "tt2103281", SAGA_CAT_ACTION,    ARR_LEN(S_APES),       S_APES },
+  { "apes",       "Planeta dos Macacos (Completo)",         "Os 5 clássicos de 1968–1973 + a saga moderna de César até O Reinado",       "tt2103281", SAGA_CAT_ACTION,    ARR_LEN(S_APES),       S_APES },
   { "avatar",     "Avatar (Pandora)",                       "A épica jornada de James Cameron em Pandora",                               "tt1630029", SAGA_CAT_ACTION,    ARR_LEN(S_AVP),        S_AVP },
   { "shrek",      "Shrek & Gato de Botas",                  "Do pântano de Tão Tão Distante até O Último Pedido",                        "tt0298148", SAGA_CAT_ANIMATION, ARR_LEN(S_SHREK),      S_SHREK },
-  { "httyd",      "Como Treinar o Seu Dragão",              "Soluço e Banguela na trilogia animada + releitura live-action",             "tt0892769", SAGA_CAT_ANIMATION, ARR_LEN(S_HTTYD),      S_HTTYD },
-  { "iceage",     "A Era do Gelo",                          "Todas as aventuras de Manny, Sid, Diego e Scrat",                           "tt0268380", SAGA_CAT_ANIMATION, ARR_LEN(S_ICEAGE),     S_ICEAGE },
+  { "httyd",      "Como Treinar o Seu Dragão",              "Trilogia animada, série Pilotos de Berk e releitura live-action 2025",      "tt0892769", SAGA_CAT_ANIMATION, ARR_LEN(S_HTTYD),      S_HTTYD },
+  { "iceage",     "A Era do Gelo",                          "Todos os 6 filmes de Manny, Sid, Diego, Buck e Scrat",                      "tt0268380", SAGA_CAT_ANIMATION, ARR_LEN(S_ICEAGE),     S_ICEAGE },
   { "minions",    "Meu Malvado Favorito & Minions",         "Gru, as meninas e os Minions em ordem cronológica",                         "tt1323594", SAGA_CAT_ANIMATION, ARR_LEN(S_MINIONS),    S_MINIONS },
   { "atla",       "Avatar: A Lenda de Aang & Korra",        "Os dobradores dos quatro elementos nas animações originais e live-action",  "tt0417299", SAGA_CAT_ANIMATION, ARR_LEN(S_ATLA),       S_ATLA },
   { "kfp",        "Kung Fu Panda",                          "Todas as aventuras de Po e os Cinco Furiosos no Vale da Paz",               "tt0441773", SAGA_CAT_ANIMATION, ARR_LEN(S_KFP),        S_KFP },
-  { "conj",       "Universo Invocação do Mal",              "Os casos dos Warren, Annabelle e A Freira em ordem cronológica",            "tt1457767", SAGA_CAT_CLASSICS,  ARR_LEN(S_CONJ),       S_CONJ },
+  { "conj",       "Universo Invocação do Mal",              "Todos os 9 filmes dos Warren, Annabelle e A Freira em ordem cronológica",   "tt1457767", SAGA_CAT_CLASSICS,  ARR_LEN(S_CONJ),       S_CONJ },
   { "scream",     "Pânico (Scream — Completo)",             "Todos os 6 filmes do icônico slasher Ghostface",                            "tt0117571", SAGA_CAT_CLASSICS,  ARR_LEN(S_SCREAM),     S_SCREAM },
-  { "findest",    "Premonição (Final Destination)",         "A franquia completa de suspense em ordem cronológica",                      "tt0195714", SAGA_CAT_CLASSICS,  ARR_LEN(S_FINDEST),    S_FINDEST },
-  { "saw",        "Jogos Mortais (Saw)",                    "Os jogos de Jigsaw em ordem cronológica incluindo Saw X",                   "tt0387564", SAGA_CAT_CLASSICS,  ARR_LEN(S_SAW),        S_SAW },
+  { "findest",    "Premonição (Final Destination)",         "Todos os 6 filmes incluindo Laços de Sangue (2025) em ordem cronológica",   "tt0195714", SAGA_CAT_CLASSICS,  ARR_LEN(S_FINDEST),    S_FINDEST },
+  { "saw",        "Jogos Mortais (Saw — Completo)",         "Todos os 10 filmes de Jigsaw em ordem cronológica incluindo Saw X",         "tt0387564", SAGA_CAT_CLASSICS,  ARR_LEN(S_SAW),        S_SAW },
   { "mafia",      "Poderoso Chefão & Clássicos da Máfia",   "Trilogia Corleone, Bons Companheiros, Scarface e Família Soprano",          "tt0068646", SAGA_CAT_CLASSICS,  ARR_LEN(S_MAFIA),      S_MAFIA },
   { "twilight",   "Crepúsculo",                             "A saga completa de Bella, Edward e Jacob em Forks",                         "tt1099212", SAGA_CAT_FANTASY,   ARR_LEN(S_TWILIGHT),   S_TWILIGHT },
   { "narnia",     "As Crônicas de Nárnia",                  "A trilogia mágica através do guarda-roupa até o Peregrino da Alvorada",     "tt0363771", SAGA_CAT_FANTASY,   ARR_LEN(S_NARNIA),     S_NARNIA },
 };
 
+/* ---- CUSTOM_FORK: OTA Remote Catalog Loader (GitHub CDN + Local Cache + Compiled Fallback) ----
+   Zero Cloudflare Worker traffic: downloads catalogs/sagas.json directly from GitHub raw CDN
+   (with automatic fallback to cinepaulo-standalone-backup), validates, caches locally on TV disk
+   for instant 0ms startup, and hot-swaps in memory without requiring a new APK build! */
+#define SAGAS_BUILTIN_VER 460
+#define SAGAS_OTA_URL_PRIMARY "https://raw.githubusercontent.com/PauloVitorMartins/origin-tv/main/catalogs/sagas.json"
+#define SAGAS_OTA_URL_BACKUP  "https://raw.githubusercontent.com/PauloVitorMartins/cinepaulo-standalone-backup/main/catalogs/sagas.json"
+
+typedef struct {
+  cJSON *root;       /* owns all string buffers for OTA sagas */
+  SagaDef *defs;
+  SagaTitle **titleBlocks;
+  int nDefs;
+  int dataVer;
+} OtaSagas;
+
+static OtaSagas OTA;
+static unsigned otaChangeVer = 1;
+static int otaStarted = 0;
+
+static void ota_free_bundle(OtaSagas *b) {
+  if (!b)
+    return;
+  if (b->titleBlocks) {
+    for (int i = 0; i < b->nDefs; i++)
+      free(b->titleBlocks[i]);
+    free(b->titleBlocks);
+  }
+  free(b->defs);
+  if (b->root)
+    cJSON_Delete(b->root);
+  memset(b, 0, sizeof *b);
+}
+
+static int ota_parse_and_install(const char *jsonText, size_t len, int minVer) {
+  if (!jsonText || len < 32)
+    return 0;
+  cJSON *root = cJSON_ParseWithLength(jsonText, len);
+  if (!cJSON_IsObject(root)) {
+    cJSON_Delete(root);
+    return 0;
+  }
+  int ver = (int)js_num(root, "version", 0);
+  const cJSON *arr = js_arr(root, "sagas");
+  int n = arr ? cJSON_GetArraySize(arr) : 0;
+  if (ver < minVer || n < 10 || n > 256) {
+    cJSON_Delete(root);
+    return 0;
+  }
+  SagaDef *defs = calloc((size_t)n, sizeof *defs);
+  SagaTitle **blocks = calloc((size_t)n, sizeof *blocks);
+  if (!defs || !blocks) {
+    free(defs);
+    free(blocks);
+    cJSON_Delete(root);
+    return 0;
+  }
+  int outN = 0;
+  const cJSON *sn;
+  cJSON_ArrayForEach(sn, arr) {
+    if (!cJSON_IsObject(sn) || outN >= n)
+      continue;
+    const char *id = js_str(sn, "id", "");
+    const char *name = js_str(sn, "name", "");
+    const char *sub = js_str(sn, "subtitle", "");
+    const char *hero = js_str(sn, "heroImdb", "");
+    int cat = (int)js_num(sn, "category", SAGA_CAT_CLASSICS);
+    const cJSON *tarr = js_arr(sn, "titles");
+    int tn = tarr ? cJSON_GetArraySize(tarr) : 0;
+    if (!*id || !*name || tn <= 0 || tn > 500)
+      continue;
+    SagaTitle *tb = calloc((size_t)tn, sizeof *tb);
+    if (!tb)
+      continue;
+    int tout = 0;
+    const cJSON *ti;
+    cJSON_ArrayForEach(ti, tarr) {
+      if (!cJSON_IsObject(ti) || tout >= tn)
+        continue;
+      const char *im = js_str(ti, "imdb", "");
+      const char *tp = js_str(ti, "type", "movie");
+      const char *tl = js_str(ti, "title", "");
+      if (!*im || !*tl)
+        continue;
+      tb[tout].imdb = im;
+      tb[tout].type = tp;
+      tb[tout].title = tl;
+      tb[tout].year = js_str(ti, "year", "");
+      tb[tout].note = js_str(ti, "note", "");
+      tout++;
+    }
+    if (tout <= 0) {
+      free(tb);
+      continue;
+    }
+    defs[outN].id = id;
+    defs[outN].name = name;
+    defs[outN].subtitle = sub;
+    defs[outN].heroImdb = *hero ? hero : tb[0].imdb;
+    defs[outN].category = (cat >= SAGA_CAT_FANTASY && cat <= SAGA_CAT_CLASSICS) ? cat : SAGA_CAT_CLASSICS;
+    defs[outN].count = tout;
+    defs[outN].titles = tb;
+    blocks[outN] = tb;
+    outN++;
+  }
+  if (outN < 10) {
+    for (int i = 0; i < outN; i++)
+      free(blocks[i]);
+    free(blocks);
+    free(defs);
+    cJSON_Delete(root);
+    return 0;
+  }
+  OtaSagas prev = OTA;
+  OTA.root = root;
+  OTA.defs = defs;
+  OTA.titleBlocks = blocks;
+  OTA.nDefs = outN;
+  OTA.dataVer = ver;
+  otaChangeVer++;
+  ota_free_bundle(&prev);
+  fprintf(stderr, "[sagas-ota] active catalog v%d (%d collections)\n", ver, outN);
+  return 1;
+}
+
+static void on_ota_fetch(int st, const unsigned char *body, size_t len, void *ud) {
+  int isBackup = (int)(intptr_t)ud;
+  if (st == 200 && body && len > 32) {
+    int curMin = OTA.dataVer > SAGAS_BUILTIN_VER ? OTA.dataVer : SAGAS_BUILTIN_VER;
+    if (ota_parse_and_install((const char *)body, len, curMin)) {
+      char path[1440];
+      snprintf(path, sizeof path, "%s/sagas-ota.json", store_data_dir());
+      store_write_atomic(path, (const char *)body, len);
+    }
+    return;
+  }
+  if (!isBackup)
+    net_get(SAGAS_OTA_URL_BACKUP, on_ota_fetch, (void *)(intptr_t)1);
+}
+
+void sagas_ota_init(void) {
+  if (otaStarted)
+    return;
+  otaStarted = 1;
+  /* 1) Instant 0ms load from local TV cache if newer than compiled-in catalog */
+  char path[1440];
+  snprintf(path, sizeof path, "%s/sagas-ota.json", store_data_dir());
+  FILE *f = fopen(path, "rb");
+  if (f) {
+    if (fseek(f, 0, SEEK_END) == 0) {
+      long sz = ftell(f);
+      if (sz > 32 && sz < 4 * 1024 * 1024 && fseek(f, 0, SEEK_SET) == 0) {
+        char *buf = malloc((size_t)sz + 1);
+        if (buf) {
+          size_t rd = fread(buf, 1, (size_t)sz, f);
+          buf[rd] = 0;
+          ota_parse_and_install(buf, rd, SAGAS_BUILTIN_VER);
+          free(buf);
+        }
+      }
+    }
+    fclose(f);
+  }
+  /* 2) Silent background refresh from GitHub CDN (0% Cloudflare Worker load) */
+  net_get(SAGAS_OTA_URL_PRIMARY, on_ota_fetch, (void *)(intptr_t)0);
+}
+
+unsigned sagas_ota_version(void) {
+  return otaChangeVer;
+}
+
 int sagas_count(void) {
-  return ARR_LEN(SAGAS);
+  return OTA.nDefs > 0 ? OTA.nDefs : ARR_LEN(SAGAS);
 }
 
 const SagaDef *sagas_get(int idx) {
-  if (idx < 0 || idx >= ARR_LEN(SAGAS))
+  int n = sagas_count();
+  if (idx < 0 || idx >= n)
     return NULL;
-  return &SAGAS[idx];
+  return OTA.nDefs > 0 ? &OTA.defs[idx] : &SAGAS[idx];
 }
 
 void saga_title_to_item(const SagaTitle *t, Item *out) {

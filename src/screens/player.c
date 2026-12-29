@@ -597,6 +597,7 @@ static struct {
   int next_;
   int nExt, extLoading;
   char curSub[1100];
+  int curSubTrusted; /* CUSTOM_FORK: 1 when chosen sub is hash-matched or carried by the stream */
   struct {
     int list;
     char addon[64], lang[24];
@@ -1882,6 +1883,7 @@ static void set_ext_sub(int list, const SubEntry *e, int automatic) {
   P.subMode = automatic ? SUB_AUTO_PICKED : SUB_MANUAL;
   sync_stop(0);
   snprintf(P.curSub, sizeof P.curSub, "ext:%s", u);
+  P.curSubTrusted = (e->hm || e->from == SUB_STREAM) ? 1 : 0;
   P.subEnc = SUBS_CS_1252;
   P.pick.list = list;
   snprintf(P.pick.addon, sizeof P.pick.addon, "%s", e->addon);
@@ -2150,13 +2152,18 @@ static void auto_external(int list, const SubEntry *e, const char *why) {
   set_ext_sub(list,e,1);
   sync_auto_arm();
 }
-/* the preferred add-on's track in this language, when it has one */
+static int score_ext_sub(const SubEntry *e);
+/* the preferred add-on's track in this language, when it has one (CUSTOM_FORK: pick best release/hash match) */
 static int auto_preferred(const char *w) {
-  int preferred = -1;
+  int preferred = -1, bestSc = -10000;
   for (int i = 0; i < P.nAdx; i++)
-    if (P.adx[i].preferred && auto_candidate(&P.adx[i], w) &&
-        (preferred < 0 || P.adx[i].preferred < P.adx[preferred].preferred))
-      preferred = i;
+    if (P.adx[i].preferred && auto_candidate(&P.adx[i], w)) {
+      int sc = score_ext_sub(&P.adx[i]);
+      if (preferred < 0 || sc > bestSc || (sc == bestSc && P.adx[i].preferred < P.adx[preferred].preferred)) {
+        preferred = i;
+        bestSc = sc;
+      }
+    }
   if (preferred < 0)
     return 0;
   auto_external(2, &P.adx[preferred], "preferred add-on");
@@ -2249,6 +2256,130 @@ static int auto_forced_sub(void) {
   set_emb_sub(track->idx, SUB_AUTO_PICKED);
   return 1;
 }
+/* CUSTOM_FORK: Smart External Subtitle Scorer — instead of blindly picking index 0, scores every candidate
+   matching the language by hash-match (+100), stream-owned (+80), release/group token overlap (+60/+20),
+   release source kind (WEB-DL vs BluRay vs HDTV), FPS agreement, and rejects CAM/TS on clean videos */
+static int sub_rel_kind(const char *s) {
+  if (!s || !*s)
+    return 0;
+  char lo[256];
+  size_t k = 0;
+  for (; s[k] && k + 1 < sizeof lo; k++)
+    lo[k] = (char)tolower((unsigned char)s[k]);
+  lo[k] = 0;
+  if (strstr(lo, "bluray") || strstr(lo, "blu-ray") || strstr(lo, "bdrip") || strstr(lo, "brrip") ||
+      strstr(lo, "remux"))
+    return 1;
+  if (strstr(lo, "web-dl") || strstr(lo, "webdl") || strstr(lo, "webrip") || strstr(lo, "web."))
+    return 2;
+  if (strstr(lo, "hdtv") || strstr(lo, "pdtv"))
+    return 3;
+  if (strstr(lo, "dvdrip") || strstr(lo, "dvd."))
+    return 4;
+  return 0;
+}
+static int sub_is_cam(const char *s) {
+  if (!s || !*s)
+    return 0;
+  char lo[256];
+  size_t k = 0;
+  for (; s[k] && k + 1 < sizeof lo; k++)
+    lo[k] = (char)tolower((unsigned char)s[k]);
+  lo[k] = 0;
+  return strstr(lo, "hdcam") || strstr(lo, "hdts") || strstr(lo, ".cam.") || strstr(lo, ".ts.") ||
+         strstr(lo, "telesync") || strstr(lo, "camrip") || strstr(lo, "dvdscr") || strstr(lo, "screener");
+}
+static int sub_tok_overlap(const char *vidName, const char *subRel) {
+  if (!vidName || !*vidName || !subRel || !*subRel)
+    return 0;
+  char vt[32][32], st[32][32];
+  int nv = 0, ns = 0;
+  for (const char *p = vidName; *p && nv < 32;) {
+    while (*p && !isalnum((unsigned char)*p))
+      p++;
+    int l = 0;
+    while (*p && isalnum((unsigned char)*p)) {
+      if (l < 31)
+        vt[nv][l++] = (char)tolower((unsigned char)*p);
+      p++;
+    }
+    if (l >= 3) {
+      vt[nv][l] = 0;
+      nv++;
+    }
+  }
+  for (const char *p = subRel; *p && ns < 32;) {
+    while (*p && !isalnum((unsigned char)*p))
+      p++;
+    int l = 0;
+    while (*p && isalnum((unsigned char)*p)) {
+      if (l < 31)
+        st[ns][l++] = (char)tolower((unsigned char)*p);
+      p++;
+    }
+    if (l >= 3) {
+      st[ns][l] = 0;
+      ns++;
+    }
+  }
+  /* strip trailing file extension (mkv/mp4/srt/vtt/ass) from last token check */
+  if (nv > 1 && (!strcmp(vt[nv - 1], "mkv") || !strcmp(vt[nv - 1], "mp4") || !strcmp(vt[nv - 1], "avi")))
+    nv--;
+  if (ns > 1 && (!strcmp(st[ns - 1], "srt") || !strcmp(st[ns - 1], "vtt") || !strcmp(st[ns - 1], "ass")))
+    ns--;
+  int sc = 0;
+  for (int i = 0; i < ns; i++) {
+    for (int j = 0; j < nv; j++) {
+      if (!strcmp(st[i], vt[j])) {
+        sc += 12;
+        if (i == ns - 1 && j == nv - 1)
+          sc += 20; /* exact release group match (e.g. FLUX, NTb, SPARKS, YTS) */
+        break;
+      }
+    }
+  }
+  return sc > 80 ? 80 : sc;
+}
+static int score_ext_sub(const SubEntry *e) {
+  int sc = 0;
+  if (e->hm)
+    sc += 100;
+  if (e->from == SUB_STREAM)
+    sc += 80;
+  const char *vidName = P.st.filename[0] ? P.st.filename : P.st.title;
+  const char *subRel = e->rel[0] ? e->rel : e->label;
+  if (vidName && *vidName && subRel && *subRel) {
+    sc += sub_tok_overlap(vidName, subRel);
+    int vk = sub_rel_kind(vidName), sk = sub_rel_kind(subRel);
+    if (vk && sk)
+      sc += (vk == sk) ? 18 : -15;
+    if (!sub_is_cam(vidName) && sub_is_cam(subRel))
+      sc -= 60;
+  }
+  double vfps = video_fps();
+  if (vfps > 10.0 && e->fps > 10.0) {
+    double diff = fabs(e->fps / vfps - 1.0);
+    if (diff < 0.002)
+      sc += 12;
+    else if (diff > 0.006)
+      sc -= 18;
+  }
+  return sc;
+}
+static const SubEntry *pick_best_ext_sub(const SubEntry *list, int n, const char *lang) {
+  const SubEntry *best = NULL;
+  int bestSc = -10000;
+  for (int i = 0; i < n; i++) {
+    if (!auto_candidate(&list[i], lang))
+      continue;
+    int sc = score_ext_sub(&list[i]);
+    if (!best || sc > bestSc) {
+      best = &list[i];
+      bestSc = sc;
+    }
+  }
+  return best;
+}
 static void auto_sub(void) {
   if (!P.subAutoReady || P.subMode == SUB_MANUAL || P.subMode == SUB_AUTO_PICKED || P.isTrailer)
     return;
@@ -2289,18 +2420,22 @@ static void auto_sub(void) {
     }
     if (P.adxUsePreference && (P.adxPreferredPending || (P.extLoading && !P.extRetryAt && !P.nExt)))
       return;
-    for (int i = 0; i < P.nExt; i++)
-      if (auto_candidate(&P.ext[i], w)) {
-        auto_external(1,&P.ext[i],"external language match");
+    {
+      const SubEntry *bestExt = pick_best_ext_sub(P.ext, P.nExt, w);
+      if (bestExt) {
+        auto_external(1, bestExt, bestExt->hm ? "external hash match" : "best external match");
         return;
       }
+    }
     if (P.adxUsePreference && P.adxLoading && !P.adxRetryAt)
       return;
-    for (int i = 0; i < P.nAdx; i++)
-      if (auto_candidate(&P.adx[i], w)) {
-        auto_external(2,&P.adx[i],"add-on language match");
+    {
+      const SubEntry *bestAdx = pick_best_ext_sub(P.adx, P.nAdx, w);
+      if (bestAdx) {
+        auto_external(2, bestAdx, bestAdx->hm ? "add-on hash match" : "best add-on match");
         return;
       }
+    }
     /* Pending lists can still supply the exact regional match. */
     if ((P.adxLoading && !P.adxRetryAt) || (P.extLoading && !P.extRetryAt))
       return;
@@ -2851,28 +2986,47 @@ static void sync_tick(void) {
   /* waiting for the file's own lines near the playhead */
   int st = mkv ? mkv_state(mkv) : MKV_FALLBACK, listed = mkv && st != MKV_FALLBACK && mkv_listed(mkv);
   if (st == MKV_FALLBACK) {
+    /* CUSTOM_FORK: when auto-sync runs quietly on an already hash-matched / stream-owned subtitle,
+       never risk corrupting it against an unverified external reference; manual Sync still works! */
+    if (SY.quiet && P.curSubTrusted) {
+      fprintf(stderr, "[sync] (by itself) trusted subtitle kept as-is (no MKV track)\n");
+      sync_end("");
+      return;
+    }
     sync_by_ref("not a file whose tracks can be read");
     return;
   }
   MkvTrack tr[16];
   int nt = listed ? mkv_tracks(mkv, tr, 16) : 0, ntext = 0;
   double lo = SY.center - SYNC_BEHIND_S, hi = SY.center + SYNC_AHEAD_S;
-  int best = -1, bestN = 0;
+  int best = -1, bestN = 0, bestForced = 1;
   for (int i = 0; i < nt; i++) {
     if (!tr[i].text)
       continue;
     ntext++;
+    int isForced = tr[i].forced || (tr[i].name[0] && (strstr(tr[i].name, "Forced") || strstr(tr[i].name, "forced") ||
+                                                       strstr(tr[i].name, "Signs") || strstr(tr[i].name, "signs")));
     int c = mkv_lines_in(mkv, tr[i].n, lo, hi, NULL, 0, NULL, 0);
-    if (c > bestN) {
+    /* CUSTOM_FORK: strongly prefer full dialogue tracks over Forced/Signs tracks */
+    if (best < 0 || (!isForced && bestForced && c >= 10) || (isForced == bestForced && c > bestN) ||
+        (bestForced && isForced && c > bestN)) {
       bestN = c;
       best = tr[i].n;
+      bestForced = isForced;
     }
   }
   if (listed && !ntext) {
+    if (SY.quiet && P.curSubTrusted) {
+      fprintf(stderr, "[sync] (by itself) trusted subtitle kept as-is (no MKV text track)\n");
+      sync_end("");
+      return;
+    }
     sync_by_ref("no text track in the file");
     return;
   } /* the file has no text tracks at all */
-  if (bestN >= 12) {
+  /* CUSTOM_FORK: wait for at least 25 dialogue lines (or 15 after 15s) instead of firing on 12 opening-credit lines */
+  int minLines = (now_() - SY.t0 >= 15.0) ? 15 : 25;
+  if (bestN >= minLines) {
     int cap = bestN < 3000 ? bestN : 3000, tcap = cap * 96;
     MkvLine *ml = malloc((size_t)cap * sizeof *ml);
     char *tb = malloc((size_t)tcap);
@@ -2914,6 +3068,8 @@ static void sync_tick(void) {
     fprintf(stderr, "[subsync] reference: %d lines near %.0f s after %.0f s\n", bestN, SY.center, now_() - SY.t0);
     if (ntext)
       sync_end(T("Still reading the film’s subtitles: try again in a minute"));
+    else if (SY.quiet && P.curSubTrusted)
+      sync_end("");
     else
       sync_by_ref("the file's tracks were not read in time");
   }
