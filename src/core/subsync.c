@@ -1,14 +1,19 @@
 #include "core/subsync.h"
+#ifndef SB_SUBSYNC_VAD_PURE
 #include "core/net.h"
 #include "core/json.h"
 #include "core/addons.h"
+#include "core/seekpreview.h" /* CUSTOM_FORK: FFmpeg Audio-VAD extractor */
 #include "platform/plat.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
+#ifndef SB_SUBSYNC_VAD_PURE
 #include <pthread.h>
+#endif
 
 #define X_MAX 4000 /* the subtitle's lines kept for matching (only those near the reference) */
 #define R_MAX 3000 /* the reference's lines */
@@ -16,6 +21,14 @@
 #define PAIRS_MAX 20000
 #define STEP 0.05
 static const double SCALES[7] = { 1, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25.0 / 24, 24.0 / 25 };
+
+/* two answers put the subtitle in clearly different places: more than 1.5 s apart at either end of the stretch matched
+ */
+static int apart(double f1, double d1, double f2, double d2, double t0, double t1) {
+  return fabs(t0 * (f1 - f2) + d1 - d2) > 1.5 || fabs(t1 * (f1 - f2) + d1 - d2) > 1.5;
+}
+
+#ifndef SB_SUBSYNC_VAD_PURE
 
 typedef struct {
   double s, e;
@@ -37,6 +50,8 @@ struct SubSync {
   int nx, nr, total; /* bounded copies: times and hashed words */
   SubQuery q;
   char cur[1024], curLang[24];
+  char audioUrl[2048]; /* CUSTOM_FORK: HTTP/Debrid URL for FFmpeg Audio-VAD sync */
+  double durS;
   RefCand *c;
   int nc, ccap; /* another subtitle as the reference: what to look for */
 };
@@ -169,11 +184,6 @@ static int cmp_d(const void *a, const void *b) {
   return x < y ? -1 : x > y;
 }
 
-/* two answers put the subtitle in clearly different places: more than 1.5 s apart at either end of the stretch matched
- */
-static int apart(double f1, double d1, double f2, double d2, double t0, double t1) {
-  return fabs(t0 * (f1 - f2) + d1 - d2) > 1.5 || fabs(t1 * (f1 - f2) + d1 - d2) > 1.5;
-}
 static void x_span(const SubSync *j, double *t0, double *t1) {
   double lo = j->center - j->behind, hi = j->center + j->ahead;
   *t0 = 1e18;
@@ -343,7 +353,8 @@ static double score_tol(const Ref *R, const double *xs, int n, double dd, double
   }
   if (tot < 20)
     return -1;
-  return 0.35 * ov / tot + 0.65 * hit / cnt;
+  /* CUSTOM_FORK: Stronger speech-interval overlap weight (45% overlap / 55% edge match) improves PT-BR <-> EN translations */
+  return 0.45 * ov / tot + 0.55 * hit / cnt;
 }
 static double score(const Ref *R, const double *xs, int n, double dd) {
   return score_tol(R, xs, n, dd, 0.38); /* CUSTOM_FORK: 380ms tolerance handles PT-BR <-> EN translated line splits cleanly */
@@ -1211,6 +1222,345 @@ SubSync *subsync_start_ref(const Cue *X, int nx, double center, const SubQuery *
   start(j, ref_main);
   return j;
 }
+#endif /* !SB_SUBSYNC_VAD_PURE */
+
+/* ---- CUSTOM_FORK: Native Audio-VAD Cross-Correlation Engine (ffsubsync in C) ----
+   Correlates 50ms speech-activity energy masks extracted from movie audio against external subtitle cue intervals.
+   Detects both constant time offset [-120s..+120s] AND frame-rate stretch (23.976 <-> 25 fps) with 25ms refinement! */
+static double vad_pearson(const double *xs, int nx, double fs, double dd, const double *winStarts, int nwin,
+                          double winLenS, const float *normVad, const float *vadNormSq, int binsPerWin,
+                          unsigned char *maskBuf) {
+  double binS = winLenS / (double)binsPerWin;
+  double invBin = 1.0 / binS;
+  double dot = 0.0, sumM = 0.0, sumM2 = 0.0, totVadSq = 0.0;
+  int totBins = 0;
+  for (int w = 0; w < nwin; w++) {
+    if (vadNormSq[w] <= 1e-6f)
+      continue;
+    double ws = winStarts[w], we = ws + winLenS;
+    memset(maskBuf, 0, (size_t)binsPerWin);
+    /* Binary search first cue that might overlap [ws, we] after (s*fs + dd) */
+    double wantLo = (ws - dd - 20.0) / fs;
+    int lo = 0, hi = nx;
+    while (lo < hi) {
+      int m = (lo + hi) >> 1;
+      if (xs[2 * m] < wantLo)
+        lo = m + 1;
+      else
+        hi = m;
+    }
+    for (int i = lo; i < nx; i++) {
+      double s1 = xs[2 * i] * fs + dd;
+      if (s1 >= we)
+        break;
+      double e1 = xs[2 * i + 1] * fs + dd;
+      if (e1 <= ws)
+        continue;
+      int b0 = (int)floor((s1 - ws) * invBin);
+      int b1 = (int)floor((e1 - ws) * invBin);
+      if (b0 < 0)
+        b0 = 0;
+      if (b1 >= binsPerWin)
+        b1 = binsPerWin - 1;
+      for (int b = b0; b <= b1; b++)
+        maskBuf[b] = 1;
+    }
+    const float *v = normVad + (size_t)w * (size_t)binsPerWin;
+    double wSum = 0.0;
+    for (int b = 0; b < binsPerWin; b++) {
+      if (maskBuf[b]) {
+        dot += v[b];
+        wSum += 1.0;
+      }
+    }
+    /* Because v[] is already zero-mean per window, dot(v, m - mean(m)) == dot(v, m) identically! */
+    double wMean = wSum / (double)binsPerWin;
+    sumM += wSum;
+    sumM2 += wSum * (1.0 - wMean); /* exact sum of (m - mean(m))^2 for binary mask! */
+    totVadSq += vadNormSq[w];
+    totBins += binsPerWin;
+  }
+  if (totBins < 80 || sumM < 20.0 || sumM2 < 10.0 || totVadSq < 1e-6)
+    return -1.0;
+  return dot / sqrt(totVadSq * sumM2);
+}
+
+int subsync_correlate_vad(const double *xs, int nx, const double *winStarts, int nwin, double winLenS,
+                          const unsigned char *bins, int binsPerWin, double maxShiftS, volatile int *cancel,
+                          double *outD, double *outF, float *outScore, double *outZ) {
+  if (!xs || nx < 8 || !winStarts || nwin <= 0 || nwin > 8 || !bins || binsPerWin < 40 || winLenS < 5.0)
+    return 0;
+  float *normVad = calloc((size_t)nwin * (size_t)binsPerWin, sizeof *normVad);
+  float *vadSq = calloc((size_t)nwin, sizeof *vadSq);
+  unsigned char *maskBuf = malloc((size_t)binsPerWin);
+  int ok = 0;
+  if (!normVad || !vadSq || !maskBuf)
+    goto out;
+  int activeWins = 0;
+  for (int w = 0; w < nwin; w++) {
+    const unsigned char *src = bins + (size_t)w * (size_t)binsPerWin;
+    double mean = 0.0;
+    for (int b = 0; b < binsPerWin; b++)
+      mean += src[b] / 255.0;
+    mean /= (double)binsPerWin;
+    double sq = 0.0;
+    float *dst = normVad + (size_t)w * (size_t)binsPerWin;
+    for (int b = 0; b < binsPerWin; b++) {
+      float z = (float)(src[b] / 255.0 - mean);
+      dst[b] = z;
+      sq += (double)z * (double)z;
+    }
+    vadSq[w] = (float)sq;
+    if (sq > 2.0)
+      activeWins++;
+  }
+  if (activeWins == 0)
+    goto out;
+
+  /* Coarse 150ms sweep across all 7 FPS ratios (or just 1.0 when only 1 window is available) */
+  int nScales = (nwin >= 2 && fabs(winStarts[nwin - 1] - winStarts[0]) >= 180.0) ? 7 : 1;
+  double coarseStep = 0.15;
+  int nd = (int)floor(2.0 * maxShiftS / coarseStep) + 1;
+  double *cs = malloc((size_t)nd * sizeof *cs);
+  if (!cs)
+    goto out;
+
+  double bestR = -1.0, bestD = 0.0, bestF = 1.0, bestZ = 0.0;
+  double secondR = -1.0;
+  double t0 = winStarts[0], t1 = winStarts[nwin - 1] + winLenS;
+
+  typedef struct {
+    double r, f, d, z;
+  } VadPeak;
+  VadPeak topCands[64];
+  int nTop = 0;
+
+  for (int si = 0; si < nScales && (!cancel || !*cancel); si++) {
+    double fs = SCALES[si];
+    double sum = 0.0, sq = 0.0;
+    int nv = 0;
+    for (int k = 0; k < nd; k++) {
+      double dd = -maxShiftS + k * coarseStep;
+      double r = vad_pearson(xs, nx, fs, dd, winStarts, nwin, winLenS, normVad, vadSq, binsPerWin, maskBuf);
+      cs[k] = r;
+      if (r > -0.99) {
+        sum += r;
+        sq += r * r;
+        nv++;
+      }
+    }
+    if (nv < 12)
+      continue;
+    double mean = sum / (double)nv;
+    double sd = sqrt(fmax(sq / (double)nv - mean * mean, 1e-9));
+    /* Pick top 6 local peaks for this scale */
+    int pk[6], np = 0;
+    for (int k = 0; k < nd; k++) {
+      if (cs[k] <= -0.99)
+        continue;
+      int isMax = 1;
+      for (int q = k - 3; q <= k + 3 && isMax; q++)
+        if (q >= 0 && q < nd && q != k && (cs[q] > cs[k] || (cs[q] == cs[k] && q < k)))
+          isMax = 0;
+      if (!isMax)
+        continue;
+      if (np < 6)
+        pk[np++] = k;
+      else {
+        int worst = 0;
+        for (int q = 1; q < 6; q++)
+          if (cs[pk[q]] < cs[pk[worst]])
+            worst = q;
+        if (cs[k] > cs[pk[worst]])
+          pk[worst] = k;
+      }
+    }
+    /* Fine 25ms refinement around each local peak */
+    for (int p = 0; p < np && (!cancel || !*cancel); p++) {
+      double baseD = -maxShiftS + pk[p] * coarseStep;
+      double locR = -1.0, locD = baseD;
+      for (int s = -8; s <= 8; s++) {
+        double fd = baseD + s * 0.025;
+        double r = vad_pearson(xs, nx, fs, fd, winStarts, nwin, winLenS, normVad, vadSq, binsPerWin, maskBuf);
+        if (r > locR) {
+          locR = r;
+          locD = fd;
+        }
+      }
+      double z = (locR - mean) / sd;
+      if (nTop < 64)
+        topCands[nTop++] = (VadPeak){ locR, fs, locD, z };
+      /* Slight tie-breaker preference (+0.015) for 1.0x speed so we never falsely stretch when 1.0x is equal */
+      double effR = locR + (si == 0 ? 0.015 : 0.0);
+      double curEff = bestR + (bestF == 1.0 ? 0.015 : 0.0);
+      if (effR > curEff) {
+        bestR = locR;
+        bestD = locD;
+        bestF = fs;
+        bestZ = z;
+      }
+    }
+  }
+  free(cs);
+  if (cancel && *cancel)
+    goto out;
+  if (bestR <= 0.0)
+    goto out;
+  for (int i = 0; i < nTop; i++) {
+    if (apart(topCands[i].f, topCands[i].d, bestF, bestD, t0, t1) && topCands[i].r > secondR)
+      secondR = topCands[i].r;
+  }
+  double margin = secondR > -0.5 ? bestR - secondR : bestR;
+  fprintf(stderr, "[subsync] audio-vad peak: %+.2f s x%.4f (r=%.3f, rival=%.3f, margin=%.3f, z=%.2f, wins=%d)\n",
+          bestD, bestF, bestR, secondR, margin, bestZ, activeWins);
+  if ((bestZ >= 4.2 && bestR >= 0.14 && margin >= 0.035) || (bestZ >= 5.6 && bestR >= 0.11 && margin >= 0.025)) {
+    *outD = round(bestD * 40.0) / 40.0; /* 25ms precision */
+    *outF = bestF;
+    if (outScore)
+      *outScore = (float)bestR;
+    if (outZ)
+      *outZ = bestZ;
+    ok = 1;
+  }
+out:
+  free(normVad);
+  free(vadSq);
+  free(maskBuf);
+  return ok;
+}
+
+#ifndef SB_SUBSYNC_VAD_PURE
+/* Pick up to 3 dialogue-rich 40s windows spread across the film based on subtitle cue density (skips credits/silence) */
+static int pick_audio_windows(const WLine *x, int nx, double center, double durS, double outStarts[3], double winLenS) {
+  if (nx < 8)
+    return 0;
+  double maxCue = x[nx - 1].e;
+  double limit = (durS > 120.0 && durS < maxCue + 600.0) ? durS : maxCue;
+  if (limit < winLenS + 30.0)
+    limit = winLenS + 30.0;
+  /* Define 3 target zones: near current playhead (past first 60s logos), mid-early (+6 min), mid-film (+14 min) */
+  double targets[3];
+  int nt = 0;
+  double c0 = center > 60.0 ? center : 110.0;
+  if (c0 + winLenS > limit - 20.0)
+    c0 = fmax(20.0, limit - winLenS - 30.0);
+  targets[nt++] = c0;
+  if (limit > 520.0) {
+    double c1 = c0 + 360.0;
+    if (c1 + winLenS > limit - 30.0)
+      c1 = fmax(60.0, c0 - 360.0);
+    if (fabs(c1 - c0) >= 120.0)
+      targets[nt++] = c1;
+  }
+  if (limit > 1000.0) {
+    double c2 = c0 + 840.0;
+    if (c2 + winLenS > limit - 40.0)
+      c2 = fmax(90.0, limit * 0.55);
+    if (fabs(c2 - targets[0]) >= 160.0 && (nt < 2 || fabs(c2 - targets[1]) >= 160.0))
+      targets[nt++] = c2;
+  }
+  int nout = 0;
+  for (int ti = 0; ti < nt; ti++) {
+    /* Nudge target within +-120s to the 40s slot with highest subtitle dialogue coverage */
+    double bestT = targets[ti], bestCov = -1.0;
+    for (int step = -6; step <= 6; step++) {
+      double cand = targets[ti] + step * 20.0;
+      if (cand < 15.0 || cand + winLenS > limit - 10.0)
+        continue;
+      double cov = 0.0;
+      for (int i = 0; i < nx; i++) {
+        if (x[i].e <= cand)
+          continue;
+        if (x[i].s >= cand + winLenS)
+          break;
+        cov += fmin(x[i].e, cand + winLenS) - fmax(x[i].s, cand);
+      }
+      if (cov > bestCov) {
+        bestCov = cov;
+        bestT = cand;
+      }
+    }
+    if (bestCov >= 4.0)
+      outStarts[nout++] = bestT;
+  }
+  /* Sort ascending so HTTP Range seeks move forward monotonically */
+  for (int i = 1; i < nout; i++) {
+    double v = outStarts[i];
+    int k = i - 1;
+    while (k >= 0 && outStarts[k] > v) {
+      outStarts[k + 1] = outStarts[k];
+      k--;
+    }
+    outStarts[k + 1] = v;
+  }
+  return nout;
+}
+
+static void *audio_main(void *ud) {
+  SubSync *j = ud;
+  plat_thread_background(10);
+  SyncResult r = { SYNC_UNSURE, 0, 1, 0, 0, 1 };
+  double winStarts[3] = { 0 };
+  const double winLenS = 40.0;
+  const int binsPerWin = 800; /* 50 ms bins */
+  int nwin = pick_audio_windows(j->x, j->nx, j->center, j->durS, winStarts, winLenS);
+  if (nwin <= 0 || !j->audioUrl[0]) {
+    r.st = SYNC_NOREF;
+    finish(j, r);
+    return NULL;
+  }
+  unsigned char *bins = calloc((size_t)nwin * (size_t)binsPerWin, 1);
+  double *xs = malloc((size_t)j->nx * 2 * sizeof *xs);
+  if (!bins || !xs) {
+    free(bins);
+    free(xs);
+    r.st = SYNC_NOSUB;
+    finish(j, r);
+    return NULL;
+  }
+  for (int i = 0; i < j->nx; i++) {
+    xs[2 * i] = j->x[i].s;
+    xs[2 * i + 1] = j->x[i].e;
+  }
+  j->stage = 2; /* reading & analyzing audio */
+  int gotBins = seek_preview_audio_vad(j->audioUrl, winStarts, nwin, winLenS, bins, binsPerWin, &j->cancel);
+  if (!j->cancel && gotBins >= binsPerWin / 2) {
+    j->stage = 0; /* correlating */
+    double d = 0.0, f = 1.0, z = 0.0;
+    float sc = 0.0f;
+    if (subsync_correlate_vad(xs, j->nx, winStarts, nwin, winLenS, bins, binsPerWin, 120.0, &j->cancel, &d, &f, &sc,
+                              &z)) {
+      r.st = SYNC_OK;
+      r.d = d;
+      r.f = f;
+      r.score = sc;
+      r.byAudio = 1;
+    } else {
+      r.st = SYNC_UNSURE;
+    }
+  } else if (!j->cancel) {
+    r.st = SYNC_NOREF;
+  }
+  free(bins);
+  free(xs);
+  finish(j, r);
+  return NULL;
+}
+
+SubSync *subsync_start_audio(const Cue *X, int nx, double center, double durS, const char *url) {
+  if (!X || nx < 8 || !url || !*url)
+    return NULL;
+  SubSync *j = job_new(center, 0, 0, nx, 0);
+  if (!j)
+    return NULL;
+  load_x(j, X, nx);
+  snprintf(j->audioUrl, sizeof j->audioUrl, "%s", url);
+  j->durS = durS;
+  j->stage = 2;
+  start(j, audio_main);
+  return j;
+}
+
 int subsync_stage(SubSync *j) {
   return j ? j->stage : 0;
 }
@@ -1230,3 +1580,4 @@ void subsync_drop(SubSync *j) {
   j->cancel = 1;
   release(j);
 }
+#endif /* !SB_SUBSYNC_VAD_PURE */

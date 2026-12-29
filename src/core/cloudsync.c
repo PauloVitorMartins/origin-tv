@@ -493,7 +493,7 @@ static void push_profile(int profileId, int force) {
     "netflixTab", "appleTab", "maxTab", "primeTab", "disneyTab", "globoTab", "paramountTab",
     "mcuTab", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab",
     "inheritStremioAddons", "addonMeta", "liveAddon", "liveOpen", "searchFrom", "sugLang",
-    "histGroupEps", "letterboxdUser"
+    "histGroupEps", "letterboxdUser", "letterboxdLists"
   };
   cJSON *prefs = cJSON_CreateObject();
   if (prefs) {

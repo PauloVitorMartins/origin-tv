@@ -301,7 +301,7 @@ struct MkvSession {
   double pos, posAt, buffered;
   double jumpAt;
   int moving;
-  int sel, wantN, listed;
+  int sel, wantN, listed, syncWant; /* CUSTOM_FORK: syncWant expands harvest window past opening credits */
   int idxWant, idxKind, idxJob; /* #81: mkv_open_index asked (set before the thread starts); MKV_IDX_* (under mu) */
   Info info;
   TState ts[64];
@@ -1739,7 +1739,7 @@ static void prune(MkvSession *s) {
       hi = now + SEL_AHEAD_S;
     } else {
       lo = now - KEEP_BEHIND_S;
-      hi = now + KEEP_AHEAD_S;
+      hi = now + (s->syncWant ? 420.0 : KEEP_AHEAD_S);
     }
     int w = 0, dropped = 0;
     for (int a = 0; a < t->n; a++) {
@@ -1784,7 +1784,8 @@ static void prune(MkvSession *s) {
 /* the next pending point: the window around the playhead for every text track; then (not on P2P streams) the rest of
  * the chosen one, ahead first */
 static int pick(MkvSession *s, int *urgent) {
-  double now = now_pos(s), lo = now - BEHIND_S, hi = now + (s->p2p ? P2P_AHEAD_S : AHEAD_S);
+  double ahead = s->p2p ? P2P_AHEAD_S : (s->syncWant ? 360.0 : AHEAD_S);
+  double now = now_pos(s), lo = now - BEHIND_S, hi = now + ahead;
   if (s->p2p && s->buffered >= 0)
     hi = now + fmin(P2P_AHEAD_S, s->buffered + P2P_MIN_AHEAD_S); /* a piece not downloaded yet blocks the read (and
                                                                     pulls the engine away from the playhead) */
@@ -2975,6 +2976,17 @@ void mkv_select(MkvSession *s, int n) {
   TState *t = n >= 0 ? ts_by_n(s, n) : NULL;
   s->sel = t ? t->tr->num : -1;
   pthread_cond_signal(&s->cv);
+  unlock(s);
+}
+void mkv_sync_want(MkvSession *s, int on) {
+  if (!s)
+    return;
+  lock(s);
+  s->syncWant = on ? 1 : 0;
+  if (on) {
+    s->backoffUntil = 0;
+    pthread_cond_signal(&s->cv);
+  }
   unlock(s);
 }
 void mkv_set_pos(MkvSession *s, double t, double buffered) {

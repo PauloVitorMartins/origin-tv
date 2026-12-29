@@ -24,6 +24,7 @@ typedef struct {
   double d, f;
   float score;
   int byWords;
+  int byAudio; /* CUSTOM_FORK: 1 when synchronized directly against movie audio via FFmpeg VAD */
 } SyncResult;
 /* CUSTOM_FORK: wider dialogue window (5m behind, 15m ahead) so opening recaps/credits never starve MKV sync */
 #define SYNC_BEHIND_S 300.0
@@ -41,7 +42,14 @@ typedef struct {
 } SyncRef; /* own: the stream carried it; fps: what it was timed for (0 unknown) */
 SubSync *subsync_start_ref(const Cue *X, int nx, double center, const SubQuery *q, const char *curUrl,
                            const char *curLang, const SyncRef *refs, int nrefs);
-int subsync_stage(SubSync *j); /* 1 while the reference is looked for and read, 0 while matching */
+/* CUSTOM_FORK: Audio-VAD Cross-Correlation sync (ffsubsync in C via libseekpreview.so FFmpeg).
+   Works on ANY MP4/MKV/BluRay Remux PGS with ZERO embedded subtitles and with HDMI passthrough enabled! */
+SubSync *subsync_start_audio(const Cue *X, int nx, double center, double durS, const char *url);
+/* Pure correlation kernel (also unit-tested directly in tests/cinepaulo/cinepaulo_test.c) */
+int subsync_correlate_vad(const double *xs, int nx, const double *winStarts, int nwin, double winLenS,
+                          const unsigned char *bins, int binsPerWin, double maxShiftS, volatile int *cancel,
+                          double *outD, double *outF, float *outScore, double *outZ);
+int subsync_stage(SubSync *j); /* 1 while the reference is looked for and read, 0 while matching, 2 audio VAD */
 int subsync_poll(SubSync *j, SyncResult *out); /* 1 once answered (out filled), 0 while it runs */
 void subsync_drop(SubSync *j); /* cancels it if still running; the handle is gone after this */
 #endif

@@ -394,7 +394,7 @@ static const char *const SEEN_KEYS[] = {
   "instantSeek",             "seekPreview",    "aspectMode",    "bufferAhead",      "prefRes",
   "prefQuality",             "prefStreamType", "streamOnly",    "streamOnlyLangs",  "autoBest",
   "autoBestMode",            "autoBestRank",   "preserveAddonOrder", "bgPreview",   "libSort",
-  "playerVol",               "savedCollections", "histGroupEps",   "letterboxdUser"
+  "playerVol",               "savedCollections", "histGroupEps",   "letterboxdUser", "letterboxdLists"
 };
 static int seen_key(const char *k) {
   for (unsigned i = 0; k && i < sizeof SEEN_KEYS / sizeof *SEEN_KEYS; i++) {

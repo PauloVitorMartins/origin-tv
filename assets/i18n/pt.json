@@ -602,5 +602,22 @@
   "Could not load Letterboxd list": "Não foi possível carregar a lista do Letterboxd",
   "Letterboxd username cleared": "Utilizador Letterboxd removido deste perfil",
   "Logged": "Registado em",
-  "Watchlist": "Watchlist"
+  "Watchlist": "Watchlist",
+  "Syncing via audio…": "A sincronizar pelo áudio…",
+  "Subtitles synced via audio {n} s": "Legendas sincronizadas pelo áudio ({n} s)",
+  "+ Add list": "+ Adicionar lista",
+  "Add Letterboxd list": "Adicionar lista do Letterboxd",
+  "Add any public list by user/slug or via Web Panel": "Adicione qualquer lista pública (utilizador/slug ou Painel Web)",
+  "Type user/list-slug (e.g. a24/every-a24-movie-ever) or paste full URL in Web Panel": "Digite utilizador/slug-da-lista (ex.: a24/every-a24-movie-ever) ou cole o link no Painel Web",
+  "Use format: user/list-slug (or full Letterboxd URL)": "Use o formato: utilizador/slug-da-lista (ou link do Letterboxd)",
+  "Press OK to add a public list from any Letterboxd user": "Prima OK para guardar uma lista pública de qualquer utilizador no Letterboxd",
+  "Saved Letterboxd list": "Lista guardada do Letterboxd",
+  "List added": "Lista adicionada",
+  "List not found or private": "Lista não encontrada ou privada",
+  "Remove saved list": "Remover lista guardada",
+  "Saved list removed": "Lista guardada removida",
+  "My Diary & Ratings": "Meu Diário & Avaliações",
+  "My Lists & Saved Lists": "Minhas Listas & Listas Guardadas",
+  "Official Letterboxd Rankings": "Rankings Oficiais Letterboxd",
+  "Studios & Genres": "Estúdios & Géneros"
 }

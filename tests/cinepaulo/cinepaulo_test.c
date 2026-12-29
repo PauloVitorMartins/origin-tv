@@ -5,6 +5,7 @@
 */
 #include "core/best.h"
 #include "core/stremio.h"
+#include "core/subsync.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -210,9 +211,110 @@ static void run_autoplay_tests(void) {
         best_pick_is_ideal(&rHevc, &tv1080, 40.0, &langs));
 }
 
+/* ---- 3) Native FFmpeg Audio-VAD Cross-Correlation tests (subsync_correlate_vad) ---- */
+static unsigned vad_rng(unsigned *st) {
+  *st = *st * 1664525u + 1013904223u;
+  return *st;
+}
+
+static void run_audio_vad_tests(void) {
+  const double winStarts[3] = { 120.0, 480.0, 960.0 };
+  const double winLenS = 40.0;
+  const int binsPerWin = 800; /* 50ms bins */
+  const double binS = winLenS / (double)binsPerWin;
+  unsigned seed = 0xC1AE504Du;
+
+  /* Build a realistic 1200s movie dialogue timeline (~220 cues with irregular speech/pause rhythm) */
+  double trueXs[600];
+  int nx = 0;
+  double t = 20.0;
+  while (t < 1160.0 && nx < 300) {
+    double dur = 1.1 + (vad_rng(&seed) % 28) * 0.1;  /* 1.1s .. 3.8s line */
+    double gap = 0.6 + (vad_rng(&seed) % 65) * 0.1;  /* 0.6s .. 7.0s pause */
+    if ((vad_rng(&seed) % 7) == 0)
+      gap += 5.5; /* occasional dramatic silence */
+    trueXs[2 * nx] = t;
+    trueXs[2 * nx + 1] = t + dur;
+    nx++;
+    t += dur + gap;
+  }
+
+  /* Synthesize noisy 50ms VAD speech activity masks across the 3 windows (with 12% dropout + background music noise) */
+  unsigned char bins[3 * 800];
+  for (int w = 0; w < 3; w++) {
+    double ws = winStarts[w];
+    for (int b = 0; b < binsPerWin; b++) {
+      double bt = ws + (b + 0.5) * binS;
+      int speech = 0;
+      for (int i = 0; i < nx; i++) {
+        if (bt >= trueXs[2 * i] && bt <= trueXs[2 * i + 1]) {
+          speech = 1;
+          break;
+        }
+      }
+      unsigned r = vad_rng(&seed) % 100;
+      int val;
+      if (speech) {
+        val = (r < 12) ? (35 + (int)(vad_rng(&seed) % 50)) : (175 + (int)(vad_rng(&seed) % 80));
+      } else {
+        /* non-speech: mostly quiet + occasional music/SFX spike */
+        val = (r < 8) ? (120 + (int)(vad_rng(&seed) % 70)) : (int)(vad_rng(&seed) % 42);
+      }
+      bins[w * binsPerWin + b] = (unsigned char)val;
+    }
+  }
+
+  /* Case 1: Subtitle shifted by +7.40 s (video = sub * 1.0 + 7.40 => sub = video - 7.40) */
+  double subXs[600];
+  for (int i = 0; i < nx; i++) {
+    subXs[2 * i] = trueXs[2 * i] - 7.40;
+    subXs[2 * i + 1] = trueXs[2 * i + 1] - 7.40;
+  }
+  double outD = 0, outF = 1, outZ = 0;
+  float outSc = 0;
+  volatile int cancel = 0;
+  int ok1 = subsync_correlate_vad(subXs, nx, winStarts, 3, winLenS, bins, binsPerWin, 120.0, &cancel, &outD, &outF,
+                                  &outSc, &outZ);
+  check("audio-vad +7.40s shift: recovers exact offset within +-0.08s and f=1.0",
+        ok1 && fabs(outD - 7.40) <= 0.08 && fabs(outF - 1.0) < 1e-4);
+
+  /* Case 2: Subtitle shifted by -23.25 s (video = sub * 1.0 - 23.25 => sub = video + 23.25) */
+  for (int i = 0; i < nx; i++) {
+    subXs[2 * i] = trueXs[2 * i] + 23.25;
+    subXs[2 * i + 1] = trueXs[2 * i + 1] + 23.25;
+  }
+  outD = 0; outF = 1; outSc = 0; outZ = 0;
+  int ok2 = subsync_correlate_vad(subXs, nx, winStarts, 3, winLenS, bins, binsPerWin, 120.0, &cancel, &outD, &outF,
+                                  &outSc, &outZ);
+  check("audio-vad -23.25s shift: recovers exact offset within +-0.08s and f=1.0",
+        ok2 && fabs(outD - (-23.25)) <= 0.08 && fabs(outF - 1.0) < 1e-4);
+
+  /* Case 3: 25 fps subtitle on 23.976 fps video + +4.50s offset (video = sub * (25/23.976) + 4.50) */
+  double trueF = 25.0 / 23.976;
+  for (int i = 0; i < nx; i++) {
+    subXs[2 * i] = (trueXs[2 * i] - 4.50) / trueF;
+    subXs[2 * i + 1] = (trueXs[2 * i + 1] - 4.50) / trueF;
+  }
+  outD = 0; outF = 1; outSc = 0; outZ = 0;
+  int ok3 = subsync_correlate_vad(subXs, nx, winStarts, 3, winLenS, bins, binsPerWin, 120.0, &cancel, &outD, &outF,
+                                  &outSc, &outZ);
+  check("audio-vad 25->23.976 fps + +4.50s drift: recovers both FPS ratio and offset",
+        ok3 && fabs(outF - trueF) < 1e-4 && fabs(outD - 4.50) <= 0.15);
+
+  /* Case 4: Pure random noise (uncorrelated movie/audio) MUST return 0 (no false shift!) */
+  unsigned char noiseBins[3 * 800];
+  for (int i = 0; i < 3 * binsPerWin; i++)
+    noiseBins[i] = (unsigned char)(vad_rng(&seed) % 256);
+  outD = 0; outF = 1; outSc = 0; outZ = 0;
+  int ok4 = subsync_correlate_vad(subXs, nx, winStarts, 3, winLenS, noiseBins, binsPerWin, 120.0, &cancel, &outD, &outF,
+                                  &outSc, &outZ);
+  check("audio-vad pure random noise: rejects false match cleanly (returns 0)", ok4 == 0);
+}
+
 int main(void) {
   run_history_grouping_tests();
   run_autoplay_tests();
+  run_audio_vad_tests();
   printf("cinepaulo_test: %d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;
 }

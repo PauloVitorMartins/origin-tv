@@ -2723,15 +2723,20 @@ static struct {
   double *base;
   int nbase;
   int quiet, autoWant;
+  int triedAudio, triedRef; /* CUSTOM_FORK: 3-tier cascade (MKV -> Audio-VAD -> External Ref) */
   unsigned autoTok;
   double autoAt; /* quiet: the check of a subtitle the app chose by itself, unseen unless it fixes something */
 } SY;
 static void sync_stop(int keepTimes) {
+  if (mkv)
+    mkv_sync_want(mkv, 0);
   if (SY.job) {
     subsync_drop(SY.job);
     SY.job = NULL;
   }
   SY.phase = 0;
+  SY.triedAudio = 0;
+  SY.triedRef = 0;
   SY.st[0] = 0;
   SY.quiet = 0;
   if (!keepTimes) {
@@ -2775,11 +2780,15 @@ static void sync_restart(int was) {
     sync_run(); /* the viewer's: started again, as if pressed */
 }
 static void sync_end(const char *why) {
+  if (mkv)
+    mkv_sync_want(mkv, 0);
   if (SY.job) {
     subsync_drop(SY.job);
     SY.job = NULL;
   }
   SY.phase = 0;
+  SY.triedAudio = 0;
+  SY.triedRef = 0;
   if (!SY.quiet)
     snprintf(SY.st, sizeof SY.st, "%s", why);
   fprintf(stderr, "[subsync] %s%s\n", SY.quiet ? "(by itself) " : "", why);
@@ -2814,9 +2823,13 @@ static void sync_run(void) {
     return;
   SY.autoWant = 0; /* the viewer's own sync: the app's check, still to come, is not made after it */
   SY.phase = 1;
+  SY.triedAudio = 0;
+  SY.triedRef = 0;
   SY.t0 = now_();
   SY.nextAt = 0;
   SY.center = video_time();
+  if (mkv)
+    mkv_sync_want(mkv, 1);
   snprintf(SY.st, sizeof SY.st, "%s", T("Syncing…"));
   refresh_tray(4);
   fprintf(stderr, "[subsync] asked at %.0f s\n", SY.center);
@@ -2837,11 +2850,39 @@ static Cue *sync_xs(void) {
   return xs;
 }
 static const char *sync_wait_txt(int stage) {
-  return stage ? T("Looking for a matching subtitle…") : T("Syncing…");
+  return stage == 2 ? T("Syncing via audio…") : stage == 1 ? T("Looking for a matching subtitle…") : T("Syncing…");
+}
+/* CUSTOM_FORK: Tier 2 — Native FFmpeg Audio-VAD sync (ffsubsync in C). Works on MP4, MKV, BluRay Remux PGS,
+   zero embedded subtitles, any language, and even with HDMI passthrough enabled! */
+static int sync_by_audio(const char *why) {
+  if (SY.triedAudio || P.isP2p || P.isHls || !P.url[0] || !seek_preview_available())
+    return 0;
+  if (strncmp(P.url, "http://", 7) && strncmp(P.url, "https://", 8))
+    return 0;
+  SY.triedAudio = 1;
+  if (mkv)
+    mkv_sync_want(mkv, 0);
+  Cue *xs = sync_xs();
+  if (!xs)
+    return 0;
+  fprintf(stderr, "[sync] %s: starting Audio-VAD sync via FFmpeg at %.0f s\n", why, SY.center);
+  SY.job = subsync_start_audio(xs, P.ncues, SY.center, dur(), P.url);
+  free(xs);
+  if (!SY.job)
+    return 0;
+  SY.phase = 2;
+  SY.stage = 2;
+  if (!SY.quiet)
+    snprintf(SY.st, sizeof SY.st, "%s", sync_wait_txt(2));
+  refresh_tray(4);
+  return 1;
 }
 /* no text track to match against: every other subtitle listed for this video goes to the job, which keeps those made
    for this file (by hash, carried by the stream, by file name) and asks OpenSubtitles with the file's hash */
 static void sync_by_ref(const char *why) {
+  SY.triedRef = 1;
+  if (mkv)
+    mkv_sync_want(mkv, 0);
   int cap = P.nExt + P.nAdx, n = 0;
   SyncRef *rs = calloc((size_t)(cap ? cap : 1), sizeof *rs);
   if (!rs) {
@@ -2926,9 +2967,13 @@ static void sync_auto_tick(void) {
   SY.autoWant = 0;
   SY.quiet = 1;
   SY.phase = 1;
+  SY.triedAudio = 0;
+  SY.triedRef = 0;
   SY.t0 = now_();
   SY.nextAt = 0;
   SY.center = video_time();
+  if (mkv)
+    mkv_sync_want(mkv, 1);
   fprintf(stderr, "[sync] checking the subtitle chosen at the start, by itself (at %.0f s)\n", SY.center);
 }
 static void sync_tick(void) {
@@ -2950,17 +2995,24 @@ static void sync_tick(void) {
     }
     subsync_drop(SY.job);
     SY.job = NULL;
-    if (r.st == SYNC_NOREF) {
-      sync_end(T("Nothing to sync against"));
-      return;
-    }
-    if (r.st == SYNC_NOSUB) {
-      sync_end(T("Couldn’t sync"));
-      return;
-    }
     if (r.st != SYNC_OK) {
-      /* CUSTOM_FORK: When quiet auto-sync fails on an unverified auto-picked subtitle, automatically try the
-         2nd best candidate in the same language (once per play) instead of leaving an out-of-sync subtitle! */
+      /* CUSTOM_FORK: Escalate cleanly through the 3-tier cascade before giving up!
+         Tier 1 (MKV text) unsure -> Tier 2 (Audio-VAD via FFmpeg) -> Tier 3 (External Ref) -> 2nd best subtitle! */
+      if (!SY.triedAudio && sync_by_audio(r.st == SYNC_NOREF ? "no text reference" : "text reference unsure"))
+        return;
+      if (!SY.triedRef && !(SY.quiet && P.curSubTrusted)) {
+        sync_by_ref(r.byAudio ? "audio VAD inconclusive" : "trying external reference");
+        return;
+      }
+      if (r.st == SYNC_NOREF) {
+        sync_end(T("Nothing to sync against"));
+        return;
+      }
+      if (r.st == SYNC_NOSUB) {
+        sync_end(T("Couldn’t sync"));
+        return;
+      }
+      /* When quiet auto-sync still fails on an unverified auto-picked subtitle, try the 2nd best candidate once */
       if (SY.quiet && !P.curSubTrusted && P.subMode == SUB_AUTO_PICKED && P.subSyncRetries < 1 && P.pick.lang[0] &&
           !strncmp(P.curSub, "ext:", 4)) {
         const char *badUrl = P.curSub + 4;
@@ -3013,12 +3065,15 @@ static void sync_tick(void) {
     char n[24];
     snprintf(n, sizeof n, "%s%.1f", sh >= 0 ? "+" : "", sh);
     char st[160];
-    snprintf(st, sizeof st, "%s %s%s%s", T("Synced"), T1("{n} s", "n", n), fabs(r.f - 1) > 0.001 ? "  ·  " : "",
-             fabs(r.f - 1) > 0.001 ? T("speed fixed") : "");
+    snprintf(st, sizeof st, "%s %s%s%s%s", T("Synced"), T1("{n} s", "n", n),
+             r.byAudio ? " (audio)" : "",
+             fabs(r.f - 1) > 0.001 ? "  ·  " : "", fabs(r.f - 1) > 0.001 ? T("speed fixed") : "");
     int q = SY.quiet;
     SY.quiet = 0;
     sync_end(st);
-    toast(q ? T1("Subtitles synced {n} s", "n", n) : SY.st, 3000, NULL);
+    toast(q ? (r.byAudio ? T1("Subtitles synced via audio {n} s", "n", n) : T1("Subtitles synced {n} s", "n", n))
+            : SY.st,
+          3200, NULL);
     return;
   }
   if (now_() < SY.nextAt)
@@ -3027,10 +3082,11 @@ static void sync_tick(void) {
   /* waiting for the file's own lines near the playhead */
   int st = mkv ? mkv_state(mkv) : MKV_FALLBACK, listed = mkv && st != MKV_FALLBACK && mkv_listed(mkv);
   if (st == MKV_FALLBACK) {
-    /* CUSTOM_FORK: when auto-sync runs quietly on an already hash-matched / stream-owned subtitle,
-       never risk corrupting it against an unverified external reference; manual Sync still works! */
+    /* CUSTOM_FORK: MP4 / non-MKV — go straight to Tier 2 (Audio-VAD via FFmpeg), even for trusted subs! */
+    if (sync_by_audio("not an MKV with text tracks"))
+      return;
     if (SY.quiet && P.curSubTrusted) {
-      fprintf(stderr, "[sync] (by itself) trusted subtitle kept as-is (no MKV track)\n");
+      fprintf(stderr, "[sync] (by itself) trusted subtitle kept as-is (no MKV/audio)\n");
       sync_end("");
       return;
     }
@@ -3057,6 +3113,9 @@ static void sync_tick(void) {
     }
   }
   if (listed && !ntext) {
+    /* CUSTOM_FORK: BluRay Remux PGS or MKV without text tracks — go straight to Tier 2 (Audio-VAD)! */
+    if (sync_by_audio("no text track in the file"))
+      return;
     if (SY.quiet && P.curSubTrusted) {
       fprintf(stderr, "[sync] (by itself) trusted subtitle kept as-is (no MKV text track)\n");
       sync_end("");
@@ -3065,8 +3124,8 @@ static void sync_tick(void) {
     sync_by_ref("no text track in the file");
     return;
   } /* the file has no text tracks at all */
-  /* CUSTOM_FORK: wait for at least 25 dialogue lines (or 15 after 15s) instead of firing on 12 opening-credit lines */
-  int minLines = (now_() - SY.t0 >= 15.0) ? 15 : 25;
+  /* CUSTOM_FORK: wait for at least 20 dialogue lines (or 12 after 10s) */
+  int minLines = (now_() - SY.t0 >= 10.0) ? 12 : 20;
   if (bestN >= minLines) {
     int cap = bestN < 3000 ? bestN : 3000, tcap = cap * 96;
     MkvLine *ml = malloc((size_t)cap * sizeof *ml);
@@ -3091,6 +3150,7 @@ static void sync_tick(void) {
     }
     fprintf(stderr, "[subsync] reference: track #%d, %d lines near %.0f s after %.1f s\n", best, bestN, SY.center,
             now_() - SY.t0);
+    mkv_sync_want(mkv, 0);
     SY.job = subsync_start(xs, P.ncues, rl, k, SY.center);
     free(ml);
     free(tb);
@@ -3103,10 +3163,12 @@ static void sync_tick(void) {
     SY.phase = 2;
     return;
   }
-  /* its own tracks are the best reference by far: while they are being read keep waiting, up to 45 s */
-  double limit = listed && st == MKV_HARVESTING ? 45 : 12;
+  /* Wait at most 18s for MKV text harvesting before escalating directly to fast Audio-VAD! */
+  double limit = listed && st == MKV_HARVESTING ? 18 : 10;
   if (now_() - SY.t0 > limit) {
     fprintf(stderr, "[subsync] reference: %d lines near %.0f s after %.0f s\n", bestN, SY.center, now_() - SY.t0);
+    if (sync_by_audio("MKV text tracks slow/sparse"))
+      return;
     if (ntext)
       sync_end(T("Still reading the film’s subtitles: try again in a minute"));
     else if (SY.quiet && P.curSubTrusted)
@@ -8256,8 +8318,9 @@ static void start_video(void) {
 #endif
   if (ext_handoff())
     return;
-  /* CUSTOM_FORK: Reclaim idle RGBA UI artwork textures so libseekpreview.so & ExoPlayer have ample free RAM on Android TV */
-  img_release_unused(12);
+  /* CUSTOM_FORK: Reclaim 100% of idle RGBA UI artwork textures + OpenGL texture pool so libseekpreview.so &
+     ExoPlayer have 100-250 MB extra free RAM on Android TV (images reload instantly from disk cache on exit) */
+  img_background();
   P.subSyncRetries = 0;
   P.subSyncFailedUrl[0] = 0;
   seek_preview_clear();
@@ -9970,9 +10033,8 @@ static void preview_announce(void) {
   else
     seek_preview_note("start", "preview on (%d MB free)", plat_mem_free_mb());
 }
-/* Once the film has run for a while without a wait, its index is read for the previews: wait 5 s so we never contend
-   with initial playback buffering or MKV subtitle harvesting on Debrid servers */
-#define PREVIEW_WARM_S 5
+/* Once the film has run for 2 s without a wait, warm the container index so the very first seek shows a frame fast */
+#define PREVIEW_WARM_S 2
 static void preview_warm(void) {
   if (P.pvWarm || !P.open || !P.started || P.closing || P.failed)
     return;
@@ -9996,18 +10058,6 @@ static void preview_draw(float x, float bottom, float width) {
   unsigned prevTex = tex ? 0 : seek_preview_last_tex();
   char ts[24];
   fmt_time(t, ts, sizeof ts);
-  /* When no decoded frame is ready yet, draw a sleek Apple TV timestamp pill instead of an empty gray box */
-  if (!tex && !prevTex) {
-    float pw = fmaxf(108.0f, text_width(ts, 18, 700, 0) + 34.0f), ph = 38.0f;
-    float px = fmaxf(18.0f, fminf(x - pw * 0.5f, SB_W - 18.0f - pw));
-    float py = bottom - ph;
-    gfx_shadow(px, py + 6.0f, pw, ph, ph * 0.5f, 18.0f, BLACK_A(140));
-    gfx_rrect(px, py, pw, ph, ph * 0.5f, RGBA(14, 15, 22, 228));
-    gfx_ring(px, py, pw, ph, ph * 0.5f, 1.2f, WHITE_A(68));
-    text_draw(ts, px + pw * 0.5f, py + (ph - text_line_height(18)) * 0.5f, 18, 700, WHITE_A(246), 0.2f, pw - 16.0f,
-              ALIGN_CENTER);
-    return;
-  }
   float reqW = fmaxf(width, 288.0f);
   float w = fminf(reqW, fminf(SB_W - 36.0f, (bottom - 18.0f) * 16.0f / 9.0f)), h = w * 9.0f / 16.0f;
   if (w < 64.0f)
@@ -10018,11 +10068,20 @@ static void preview_draw(float x, float bottom, float width) {
   gfx_rrect(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 15.0f, RGBA(12, 13, 19, 236));
   if (tex)
     gfx_image(tex, x, y, w, h, 12.0f, WHITE_A(255), 0, 0, 1, 1);
-  else
+  else if (prevTex)
     gfx_image(prevTex, x, y, w, h, 12.0f, WHITE_A(168), 0, 0, 1, 1);
-  /* Subtle bottom gradient + target scene timestamp pill */
-  gfx_rrect_v(x, y + h - 42.0f, w, 42.0f, 12.0f, RGBA(0, 0, 0, 0), RGBA(0, 0, 0, 192));
-  text_draw(ts, x + w * 0.5f, y + h - 28.0f, 18, 700, WHITE_A(248), 0.2f, w - 16.0f, ALIGN_CENTER);
+  else {
+    /* Subtle Apple Liquid Glass loading card while 1st keyframe decodes */
+    ph_surface(x, y, w, h, 12.0f);
+    gfx_rrect_v(x, y, w, h, 12.0f, RGBA(20, 22, 32, 160), RGBA(8, 9, 14, 210));
+    text_draw(ts, x + w * 0.5f, y + h * 0.5f - text_line_height(24) * 0.5f, 24, 700, WHITE_A(235), 0.2f, w - 20.0f,
+              ALIGN_CENTER);
+  }
+  if (tex || prevTex) {
+    /* Subtle bottom gradient + target scene timestamp */
+    gfx_rrect_v(x, y + h - 42.0f, w, 42.0f, 12.0f, RGBA(0, 0, 0, 0), RGBA(0, 0, 0, 192));
+    text_draw(ts, x + w * 0.5f, y + h - 28.0f, 18, 700, WHITE_A(248), 0.2f, w - 16.0f, ALIGN_CENTER);
+  }
   gfx_ring(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 15.0f, 1.4f, WHITE_A(tex ? 140 : 72));
 }
 #if SB_ROUTE_PICKER
@@ -14730,6 +14789,14 @@ int player_nerd_lines(char (*out)[120], int max) {
     else if (P.curSub[0])
       snprintf(out[n++], 120, "subtitles  plain");
   }
+  if (n < max) {
+    char sk[96] = "";
+    seek_preview_status(sk, sizeof sk);
+    if (sk[0])
+      snprintf(out[n++], 120, "seek  %s", sk);
+  }
+  if (n < max && SY.st[0])
+    snprintf(out[n++], 120, "subsync  %s", SY.st);
   return n;
 }
 

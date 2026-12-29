@@ -1,10 +1,13 @@
-/* CUSTOM_FORK: Dedicated Letterboxd Tab — Per-Profile Watchlist, Diary, Personal Lists & Official Curated Lists
-   Apple tvOS Liquid Glass restraint:
-   - Full-bleed unstretched Hero Stage (img_cover_uv) with smooth crossfade
-   - Floating Liquid Glass segmented bar: [Watchlist] [Diary] [My Lists] [Letterboxd Lists] + [@username] pill
-   - Individual per-profile @username stored in `letterboxdUser` (isolated in stprof.c + synced via Cloudflare Cloud Sync)
-   - Zero OAuth friction: public RSS + Watchlist + Lists resolved to IMDb IDs & cached permanently in Cloudflare D1
-   - Direct click on any movie opens SCR_DETAIL (streams, Real-Debrid, Autoplay, Trakt ratings/watched) */
+/* CUSTOM_FORK: Dedicated Letterboxd Tab — Apple tvOS Horizontal Carousel Shelves & 4-Poster Strip Cards
+   - Dynamic full-bleed Hero Stage (unstretched 16:9 backdrop + official movie logo + Letterboxd & Trakt badges)
+   - Compact Liquid Glass Hero Actions: [@username] & [+ Add List] (synced per profile in Cloudflare D1)
+   - 5 Smooth Horizontal Carousels:
+       1. My Watchlist (2:3 posters + View All -> infinite grid)
+       2. My Diary & Ratings (2:3 posters with Letterboxd green star ratings)
+       3. My Lists & Saved Lists (4-poster strip cards: user's lists + ANY third-party list pasted in Web Panel or TV + Add card)
+       4. Official Letterboxd Rankings (4-poster strip cards)
+       5. Studios & Genres (4-poster strip cards)
+   - Clicking any list opens a clean 6-column infinite poster shelf; clicking any film opens SCR_DETAIL directly! */
 #include "screens/letterboxd_tab.h"
 #include "cJSON.h"
 #include "core/app.h"
@@ -35,15 +38,22 @@
 #include <SDL2/SDL.h>
 
 #define LB_GRID_COLS 6
-#define LB_HUB_COLS 4
 #define LB_MAX_ITEMS 360
-#define LB_MAX_LISTS 64
+#define LB_MAX_LISTS 48
+#define LB_MAX_ROWS 5
 
 enum {
-  LB_SEC_WATCHLIST = 0,
-  LB_SEC_DIARY = 1,
-  LB_SEC_MYLISTS = 2,
-  LB_SEC_CURATED = 3
+  LB_ROW_WATCHLIST = 0,
+  LB_ROW_DIARY = 1,
+  LB_ROW_MYLISTS = 2,
+  LB_ROW_RANKINGS = 3,
+  LB_ROW_CURATED = 4
+};
+
+enum {
+  LB_MODAL_NONE = 0,
+  LB_MODAL_USER = 1,
+  LB_MODAL_ADDLIST = 2
 };
 
 typedef struct {
@@ -52,7 +62,11 @@ typedef struct {
   char user[64];
   char slug[96];
   char badge[32];
+  char posters[4][256];
+  char backdrop[384];
   int previewCount;
+  int isSaved;  /* 1 = user-saved third-party list (can be removed) */
+  int isAddBtn; /* 1 = "+ Add List" action card at end of carousel */
 } LbListCard;
 
 typedef struct {
@@ -67,36 +81,47 @@ static struct {
   int seenProfId;
   char username[64];
   char displayName[96];
+  char seenSavedJson[4096];
 
-  int sec;      /* LB_SEC_WATCHLIST..LB_SEC_CURATED */
-  int viewMode; /* 0 = section main view, 1 = inside an opened list */
-  int zone;     /* 0 = floating glass bar, 1 = content grid / connect CTA */
-  int barIdx;   /* viewMode 0: 0..3 sections, 4 = @user pill; viewMode 1: 0 = Back, 1 = Refresh */
+  int viewMode;   /* 0 = Carousel Shelves Hub, 1 = Inside an Opened List / Full Watchlist */
+  int openIsWl;   /* 1 when viewMode==1 is showing full Watchlist */
+  int openIsSaved;/* 1 when viewMode==1 is a removable third-party saved list */
+  int zone;       /* viewMode 0: 0 = hero action pills (@user, +Add), 1 = carousels; viewMode 1: 0 = bar, 1 = grid */
+  int barIdx;     /* viewMode 0: 0=@user, 1=+Add; viewMode 1: 0=Back, 1=Refresh, 2=Remove */
 
-  /* User OSK modal */
-  int userModal;
-  char draft[64];
+  /* OSK modal (User or Add List) */
+  int modal;
+  char draft[128];
   Osk osk;
+  unsigned addReq;
 
-  /* Featured curated lists (loaded once from Worker) */
+  /* Featured lists split into 2 carousels */
+  LbListCard rankings[LB_MAX_LISTS];
+  int nRankings;
   LbListCard curated[LB_MAX_LISTS];
   int nCurated;
   int curatedLoaded;
   int curatedLoading;
   unsigned curatedReq;
 
-  /* User overview: Diary + Personal Lists */
+  /* User's saved third-party lists + user's own RSS lists combined for Row 3 */
+  LbListCard savedLists[LB_MAX_LISTS];
+  int nSavedLists;
+  LbListCard rssLists[LB_MAX_LISTS];
+  int nRssLists;
+  LbListCard myCombined[LB_MAX_LISTS];
+  int nMyCombined;
+
+  /* User Diary (Row 2) */
   LbFilm diary[LB_MAX_ITEMS];
   int nDiary;
-  LbListCard myLists[LB_MAX_LISTS];
-  int nMyLists;
   int userLoaded;
   int userLoading;
   char userErr[96];
   unsigned userReq;
   unsigned userGen;
 
-  /* User Watchlist (paginated) */
+  /* User Watchlist (Row 1 + Full Grid) */
   LbFilm wl[LB_MAX_ITEMS];
   int nWl;
   int wlPage;
@@ -107,7 +132,7 @@ static struct {
   unsigned wlReq;
   unsigned wlGen;
 
-  /* Opened List Detail (paginated) */
+  /* Opened List Detail (Mode 1) */
   char openTitle[128];
   char openSub[160];
   char openUser[64];
@@ -121,20 +146,26 @@ static struct {
   unsigned listReq;
   unsigned listGen;
 
-  /* Grid selection & scroll */
+  /* Dynamic Carousel Rows state */
+  int rowKinds[LB_MAX_ROWS];
+  int nRows;
+  int curRow;
+  int rowIdx[LB_MAX_ROWS];
+  Tween rowX[LB_MAX_ROWS];
+  Tween shelfY;
+
+  /* Detail Grid state (Mode 1) */
   int itemIdx;
-  int cardIdx;
-  Tween scrollY;
+  Tween detY;
 
   /* Apple Liquid Glass visual state */
   Orbs orbs;
-  Pill segPill;
   char bgCur[512];
   char bgPrev[512];
   double bgSwitch;
 } L;
 
-static void sanitize_username(const char *in, char *out, size_t cap) {
+static void sanitize_token(const char *in, char *out, size_t cap) {
   size_t w = 0;
   if (in) {
     while (*in == ' ' || *in == '@')
@@ -146,6 +177,42 @@ static void sanitize_username(const char *in, char *out, size_t cap) {
     }
   }
   out[w] = 0;
+}
+
+static int parse_list_input(const char *raw, char *outUser, size_t ucap, char *outSlug, size_t scap) {
+  if (!raw || !*raw)
+    return 0;
+  const char *p = strstr(raw, "letterboxd.com/");
+  if (p)
+    p += 15;
+  else
+    p = raw;
+  while (*p == '/' || *p == ' ' || *p == '@')
+    p++;
+  const char *slash1 = strchr(p, '/');
+  if (!slash1)
+    return 0;
+  char uRaw[80];
+  size_t ulen = (size_t)(slash1 - p);
+  if (ulen >= sizeof uRaw)
+    ulen = sizeof uRaw - 1;
+  memcpy(uRaw, p, ulen);
+  uRaw[ulen] = 0;
+  const char *q = slash1 + 1;
+  if (!strncasecmp(q, "list/", 5))
+    q += 5;
+  const char *end = q;
+  while (*end && *end != '/' && *end != '?' && *end != '#' && *end != ' ')
+    end++;
+  char sRaw[112];
+  size_t slen = (size_t)(end - q);
+  if (slen >= sizeof sRaw)
+    slen = sizeof sRaw - 1;
+  memcpy(sRaw, q, slen);
+  sRaw[slen] = 0;
+  sanitize_token(uRaw, outUser, ucap);
+  sanitize_token(sRaw, outSlug, scap);
+  return outUser[0] && outSlug[0];
 }
 
 static void lb_base_url(char *out, size_t cap) {
@@ -182,90 +249,245 @@ static void parse_film_obj(const cJSON *o, LbFilm *dst) {
     snprintf(dst->watchedDate, sizeof dst->watchedDate, "%s", wd->valuestring);
 }
 
-static int current_is_film_grid(void) {
-  if (L.viewMode == 1)
-    return 1;
-  return L.sec == LB_SEC_WATCHLIST || L.sec == LB_SEC_DIARY;
+static void parse_posters_arr(const cJSON *arr, char out[4][256]) {
+  for (int i = 0; i < 4; i++)
+    out[i][0] = 0;
+  if (!cJSON_IsArray(arr))
+    return;
+  int idx = 0;
+  const cJSON *it;
+  cJSON_ArrayForEach(it, arr) {
+    if (idx >= 4)
+      break;
+    if (cJSON_IsString(it) && it->valuestring[0])
+      snprintf(out[idx++], 256, "%s", it->valuestring);
+  }
 }
 
-static LbFilm *active_films(int *outN) {
-  if (L.viewMode == 1) {
-    *outN = L.nListItems;
-    return L.listItems;
+/* ---- Saved Third-Party Lists Persistence (per profile in store + Cloudflare D1) ---- */
+static void load_saved_lists_from_store(void) {
+  const char *raw = store_get("letterboxdLists", "");
+  snprintf(L.seenSavedJson, sizeof L.seenSavedJson, "%s", raw ? raw : "");
+  L.nSavedLists = 0;
+  if (!raw || !*raw)
+    return;
+  cJSON *arr = cJSON_Parse(raw);
+  if (!cJSON_IsArray(arr)) {
+    cJSON_Delete(arr);
+    return;
   }
-  if (L.sec == LB_SEC_WATCHLIST) {
-    *outN = L.nWl;
-    return L.wl;
+  const cJSON *o;
+  cJSON_ArrayForEach(o, arr) {
+    if (L.nSavedLists >= LB_MAX_LISTS - 2 || !cJSON_IsObject(o))
+      break;
+    const cJSON *u = cJSON_GetObjectItemCaseSensitive(o, "u");
+    const cJSON *s = cJSON_GetObjectItemCaseSensitive(o, "s");
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(o, "t");
+    const cJSON *p = cJSON_GetObjectItemCaseSensitive(o, "p");
+    const cJSON *bg = cJSON_GetObjectItemCaseSensitive(o, "bg");
+    if (!cJSON_IsString(u) || !cJSON_IsString(s) || !u->valuestring[0] || !s->valuestring[0])
+      continue;
+    LbListCard *c = &L.savedLists[L.nSavedLists++];
+    memset(c, 0, sizeof *c);
+    snprintf(c->user, sizeof c->user, "%s", u->valuestring);
+    snprintf(c->slug, sizeof c->slug, "%s", s->valuestring);
+    snprintf(c->title, sizeof c->title, "%s", cJSON_IsString(t) && t->valuestring[0] ? t->valuestring : c->slug);
+    snprintf(c->badge, sizeof c->badge, "@%s", c->user);
+    snprintf(c->subtitle, sizeof c->subtitle, "%s", T("Saved Letterboxd list"));
+    parse_posters_arr(p, c->posters);
+    if (cJSON_IsString(bg) && bg->valuestring[0])
+      snprintf(c->backdrop, sizeof c->backdrop, "%s", bg->valuestring);
+    c->isSaved = 1;
   }
-  if (L.sec == LB_SEC_DIARY) {
-    *outN = L.nDiary;
-    return L.diary;
-  }
-  *outN = 0;
-  return NULL;
+  cJSON_Delete(arr);
 }
 
-static LbListCard *active_lists(int *outN) {
-  if (L.sec == LB_SEC_MYLISTS) {
-    *outN = L.nMyLists;
-    return L.myLists;
+static void save_saved_lists_to_store(void) {
+  cJSON *arr = cJSON_CreateArray();
+  if (!arr)
+    return;
+  for (int i = 0; i < L.nSavedLists && i < 24; i++) {
+    const LbListCard *c = &L.savedLists[i];
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "u", c->user);
+    cJSON_AddStringToObject(o, "s", c->slug);
+    cJSON_AddStringToObject(o, "t", c->title);
+    cJSON *pa = cJSON_CreateArray();
+    for (int k = 0; k < 4; k++)
+      if (c->posters[k][0])
+        cJSON_AddItemToArray(pa, cJSON_CreateString(c->posters[k]));
+    cJSON_AddItemToObject(o, "p", pa);
+    cJSON_AddStringToObject(o, "bg", c->backdrop);
+    cJSON_AddItemToArray(arr, o);
   }
-  if (L.sec == LB_SEC_CURATED) {
-    *outN = L.nCurated;
-    return L.curated;
+  char *str = cJSON_PrintUnformatted(arr);
+  cJSON_Delete(arr);
+  if (str) {
+    store_set("letterboxdLists", str);
+    snprintf(L.seenSavedJson, sizeof L.seenSavedJson, "%s", str);
+    free(str);
+    int pid = sp_current();
+    if (pid > 0)
+      cloudsync_push_profile_now(pid);
   }
-  *outN = 0;
-  return NULL;
 }
 
-static void ensure_visible(int snap) {
-  if (current_is_film_grid()) {
-    int n = 0;
-    active_films(&n);
-    if (n <= 0) {
-      tween_set(&L.scrollY, 0);
-      return;
+static void rebuild_my_combined(void) {
+  L.nMyCombined = 0;
+  for (int i = 0; i < L.nSavedLists && L.nMyCombined < LB_MAX_LISTS - 1; i++)
+    L.myCombined[L.nMyCombined++] = L.savedLists[i];
+  for (int i = 0; i < L.nRssLists && L.nMyCombined < LB_MAX_LISTS - 1; i++) {
+    int dup = 0;
+    for (int k = 0; k < L.nMyCombined; k++) {
+      if (!strcmp(L.myCombined[k].user, L.rssLists[i].user) && !strcmp(L.myCombined[k].slug, L.rssLists[i].slug)) {
+        dup = 1;
+        break;
+      }
     }
-    int row = L.itemIdx / LB_GRID_COLS;
-    float rowH = 393.0f + 34.0f;
-    float want = row > 0 ? row * rowH - 22.0f : 0.0f;
-    int totalRows = (n + LB_GRID_COLS - 1) / LB_GRID_COLS;
-    float visH = SB_H - 504.0f;
-    float maxY = totalRows * rowH - visH + 44.0f;
-    if (maxY < 0.0f)
-      maxY = 0.0f;
-    if (want < 0.0f)
-      want = 0.0f;
-    if (want > maxY)
-      want = maxY;
-    if (snap)
-      tween_set(&L.scrollY, want);
-    else
-      tween_to(&L.scrollY, want, 0.26f, GLIDE_EASE);
-  } else {
-    int n = 0;
-    active_lists(&n);
-    if (n <= 0) {
-      tween_set(&L.scrollY, 0);
-      return;
-    }
-    int row = L.cardIdx / LB_HUB_COLS;
-    float rowH = 212.0f + 26.0f;
-    float want = row > 0 ? row * rowH - 18.0f : 0.0f;
-    int totalRows = (n + LB_HUB_COLS - 1) / LB_HUB_COLS;
-    float visH = SB_H - 504.0f;
-    float maxY = totalRows * rowH - visH + 36.0f;
-    if (maxY < 0.0f)
-      maxY = 0.0f;
-    if (want < 0.0f)
-      want = 0.0f;
-    if (want > maxY)
-      want = maxY;
-    if (snap)
-      tween_set(&L.scrollY, want);
-    else
-      tween_to(&L.scrollY, want, 0.26f, GLIDE_EASE);
+    if (!dup)
+      L.myCombined[L.nMyCombined++] = L.rssLists[i];
   }
+  /* Final card in My Lists carousel: "+ Add List" action card */
+  LbListCard *add = &L.myCombined[L.nMyCombined++];
+  memset(add, 0, sizeof *add);
+  add->isAddBtn = 1;
+  snprintf(add->title, sizeof add->title, "%s", T("Add Letterboxd list"));
+  snprintf(add->subtitle, sizeof add->subtitle, "%s", T("Add any public list by user/slug or via Web Panel"));
+  snprintf(add->badge, sizeof add->badge, "+");
+}
+
+/* ---- Dynamic Carousel Row Layout ---- */
+static float row_height(int kind) {
+  return (kind == LB_ROW_WATCHLIST || kind == LB_ROW_DIARY) ? 402.0f : 326.0f;
+}
+
+static int row_count(int kind) {
+  if (kind == LB_ROW_WATCHLIST)
+    return L.nWl > 0 ? (L.nWl + (L.wlHasMore || L.nWl > 12 ? 1 : 0)) : 0;
+  if (kind == LB_ROW_DIARY)
+    return L.nDiary;
+  if (kind == LB_ROW_MYLISTS)
+    return L.nMyCombined;
+  if (kind == LB_ROW_RANKINGS)
+    return L.nRankings;
+  if (kind == LB_ROW_CURATED)
+    return L.nCurated;
+  return 0;
+}
+
+static void rebuild_rows(int preserveKind) {
+  int prevKind = (preserveKind && L.curRow >= 0 && L.curRow < L.nRows) ? L.rowKinds[L.curRow] : -1;
+  rebuild_my_combined();
+  L.nRows = 0;
+  if (L.username[0] && L.nWl > 0)
+    L.rowKinds[L.nRows++] = LB_ROW_WATCHLIST;
+  if (L.username[0] && L.nDiary > 0)
+    L.rowKinds[L.nRows++] = LB_ROW_DIARY;
+  int hasPersonalLists = (L.nMyCombined > 1);
+  if (hasPersonalLists)
+    L.rowKinds[L.nRows++] = LB_ROW_MYLISTS;
+  if (L.nRankings > 0)
+    L.rowKinds[L.nRows++] = LB_ROW_RANKINGS;
+  if (L.nCurated > 0)
+    L.rowKinds[L.nRows++] = LB_ROW_CURATED;
+  if (!hasPersonalLists)
+    L.rowKinds[L.nRows++] = LB_ROW_MYLISTS;
+
+  if (prevKind >= 0 && !(prevKind == LB_ROW_MYLISTS && !hasPersonalLists && L.nRankings > 0)) {
+    int found = 0;
+    for (int i = 0; i < L.nRows; i++) {
+      if (L.rowKinds[i] == prevKind) {
+        L.curRow = i;
+        found = 1;
+        break;
+      }
+    }
+    if (!found && L.curRow >= L.nRows)
+      L.curRow = L.nRows > 0 ? L.nRows - 1 : 0;
+  } else if (L.curRow >= L.nRows) {
+    L.curRow = 0;
+  }
+  for (int i = 0; i < L.nRows; i++) {
+    int cnt = row_count(L.rowKinds[i]);
+    if (L.rowIdx[i] >= cnt)
+      L.rowIdx[i] = cnt > 0 ? cnt - 1 : 0;
+  }
+}
+
+static void ensure_shelf_visible(int snap) {
+  if (L.nRows <= 0) {
+    tween_set(&L.shelfY, 0);
+    return;
+  }
+  float y = 0.0f;
+  for (int i = 0; i < L.curRow; i++)
+    y += row_height(L.rowKinds[i]);
+  float totalH = 0.0f;
+  for (int i = 0; i < L.nRows; i++)
+    totalH += row_height(L.rowKinds[i]);
+  float visH = SB_H - 462.0f;
+  float maxY = totalH - visH + 34.0f;
+  if (maxY < 0.0f)
+    maxY = 0.0f;
+  float want = y;
+  if (want < 0.0f)
+    want = 0.0f;
+  if (want > maxY)
+    want = maxY;
+  if (snap)
+    tween_set(&L.shelfY, want);
+  else
+    tween_to(&L.shelfY, want, 0.28f, GLIDE_EASE);
+}
+
+static void ensure_row_x(int r, int snap) {
+  if (r < 0 || r >= L.nRows)
+    return;
+  int kind = L.rowKinds[r];
+  int cnt = row_count(kind);
+  int idx = L.rowIdx[r];
+  int isFilm = (kind == LB_ROW_WATCHLIST || kind == LB_ROW_DIARY);
+  float cw = isFilm ? 216.0f : 432.0f;
+  float gap = isFilm ? 26.0f : 28.0f;
+  float step = cw + gap;
+  float viewW = SB_W - 192.0f;
+  float totalW = cnt * cw + (cnt > 0 ? (cnt - 1) * gap : 0.0f);
+  float maxX = totalW - viewW + 40.0f;
+  if (maxX < 0.0f)
+    maxX = 0.0f;
+  float want = idx * step - 140.0f;
+  if (want < 0.0f)
+    want = 0.0f;
+  if (want > maxX)
+    want = maxX;
+  if (snap)
+    tween_set(&L.rowX[r], want);
+  else
+    tween_to(&L.rowX[r], want, 0.26f, GLIDE_EASE);
+}
+
+static void ensure_det_visible(int snap) {
+  int n = L.openIsWl ? L.nWl : L.nListItems;
+  if (n <= 0) {
+    tween_set(&L.detY, 0);
+    return;
+  }
+  int row = L.itemIdx / LB_GRID_COLS;
+  float rowH = 393.0f + 34.0f;
+  float want = row > 0 ? row * rowH - 22.0f : 0.0f;
+  int totalRows = (n + LB_GRID_COLS - 1) / LB_GRID_COLS;
+  float visH = SB_H - 504.0f;
+  float maxY = totalRows * rowH - visH + 44.0f;
+  if (maxY < 0.0f)
+    maxY = 0.0f;
+  if (want < 0.0f)
+    want = 0.0f;
+  if (want > maxY)
+    want = maxY;
+  if (snap)
+    tween_set(&L.detY, want);
+  else
+    tween_to(&L.detY, want, 0.26f, GLIDE_EASE);
 }
 
 /* ---- Network callbacks ---- */
@@ -281,25 +503,39 @@ static void on_featured(int status, const unsigned char *body, size_t len, void 
     return;
   const cJSON *arr = cJSON_GetObjectItemCaseSensitive(j, "lists");
   if (cJSON_IsArray(arr)) {
+    L.nRankings = 0;
     L.nCurated = 0;
     const cJSON *o;
     cJSON_ArrayForEach(o, arr) {
-      if (L.nCurated >= LB_MAX_LISTS || !cJSON_IsObject(o))
+      if (!cJSON_IsObject(o))
         break;
-      LbListCard *c = &L.curated[L.nCurated++];
+      const cJSON *row = cJSON_GetObjectItemCaseSensitive(o, "row");
+      int isRank = cJSON_IsString(row) && !strcmp(row->valuestring, "rankings");
+      LbListCard *dstArr = isRank ? L.rankings : L.curated;
+      int *dstN = isRank ? &L.nRankings : &L.nCurated;
+      if (*dstN >= LB_MAX_LISTS)
+        continue;
+      LbListCard *c = &dstArr[(*dstN)++];
       memset(c, 0, sizeof *c);
       const cJSON *t = cJSON_GetObjectItemCaseSensitive(o, "title");
       const cJSON *sub = cJSON_GetObjectItemCaseSensitive(o, "subtitle");
       const cJSON *u = cJSON_GetObjectItemCaseSensitive(o, "user");
       const cJSON *s = cJSON_GetObjectItemCaseSensitive(o, "slug");
       const cJSON *b = cJSON_GetObjectItemCaseSensitive(o, "badge");
+      const cJSON *ps = cJSON_GetObjectItemCaseSensitive(o, "posters");
+      const cJSON *bg = cJSON_GetObjectItemCaseSensitive(o, "backdrop");
       snprintf(c->title, sizeof c->title, "%s", cJSON_IsString(t) ? t->valuestring : "");
       snprintf(c->subtitle, sizeof c->subtitle, "%s", cJSON_IsString(sub) ? sub->valuestring : "");
       snprintf(c->user, sizeof c->user, "%s", cJSON_IsString(u) ? u->valuestring : "");
       snprintf(c->slug, sizeof c->slug, "%s", cJSON_IsString(s) ? s->valuestring : "");
       snprintf(c->badge, sizeof c->badge, "%s", cJSON_IsString(b) ? b->valuestring : "LETTERBOXD");
+      parse_posters_arr(ps, c->posters);
+      if (cJSON_IsString(bg) && bg->valuestring[0])
+        snprintf(c->backdrop, sizeof c->backdrop, "%s", bg->valuestring);
     }
     L.curatedLoaded = 1;
+    rebuild_rows(1);
+    ensure_shelf_visible(1);
   }
   net_json_free(j);
 }
@@ -351,19 +587,21 @@ static void on_user_overview(int status, const unsigned char *body, size_t len, 
     }
   }
 
-  L.nMyLists = 0;
+  L.nRssLists = 0;
   const cJSON *lArr = cJSON_GetObjectItemCaseSensitive(j, "lists");
   if (cJSON_IsArray(lArr)) {
     const cJSON *o;
     cJSON_ArrayForEach(o, lArr) {
-      if (L.nMyLists >= LB_MAX_LISTS || !cJSON_IsObject(o))
+      if (L.nRssLists >= LB_MAX_LISTS - 2 || !cJSON_IsObject(o))
         break;
-      LbListCard *c = &L.myLists[L.nMyLists++];
+      LbListCard *c = &L.rssLists[L.nRssLists++];
       memset(c, 0, sizeof *c);
       const cJSON *t = cJSON_GetObjectItemCaseSensitive(o, "title");
       const cJSON *u = cJSON_GetObjectItemCaseSensitive(o, "user");
       const cJSON *s = cJSON_GetObjectItemCaseSensitive(o, "slug");
       const cJSON *pc = cJSON_GetObjectItemCaseSensitive(o, "previewCount");
+      const cJSON *ps = cJSON_GetObjectItemCaseSensitive(o, "posters");
+      const cJSON *bg = cJSON_GetObjectItemCaseSensitive(o, "backdrop");
       snprintf(c->title, sizeof c->title, "%s", cJSON_IsString(t) ? t->valuestring : "");
       snprintf(c->user, sizeof c->user, "%s", cJSON_IsString(u) ? u->valuestring : L.username);
       snprintf(c->slug, sizeof c->slug, "%s", cJSON_IsString(s) ? s->valuestring : "");
@@ -373,9 +611,14 @@ static void on_user_overview(int status, const unsigned char *body, size_t len, 
         snprintf(c->subtitle, sizeof c->subtitle, "%d %s", c->previewCount, T("titles"));
       else
         snprintf(c->subtitle, sizeof c->subtitle, "%s", T("Personal Letterboxd list"));
+      parse_posters_arr(ps, c->posters);
+      if (cJSON_IsString(bg) && bg->valuestring[0])
+        snprintf(c->backdrop, sizeof c->backdrop, "%s", bg->valuestring);
     }
   }
   L.userLoaded = 1;
+  rebuild_rows(1);
+  ensure_shelf_visible(1);
   net_json_free(j);
 }
 
@@ -418,6 +661,7 @@ static void on_watchlist(int status, const unsigned char *body, size_t len, void
   L.wlErr[0] = 0;
   const cJSON *arr = cJSON_GetObjectItemCaseSensitive(j, "items");
   const cJSON *hm = cJSON_GetObjectItemCaseSensitive(j, "hasMore");
+  int had = L.nWl;
   if (cJSON_IsArray(arr)) {
     const cJSON *o;
     cJSON_ArrayForEach(o, arr) {
@@ -440,6 +684,10 @@ static void on_watchlist(int status, const unsigned char *body, size_t len, void
   }
   L.wlHasMore = cJSON_IsTrue(hm) && L.nWl < LB_MAX_ITEMS;
   L.wlLoaded = 1;
+  if (had == 0 && L.nWl > 0) {
+    rebuild_rows(0);
+    ensure_shelf_visible(1);
+  }
   net_json_free(j);
 }
 
@@ -539,19 +787,82 @@ static void fetch_list_page(int page, int reset) {
     L.listLoading = 0;
 }
 
+static void on_add_list_info(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  (void)ud;
+  L.addReq = 0;
+  if (status < 200 || status >= 300 || !body) {
+    toast(T("List not found or private"), 2800, NULL);
+    return;
+  }
+  cJSON *j = net_json(body);
+  if (!j)
+    return;
+  const cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "title");
+  const cJSON *u = cJSON_GetObjectItemCaseSensitive(j, "user");
+  const cJSON *s = cJSON_GetObjectItemCaseSensitive(j, "slug");
+  const cJSON *ps = cJSON_GetObjectItemCaseSensitive(j, "posters");
+  const cJSON *bg = cJSON_GetObjectItemCaseSensitive(j, "backdrop");
+  if (cJSON_IsString(u) && cJSON_IsString(s) && u->valuestring[0] && s->valuestring[0]) {
+    /* Deduplicate then prepend */
+    int w = 0;
+    for (int i = 0; i < L.nSavedLists; i++) {
+      if (!strcmp(L.savedLists[i].user, u->valuestring) && !strcmp(L.savedLists[i].slug, s->valuestring))
+        continue;
+      if (w != i)
+        L.savedLists[w] = L.savedLists[i];
+      w++;
+    }
+    if (w >= LB_MAX_LISTS - 2)
+      w = LB_MAX_LISTS - 3;
+    memmove(&L.savedLists[1], &L.savedLists[0], (size_t)w * sizeof L.savedLists[0]);
+    LbListCard *c = &L.savedLists[0];
+    memset(c, 0, sizeof *c);
+    snprintf(c->user, sizeof c->user, "%s", u->valuestring);
+    snprintf(c->slug, sizeof c->slug, "%s", s->valuestring);
+    snprintf(c->title, sizeof c->title, "%s", cJSON_IsString(t) && t->valuestring[0] ? t->valuestring : c->slug);
+    snprintf(c->badge, sizeof c->badge, "@%s", c->user);
+    snprintf(c->subtitle, sizeof c->subtitle, "%s", T("Saved Letterboxd list"));
+    parse_posters_arr(ps, c->posters);
+    if (cJSON_IsString(bg) && bg->valuestring[0])
+      snprintf(c->backdrop, sizeof c->backdrop, "%s", bg->valuestring);
+    c->isSaved = 1;
+    L.nSavedLists = w + 1;
+    save_saved_lists_to_store();
+    rebuild_rows(1);
+    for (int r = 0; r < L.nRows; r++) {
+      if (L.rowKinds[r] == LB_ROW_MYLISTS) {
+        L.curRow = r;
+        L.rowIdx[r] = 0;
+        L.zone = 1;
+        ensure_row_x(r, 1);
+        ensure_shelf_visible(0);
+        break;
+      }
+    }
+    char msg[160];
+    snprintf(msg, sizeof msg, "%s: %s", T("List added"), c->title);
+    toast(msg, 2800, NULL);
+    sound_play(SND_TOGGLE);
+  }
+  net_json_free(j);
+}
+
 static void maybe_load_more(void) {
-  if (L.viewMode == 1) {
-    if (L.listHasMore && !L.listLoading && L.nListItems > 0 && L.itemIdx >= L.nListItems - LB_GRID_COLS * 2)
-      fetch_list_page(L.listPage + 1, 0);
-  } else if (L.sec == LB_SEC_WATCHLIST) {
+  if (L.viewMode != 1)
+    return;
+  if (L.openIsWl) {
     if (L.wlHasMore && !L.wlLoading && L.nWl > 0 && L.itemIdx >= L.nWl - LB_GRID_COLS * 2)
       fetch_watchlist_page(L.wlPage + 1, 0);
+  } else {
+    if (L.listHasMore && !L.listLoading && L.nListItems > 0 && L.itemIdx >= L.nListItems - LB_GRID_COLS * 2)
+      fetch_list_page(L.listPage + 1, 0);
   }
 }
 
 static void reload_for_username(const char *rawUser) {
   char clean[64];
-  sanitize_username(rawUser, clean, sizeof clean);
+  sanitize_token(rawUser, clean, sizeof clean);
   snprintf(L.username, sizeof L.username, "%s", clean);
   L.displayName[0] = 0;
   if (L.userReq) {
@@ -565,7 +876,7 @@ static void reload_for_username(const char *rawUser) {
   L.userGen++;
   L.wlGen++;
   L.nDiary = 0;
-  L.nMyLists = 0;
+  L.nRssLists = 0;
   L.nWl = 0;
   L.userLoaded = 0;
   L.userLoading = 0;
@@ -574,49 +885,24 @@ static void reload_for_username(const char *rawUser) {
   L.userErr[0] = 0;
   L.wlErr[0] = 0;
   L.viewMode = 0;
-  L.itemIdx = 0;
-  L.cardIdx = 0;
-  tween_set(&L.scrollY, 0);
+  L.curRow = 0;
+  memset(L.rowIdx, 0, sizeof L.rowIdx);
+  for (int i = 0; i < LB_MAX_ROWS; i++)
+    tween_set(&L.rowX[i], 0);
+  tween_set(&L.shelfY, 0);
+  rebuild_rows(0);
   if (L.username[0]) {
     fetch_user_overview(1);
     fetch_watchlist_page(1, 1);
   }
 }
 
-static void open_list_card(int idx) {
-  int n = 0;
-  LbListCard *arr = active_lists(&n);
-  if (!arr || idx < 0 || idx >= n)
-    return;
-  const LbListCard *c = &arr[idx];
-  L.viewMode = 1;
-  L.zone = 1;
-  L.barIdx = 0;
-  L.itemIdx = 0;
-  tween_set(&L.scrollY, 0);
-  snprintf(L.openTitle, sizeof L.openTitle, "%s", c->title);
-  snprintf(L.openSub, sizeof L.openSub, "%s", c->subtitle);
-  snprintf(L.openUser, sizeof L.openUser, "%s", c->user);
-  snprintf(L.openSlug, sizeof L.openSlug, "%s", c->slug);
-  orbs_push(&L.orbs, ORB_OK, 0.45f);
-  sound_play(SND_TOGGLE);
-  fetch_list_page(1, 1);
-}
-
-static void open_current_film(void) {
-  int n = 0;
-  LbFilm *arr = active_films(&n);
-  if (!arr || L.itemIdx < 0 || L.itemIdx >= n)
-    return;
-  DetailParams dp;
-  memset(&dp, 0, sizeof dp);
-  dp.it = arr[L.itemIdx].it;
-  app_go(SCR_DETAIL, &dp, 0);
-}
-
-static void open_user_modal(void) {
-  L.userModal = 1;
-  snprintf(L.draft, sizeof L.draft, "%s", L.username);
+static void open_modal(int kind) {
+  L.modal = kind;
+  if (kind == LB_MODAL_USER)
+    snprintf(L.draft, sizeof L.draft, "%s", L.username);
+  else
+    L.draft[0] = 0;
   if (osk_system()) {
     osk_system_open(L.draft, KB_TEXT);
     return;
@@ -625,50 +911,148 @@ static void open_user_modal(void) {
   L.osk.shift = 0;
 }
 
-static void commit_user_modal(void) {
-  L.userModal = 0;
+static void commit_modal(void) {
+  int kind = L.modal;
+  L.modal = LB_MODAL_NONE;
   osk_close(&L.osk);
   if (osk_system())
     nkb_close();
-  char clean[64];
-  sanitize_username(L.draft, clean, sizeof clean);
-  store_set("letterboxdUser", clean);
-  int pid = sp_current();
-  if (pid > 0)
-    cloudsync_push_profile_now(pid);
-  reload_for_username(clean);
-  if (clean[0]) {
-    L.sec = LB_SEC_WATCHLIST;
-    L.barIdx = 0;
-    L.zone = 1;
-    char msg[128];
-    snprintf(msg, sizeof msg, "Letterboxd @%s conectado!", clean);
-    toast(msg, 2600, NULL);
-  } else {
-    L.sec = LB_SEC_CURATED;
-    L.barIdx = LB_SEC_CURATED;
-    toast(T("Letterboxd username cleared"), 2200, NULL);
+  if (kind == LB_MODAL_USER) {
+    char clean[64];
+    sanitize_token(L.draft, clean, sizeof clean);
+    store_set("letterboxdUser", clean);
+    int pid = sp_current();
+    if (pid > 0)
+      cloudsync_push_profile_now(pid);
+    reload_for_username(clean);
+    if (clean[0]) {
+      char msg[128];
+      snprintf(msg, sizeof msg, "Letterboxd @%s!", clean);
+      toast(msg, 2400, NULL);
+    } else {
+      toast(T("Letterboxd username cleared"), 2200, NULL);
+    }
+    sound_play(SND_TOGGLE);
+  } else if (kind == LB_MODAL_ADDLIST) {
+    char u[64], s[96];
+    if (!parse_list_input(L.draft, u, sizeof u, s, sizeof s)) {
+      toast(T("Use format: user/list-slug (or full Letterboxd URL)"), 3000, NULL);
+      return;
+    }
+    if (L.addReq) {
+      net_cancel_queued(L.addReq);
+      L.addReq = 0;
+    }
+    char base[256], url[512];
+    lb_base_url(base, sizeof base);
+    snprintf(url, sizeof url, "%s/api/letterboxd/list-info/%s/%s", base, u, s);
+    toast(T("Loading Letterboxd…"), 2200, NULL);
+    L.addReq = net_get_timeout(url, 20000, on_add_list_info, NULL);
   }
+}
+
+static void open_list_card(const LbListCard *c) {
+  if (!c)
+    return;
+  if (c->isAddBtn) {
+    open_modal(LB_MODAL_ADDLIST);
+    return;
+  }
+  L.viewMode = 1;
+  L.openIsWl = 0;
+  L.openIsSaved = c->isSaved;
+  L.zone = 1;
+  L.barIdx = 0;
+  L.itemIdx = 0;
+  tween_set(&L.detY, 0);
+  snprintf(L.openTitle, sizeof L.openTitle, "%s", c->title);
+  snprintf(L.openSub, sizeof L.openSub, "@%s  \xc2\xb7  %s", c->user, c->subtitle);
+  snprintf(L.openUser, sizeof L.openUser, "%s", c->user);
+  snprintf(L.openSlug, sizeof L.openSlug, "%s", c->slug);
+  orbs_push(&L.orbs, ORB_OK, 0.45f);
+  sound_play(SND_TOGGLE);
+  fetch_list_page(1, 1);
+}
+
+static void open_full_watchlist(void) {
+  L.viewMode = 1;
+  L.openIsWl = 1;
+  L.openIsSaved = 0;
+  L.zone = 1;
+  L.barIdx = 0;
+  L.itemIdx = 0;
+  tween_set(&L.detY, 0);
+  snprintf(L.openTitle, sizeof L.openTitle, "%s", T("My Watchlist"));
+  snprintf(L.openSub, sizeof L.openSub, "@%s", L.username);
+  orbs_push(&L.orbs, ORB_OK, 0.45f);
+  sound_play(SND_TOGGLE);
+  if (!L.wlLoaded && !L.wlLoading)
+    fetch_watchlist_page(1, 1);
+}
+
+static void remove_opened_saved_list(void) {
+  if (!L.openIsSaved)
+    return;
+  int w = 0;
+  for (int i = 0; i < L.nSavedLists; i++) {
+    if (!strcmp(L.savedLists[i].user, L.openUser) && !strcmp(L.savedLists[i].slug, L.openSlug))
+      continue;
+    if (w != i)
+      L.savedLists[w] = L.savedLists[i];
+    w++;
+  }
+  L.nSavedLists = w;
+  save_saved_lists_to_store();
+  L.viewMode = 0;
+  L.zone = 1;
+  rebuild_rows(1);
+  ensure_shelf_visible(1);
+  toast(T("Saved list removed"), 2200, NULL);
   sound_play(SND_TOGGLE);
 }
 
-static void switch_section(int sec) {
-  if (sec < 0 || sec > 3)
+static void open_film(const LbFilm *f) {
+  if (!f || !f->it.id[0])
     return;
-  L.viewMode = 0;
-  L.sec = sec;
-  L.barIdx = sec;
-  L.itemIdx = 0;
-  L.cardIdx = 0;
-  tween_set(&L.scrollY, 0);
-  if (sec == LB_SEC_WATCHLIST && L.username[0] && !L.wlLoaded && !L.wlLoading)
-    fetch_watchlist_page(1, 1);
-  if ((sec == LB_SEC_DIARY || sec == LB_SEC_MYLISTS) && L.username[0] && !L.userLoaded && !L.userLoading)
-    fetch_user_overview(0);
-  if (sec == LB_SEC_CURATED)
-    fetch_featured();
-  orbs_push(&L.orbs, ORB_OK, 0.30f);
-  sound_play(SND_TOGGLE);
+  DetailParams dp;
+  memset(&dp, 0, sizeof dp);
+  dp.it = f->it;
+  app_go(SCR_DETAIL, &dp, 0);
+}
+
+static const LbListCard *list_at(int kind, int idx) {
+  if (kind == LB_ROW_MYLISTS && idx >= 0 && idx < L.nMyCombined)
+    return &L.myCombined[idx];
+  if (kind == LB_ROW_RANKINGS && idx >= 0 && idx < L.nRankings)
+    return &L.rankings[idx];
+  if (kind == LB_ROW_CURATED && idx >= 0 && idx < L.nCurated)
+    return &L.curated[idx];
+  return NULL;
+}
+
+static const LbFilm *film_at(int kind, int idx) {
+  if (kind == LB_ROW_WATCHLIST && idx >= 0 && idx < L.nWl)
+    return &L.wl[idx];
+  if (kind == LB_ROW_DIARY && idx >= 0 && idx < L.nDiary)
+    return &L.diary[idx];
+  return NULL;
+}
+
+static void activate_carousel_item(int r, int idx) {
+  if (r < 0 || r >= L.nRows)
+    return;
+  int kind = L.rowKinds[r];
+  if (kind == LB_ROW_WATCHLIST) {
+    if (idx >= L.nWl)
+      open_full_watchlist();
+    else
+      open_film(&L.wl[idx]);
+  } else if (kind == LB_ROW_DIARY) {
+    if (idx >= 0 && idx < L.nDiary)
+      open_film(&L.diary[idx]);
+  } else {
+    open_list_card(list_at(kind, idx));
+  }
 }
 
 /* ---- Hit callbacks ---- */
@@ -682,83 +1066,62 @@ static void h_bar_act(int i, int b) {
     if (i == 0) {
       L.viewMode = 0;
       L.zone = 1;
-      ensure_visible(1);
       sound_play(SND_TOGGLE);
-    } else {
-      fetch_list_page(1, 1);
+    } else if (i == 1) {
+      if (L.openIsWl)
+        fetch_watchlist_page(1, 1);
+      else
+        fetch_list_page(1, 1);
       sound_play(SND_TOGGLE);
+    } else if (i == 2 && L.openIsSaved) {
+      remove_opened_saved_list();
     }
     return;
   }
-  if (i == 4)
-    open_user_modal();
+  if (i == 0)
+    open_modal(LB_MODAL_USER);
   else
-    switch_section(i);
+    open_modal(LB_MODAL_ADDLIST);
 }
-static void h_cta_foc(int i, int b) { (void)i; (void)b; topnav_leave(); L.zone = 1; }
-static void h_cta_act(int i, int b) { (void)i; (void)b; topnav_leave(); L.zone = 1; open_user_modal(); }
-static void h_card_foc(int i, int b) { (void)b; topnav_leave(); L.zone = 1; L.cardIdx = i; ensure_visible(0); }
-static void h_card_act(int i, int b) { (void)b; topnav_leave(); L.zone = 1; L.cardIdx = i; open_list_card(i); }
-static void h_item_foc(int i, int b) { (void)b; topnav_leave(); L.zone = 1; L.itemIdx = i; ensure_visible(0); maybe_load_more(); }
-static void h_item_act(int i, int b) { (void)b; topnav_leave(); L.zone = 1; L.itemIdx = i; open_current_film(); }
-
-/* ---- Full-bleed unstretched Hero Stage ---- */
-static void draw_hero_bg(const char *bgUrl) {
-  gfx_rect(0, 0, SB_W, SB_H, RGB(8, 9, 13));
-  if (bgUrl && *bgUrl && strcmp(bgUrl, L.bgCur) != 0) {
-    snprintf(L.bgPrev, sizeof L.bgPrev, "%s", L.bgCur);
-    snprintf(L.bgCur, sizeof L.bgCur, "%s", bgUrl);
-    L.bgSwitch = app_now();
-  }
-  float heroH = 620.0f;
-  float boxAsp = SB_W / heroH;
-  float k = clampf((float)((app_now() - L.bgSwitch) / 0.45), 0.0f, 1.0f);
-  float curAsp = 0.0f, prevAsp = 0.0f;
-  GLuint curTex = L.bgCur[0] ? img_get(L.bgCur, 1280, 720, &curAsp) : 0;
-  if (!curTex)
-    k = 0.0f;
-  if (k < 1.0f && L.bgPrev[0]) {
-    GLuint prevTex = img_get(L.bgPrev, 1280, 720, &prevAsp);
-    if (prevTex && prevAsp > 0.1f) {
-      float u0, v0, u1, v1;
-      img_cover_uv(prevAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
-      gfx_image(prevTex, 0, 0, SB_W, heroH, 0, WHITE_A(218), u0, v0, u1, v1);
-    }
-  }
-  if (curTex && curAsp > 0.1f) {
-    float u0, v0, u1, v1;
-    img_cover_uv(curAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
-    float ka = k < 1.0f ? ease_apply(EASE_CSS_EASE, k) : 1.0f;
-    gfx_image(curTex, 0, 0, SB_W, heroH, 0, WHITE_A((int)(218.0f * ka)), u0, v0, u1, v1);
-  }
-  gfx_rrect_h(0, 0, SB_W * 0.64f, heroH, 0, RGBA(8, 9, 13, 240), RGBA(8, 9, 13, 0));
-  gfx_rrect_v(0, 0, SB_W, 135.0f, 0, RGBA(8, 9, 13, 180), RGBA(8, 9, 13, 0));
-  gfx_rrect_v(0, 260.0f, SB_W, heroH - 260.0f + 4.0f, 0, RGBA(8, 9, 13, 0), RGB(8, 9, 13));
-
-  /* Restrained Letterboxd cinephile studio ambient glow */
-  orbs_draw_col(&L.orbs, 0.18f, RGB(88, 198, 140), RGB(76, 152, 220));
+static void h_shelf_foc(int r, int idx) {
+  topnav_leave();
+  L.zone = 1;
+  L.curRow = r;
+  L.rowIdx[r] = idx;
+  ensure_shelf_visible(0);
+  ensure_row_x(r, 0);
+}
+static void h_shelf_act(int r, int idx) {
+  topnav_leave();
+  L.zone = 1;
+  L.curRow = r;
+  L.rowIdx[r] = idx;
+  activate_carousel_item(r, idx);
+}
+static void h_det_foc(int i, int b) {
+  (void)b;
+  topnav_leave();
+  L.zone = 1;
+  L.itemIdx = i;
+  ensure_det_visible(0);
+  maybe_load_more();
+}
+static void h_det_act(int i, int b) {
+  (void)b;
+  topnav_leave();
+  L.zone = 1;
+  L.itemIdx = i;
+  LbFilm *arr = L.openIsWl ? L.wl : L.listItems;
+  int n = L.openIsWl ? L.nWl : L.nListItems;
+  if (i >= 0 && i < n)
+    open_film(&arr[i]);
 }
 
+/* ---- Rendering helpers ---- */
 static void draw_lb_dots(float x, float y) {
   gfx_rrect(x, y, 10.0f, 10.0f, 5.0f, RGB(255, 128, 0));
   gfx_rrect(x + 13.0f, y, 10.0f, 10.0f, 5.0f, RGB(0, 224, 84));
   gfx_rrect(x + 26.0f, y, 10.0f, 10.0f, 5.0f, RGB(64, 188, 244));
-}
-
-static void draw_user_modal(void) {
-  gfx_rect(0, 0, SB_W, SB_H, RGBA(7, 8, 12, 240));
-  float kw = 10 * 76 + 9 * 8;
-  float fx = SB_W * 0.5f - kw * 0.5f, fy = 264.0f, fh = 86.0f;
-  draw_lb_dots(SB_W * 0.5f - 18.0f, 102.0f);
-  text_draw(T("Connect Letterboxd"), SB_W * 0.5f, 130.0f, 48, 600, WHITE_A(250), -1.0f, 0, ALIGN_CENTER);
-  text_draw(T("Type your public Letterboxd @username (no password needed, synced per profile)"), SB_W * 0.5f, 196.0f, 21,
-            400, WHITE_A(148), 0, 1060.0f, ALIGN_CENTER);
-  lglass_shell(fx, fy, kw, fh, 20.0f, RGBA(18, 20, 30, 194), 1.0f);
-  char shown[96];
-  snprintf(shown, sizeof shown, "@%s|", L.draft);
-  text_draw(shown, SB_W * 0.5f, fy + (fh - text_line_height(34)) * 0.5f, 34, 600, WHITE_A(248), 0, kw - 48.0f,
-            ALIGN_CENTER);
-  osk_draw(&L.osk, fx, fy + fh + 58.0f, kw);
 }
 
 static void format_stars(float rating, char *out, size_t cap) {
@@ -773,26 +1136,264 @@ static void format_stars(float rating, char *out, size_t cap) {
     snprintf(out, cap, "%d.5", half / 2);
 }
 
-static void draw_film_grid(LbFilm *arr, int n, int loading, const char *errMsg) {
+static void draw_hero_bg(const char *bgUrl) {
+  gfx_rect(0, 0, SB_W, SB_H, RGB(8, 9, 13));
+  if (bgUrl && *bgUrl && strcmp(bgUrl, L.bgCur) != 0) {
+    snprintf(L.bgPrev, sizeof L.bgPrev, "%s", L.bgCur);
+    snprintf(L.bgCur, sizeof L.bgCur, "%s", bgUrl);
+    L.bgSwitch = app_now();
+  }
+  float heroH = 600.0f;
+  float boxAsp = SB_W / heroH;
+  float k = clampf((float)((app_now() - L.bgSwitch) / 0.45), 0.0f, 1.0f);
+  float curAsp = 0.0f, prevAsp = 0.0f;
+  GLuint curTex = L.bgCur[0] ? img_get(L.bgCur, 1280, 720, &curAsp) : 0;
+  if (!curTex)
+    k = 0.0f;
+  if (k < 1.0f && L.bgPrev[0]) {
+    GLuint prevTex = img_get(L.bgPrev, 1280, 720, &prevAsp);
+    if (prevTex && prevAsp > 0.1f) {
+      float u0, v0, u1, v1;
+      img_cover_uv(prevAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
+      gfx_image(prevTex, 0, 0, SB_W, heroH, 0, WHITE_A(222), u0, v0, u1, v1);
+    }
+  }
+  if (curTex && curAsp > 0.1f) {
+    float u0, v0, u1, v1;
+    img_cover_uv(curAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
+    float ka = k < 1.0f ? ease_apply(EASE_CSS_EASE, k) : 1.0f;
+    gfx_image(curTex, 0, 0, SB_W, heroH, 0, WHITE_A((int)(222.0f * ka)), u0, v0, u1, v1);
+  }
+  gfx_rrect_h(0, 0, SB_W * 0.64f, heroH, 0, RGBA(8, 9, 13, 240), RGBA(8, 9, 13, 0));
+  gfx_rrect_v(0, 0, SB_W, 132.0f, 0, RGBA(8, 9, 13, 182), RGBA(8, 9, 13, 0));
+  gfx_rrect_v(0, 240.0f, SB_W, heroH - 240.0f + 4.0f, 0, RGBA(8, 9, 13, 0), RGB(8, 9, 13));
+  orbs_draw_col(&L.orbs, 0.16f, RGB(84, 196, 136), RGB(74, 148, 218));
+}
+
+static void draw_modal(void) {
+  gfx_rect(0, 0, SB_W, SB_H, RGBA(7, 8, 12, 242));
+  float kw = 10 * 76 + 9 * 8;
+  float fx = SB_W * 0.5f - kw * 0.5f, fy = 264.0f, fh = 86.0f;
+  draw_lb_dots(SB_W * 0.5f - 18.0f, 102.0f);
+  if (L.modal == LB_MODAL_USER) {
+    text_draw(T("Connect Letterboxd"), SB_W * 0.5f, 130.0f, 48, 600, WHITE_A(250), -1.0f, 0, ALIGN_CENTER);
+    text_draw(T("Type your public Letterboxd @username (no password needed, synced per profile)"), SB_W * 0.5f, 196.0f,
+              21, 400, WHITE_A(148), 0, 1060.0f, ALIGN_CENTER);
+  } else {
+    text_draw(T("Add Letterboxd list"), SB_W * 0.5f, 130.0f, 48, 600, WHITE_A(250), -1.0f, 0, ALIGN_CENTER);
+    text_draw(T("Type user/list-slug (e.g. a24/every-a24-movie-ever) or paste full URL in Web Panel"), SB_W * 0.5f,
+              196.0f, 21, 400, WHITE_A(148), 0, 1140.0f, ALIGN_CENTER);
+  }
+  lglass_shell(fx, fy, kw, fh, 20.0f, RGBA(18, 20, 30, 194), 1.0f);
+  char shown[160];
+  if (L.modal == LB_MODAL_USER)
+    snprintf(shown, sizeof shown, "@%s|", L.draft);
+  else
+    snprintf(shown, sizeof shown, "%s|", L.draft);
+  text_draw(shown, SB_W * 0.5f, fy + (fh - text_line_height(32)) * 0.5f, 32, 600, WHITE_A(248), 0, kw - 48.0f,
+            ALIGN_CENTER);
+  osk_draw(&L.osk, fx, fy + fh + 58.0f, kw);
+}
+
+/* Iconic Letterboxd 4-Poster Strip Card (432 x 248) */
+static void draw_poster_strip_card(const LbListCard *lc, float cx, float cy, float cw, float ch, int foc, int r,
+                                   int idx) {
+  unsigned long long lk = lift_key(lc, r * 128 + idx);
+  float lifted = lift_begin_z(lk, foc, 0.0f, cx, cy, cw, ch, 18.0f, 0.055f);
+
+  if (lc->isAddBtn) {
+    lglass_shell(cx, cy, cw, ch, 18.0f, foc ? RGBA(26, 32, 44, 232) : RGBA(16, 18, 26, 182), foc ? 1.0f : 0.85f);
+    gfx_rrect(cx + cw * 0.5f - 28.0f, cy + 54.0f, 56.0f, 56.0f, 28.0f,
+              foc ? WHITE_A(245) : RGBA(0, 224, 84, 38));
+    text_draw("+", cx + cw * 0.5f, cy + 58.0f, 38, 600, foc ? RGB(10, 12, 16) : RGB(0, 224, 84), 0, 56.0f,
+              ALIGN_CENTER);
+    text_draw(lc->title, cx + cw * 0.5f, cy + 132.0f, 22, 700, WHITE_A(250), -0.3f, cw - 36.0f, ALIGN_CENTER);
+    text_draw_wrapped(lc->subtitle, cx + cw * 0.5f, cy + 166.0f, cw - 48.0f, 2, 15, 400, WHITE_A(162), 0, ALIGN_CENTER,
+                      21.0f);
+  } else {
+    /* Card dark surface */
+    gfx_rrect(cx, cy, cw, ch, 18.0f, RGBA(15, 17, 24, 235));
+    /* Top 168px: 4 side-by-side movie posters (authentic Letterboxd list strip!) */
+    float stripH = 166.0f;
+    float gap = 3.0f;
+    float pw = (cw - 12.0f - gap * 3.0f) * 0.25f;
+    float ph = stripH - 12.0f;
+    for (int k = 0; k < 4; k++) {
+      float px = cx + 6.0f + k * (pw + gap);
+      float py = cy + 6.0f;
+      GLuint tex = lc->posters[k][0] ? img_get_shaped(lc->posters[k], (int)pw, (int)ph, 8.0f, 1) : 0;
+      if (tex)
+        gfx_image(tex, px, py, pw, ph, 0, WHITE_A(255), 0, 0, 1, 1);
+      else
+        ph_surface(px, py, pw, ph, 8.0f);
+    }
+    /* Subtle frosted bottom caption area */
+    gfx_rrect_v(cx, cy + stripH - 22.0f, cw, ch - stripH + 22.0f, 18.0f, RGBA(14, 16, 23, 0), RGBA(12, 14, 20, 244));
+    text_draw(lc->title, cx + 16.0f, cy + stripH + 10.0f, 21, 700, WHITE_A(252), -0.3f, cw - 32.0f, ALIGN_LEFT);
+    char meta[96];
+    snprintf(meta, sizeof meta, "@%s  \xc2\xb7  %s", lc->user, lc->badge[0] ? lc->badge : "Letterboxd");
+    text_draw(meta, cx + 16.0f, cy + stripH + 40.0f, 15, 500, lc->isSaved ? RGB(0, 224, 84) : WHITE_A(162), 0,
+              cw - 32.0f, ALIGN_LEFT);
+  }
+
+  if (lifted > 0.04f) {
+    lglass_rim(cx, cy, cw, ch, 18.0f, 0.06f * lifted, 0.42f * lifted, 1);
+    gfx_ring(cx, cy, cw, ch, 18.0f, 2.2f, WHITE_A((int)(235.0f * lifted)));
+  } else {
+    gfx_ring(cx, cy, cw, ch, 18.0f, 1.0f, WHITE_A(24));
+  }
+  lift_end(lk, cx, cy, cw, ch, 18.0f);
+  hit_add(cx, cy, cw, ch, h_shelf_foc, h_shelf_act, r, idx);
+}
+
+static void draw_hero_film_info(const LbFilm *ff, const char *ctxLabel, int rankNum) {
   const float padX = 96.0f;
-  float gridTop = 486.0f;
+  const Item *it = &ff->it;
+  float logoBottom = 286.0f;
+  float la = 0.0f;
+  LogoLook look;
+  GLuint ltex = it->logo[0] ? img_get_logo(it->logo, 520, 126, &la, &look) : 0;
+  if (ltex && la >= 0.45f && la <= 9.0f && look.ground != LOGO_LIGHT && look.ground != LOGO_PICTURE) {
+    float lw = 480.0f, lh = lw / la;
+    if (lh > 112.0f) {
+      lh = 112.0f;
+      lw = lh * la;
+    }
+    gfx_image(ltex, padX, logoBottom - lh, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1);
+  } else {
+    text_draw_wrapped(it->name, padX, logoBottom - 76.0f, 920.0f, 2, 48, 700, WHITE_A(255), -1.1f, ALIGN_LEFT, 56.0f);
+  }
+
+  float fx = padX;
+  if (rankNum > 0) {
+    char idxS[16];
+    snprintf(idxS, sizeof idxS, "%02d", rankNum);
+    text_draw(idxS, fx, 304.0f, 21, 700, WHITE_A(248), 0, 60.0f, ALIGN_LEFT);
+    fx += text_width(idxS, 21, 700, 0);
+  }
+  char facts[256];
+  if (ff->watchedDate[0])
+    snprintf(facts, sizeof facts, "%s%s   \xc2\xb7   %s %s", rankNum > 0 ? "   \xc2\xb7   " : "",
+             ff->year[0] ? ff->year : "-", T("Logged"), ff->watchedDate);
+  else
+    snprintf(facts, sizeof facts, "%s%s   \xc2\xb7   %s", rankNum > 0 ? "   \xc2\xb7   " : "",
+             ff->year[0] ? ff->year : "-", ctxLabel ? ctxLabel : "Letterboxd");
+  text_draw(facts, fx, 304.0f, 21, 500, WHITE_A(196), -0.1f, 960.0f, ALIGN_LEFT);
+
+  float sx = padX, sy = 340.0f;
+  if (ff->memberRating > 0.01f) {
+    char rs[16], lbr[48];
+    format_stars(ff->memberRating, rs, sizeof rs);
+    snprintf(lbr, sizeof lbr, "Letterboxd \xe2\x98\x85 %s", rs);
+    text_draw(lbr, sx, sy, 17, 700, RGB(0, 224, 84), 0, 220.0f, ALIGN_LEFT);
+    sx += text_width(lbr, 17, 700, 0) + 24.0f;
+  }
+  if (traktrows_effective_item_watched(it, lib_is_marked_watched(it))) {
+    icon_draw("check", sx, sy + 2.0f, 16.0f, RGB(154, 238, 190));
+    sx += 22.0f;
+    const char *wl = T("Watched");
+    text_draw(wl, sx, sy, 17, 600, RGB(154, 238, 190), 0, 140.0f, ALIGN_LEFT);
+    sx += text_width(wl, 17, 600, 0) + 22.0f;
+  }
+  if (traktrows_available()) {
+    int rt = traktrows_effective_rating(it->id, 0, NULL);
+    if (rt > 0) {
+      char rtxt[16];
+      if (rt % 2 == 0)
+        snprintf(rtxt, sizeof rtxt, "%d", rt / 2);
+      else
+        snprintf(rtxt, sizeof rtxt, "%d.5", rt / 2);
+      icon_draw("lt_star", sx, sy + 2.0f, 15.0f, WHITE_A(235));
+      sx += 21.0f;
+      text_draw(rtxt, sx, sy, 17, 600, WHITE_A(235), 0, 60.0f, ALIGN_LEFT);
+    }
+  }
+}
+
+/* ---- Mode 1: Inside a List / Full Watchlist (6-Column Infinite Poster Shelf) ---- */
+static void draw_detail_view(void) {
+  const float padX = 96.0f;
+  LbFilm *arr = L.openIsWl ? L.wl : L.listItems;
+  int n = L.openIsWl ? L.nWl : L.nListItems;
+  int loading = L.openIsWl ? L.wlLoading : L.listLoading;
+  const char *err = L.openIsWl ? L.wlErr : L.listErr;
+  const LbFilm *ff = (L.itemIdx >= 0 && L.itemIdx < n) ? &arr[L.itemIdx] : NULL;
+  draw_hero_bg(ff ? ff->it.background : "");
+
+  draw_lb_dots(padX, 114.0f);
+  char eye[192];
+  snprintf(eye, sizeof eye, "LETTERBOXD  \xc2\xb7  %s", L.openTitle);
+  text_draw(eye, padX + 48.0f, 111.0f, 15, 600, WHITE_A(162), 1.6f, 1140.0f, ALIGN_LEFT);
+
+  if (ff) {
+    draw_hero_film_info(ff, L.openTitle, L.itemIdx + 1);
+  } else {
+    text_draw(L.openTitle, padX, 186.0f, 48, 700, WHITE_A(255), -1.1f, 1140.0f, ALIGN_LEFT);
+    text_draw(L.openSub, padX, 254.0f, 22, 400, WHITE_A(188), 0, 960.0f, ALIGN_LEFT);
+  }
+
+  /* Liquid Glass Action Bar */
+  float barY = 394.0f, barH = 50.0f;
+  int barFoc = !topNav.active && L.zone == 0 && !L.modal;
+  char backLbl[64];
+  snprintf(backLbl, sizeof backLbl, "\xe2\x86\x90  %s", T("Back"));
+  float bw0 = text_width(backLbl, 19, 600, 0) + 46.0f;
+  int f0 = barFoc && L.barIdx == 0;
+  if (f0) {
+    gfx_shadow(padX, barY + 6.0f, bw0, barH, barH * 0.5f, 20.0f, WHITE_A(36));
+    gfx_rrect(padX, barY, bw0, barH, barH * 0.5f, WHITE_A(248));
+  } else {
+    lglass_shell(padX, barY, bw0, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
+  }
+  text_draw(backLbl, padX + bw0 * 0.5f, barY + (barH - text_line_height(19)) * 0.5f, 19, 600,
+            f0 ? RGB(10, 11, 16) : WHITE_A(232), -0.1f, bw0 - 20.0f, ALIGN_CENTER);
+  hit_add(padX, barY, bw0, barH, h_bar_foc, h_bar_act, 0, 0);
+
+  const char *refLbl = T("Refresh");
+  float bw1 = text_width(refLbl, 19, 600, 0) + 46.0f;
+  float bx1 = padX + bw0 + 14.0f;
+  int f1 = barFoc && L.barIdx == 1;
+  if (f1) {
+    gfx_shadow(bx1, barY + 6.0f, bw1, barH, barH * 0.5f, 20.0f, WHITE_A(36));
+    gfx_rrect(bx1, barY, bw1, barH, barH * 0.5f, WHITE_A(248));
+  } else {
+    lglass_shell(bx1, barY, bw1, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
+  }
+  text_draw(refLbl, bx1 + bw1 * 0.5f, barY + (barH - text_line_height(19)) * 0.5f, 19, f1 ? 600 : 500,
+            f1 ? RGB(10, 11, 16) : WHITE_A(228), -0.1f, bw1 - 20.0f, ALIGN_CENTER);
+  hit_add(bx1, barY, bw1, barH, h_bar_foc, h_bar_act, 1, 0);
+
+  if (L.openIsSaved) {
+    const char *rmLbl = T("Remove saved list");
+    float bw2 = text_width(rmLbl, 18, 600, 0) + 44.0f;
+    float bx2 = bx1 + bw1 + 14.0f;
+    int f2 = barFoc && L.barIdx == 2;
+    if (f2) {
+      gfx_rrect(bx2, barY, bw2, barH, barH * 0.5f, RGB(220, 56, 56));
+    } else {
+      lglass_shell(bx2, barY, bw2, barH, barH * 0.5f, RGBA(42, 14, 18, 175), 0.90f);
+    }
+    text_draw(rmLbl, bx2 + bw2 * 0.5f, barY + (barH - text_line_height(18)) * 0.5f, 18, 600,
+              f2 ? WHITE_A(255) : RGB(248, 162, 162), 0, bw2 - 18.0f, ALIGN_CENTER);
+    hit_add(bx2, barY, bw2, barH, h_bar_foc, h_bar_act, 2, 0);
+  }
+
+  gfx_rrect_h(padX, 468.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(0), WHITE_A(38));
+  gfx_rrect_h(SB_W * 0.5f, 468.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(38), WHITE_A(0));
+
+  float gridTop = 484.0f;
   float cw = 262.0f, ch = 393.0f, cgap = 30.0f, rgap = 34.0f;
   float gridW = LB_GRID_COLS * cw + (LB_GRID_COLS - 1) * cgap;
   float gx0 = (SB_W - gridW) * 0.5f, gy0 = gridTop + 24.0f;
 
   if (n == 0) {
-    if (loading) {
-      text_draw(T("Loading Letterboxd\xe2\x80\xa6"), SB_W * 0.5f, SB_H * 0.72f, 26, 500, WHITE_A(168), 0, 0,
-                ALIGN_CENTER);
-    } else {
-      text_draw(errMsg && *errMsg ? errMsg : T("No films found here"), SB_W * 0.5f, SB_H * 0.72f, 24, 500, WHITE_A(155),
-                0, 960.0f, ALIGN_CENTER);
-    }
+    text_draw(loading ? T("Loading Letterboxd\xe2\x80\xa6") : (err && *err ? err : T("No films found here")),
+              SB_W * 0.5f, SB_H * 0.72f, 24, 500, WHITE_A(162), 0, 960.0f, ALIGN_CENTER);
     return;
   }
-  (void)padX;
+
   gfx_clip_push(0, gridTop, SB_W, SB_H - gridTop);
-  float scroll = L.scrollY.v;
+  float scroll = L.detY.v;
   int firstRow = (int)(scroll / (ch + rgap)) - 1;
   if (firstRow < 0)
     firstRow = 0;
@@ -803,7 +1404,7 @@ static void draw_film_grid(LbFilm *arr, int n, int loading, const char *errMsg) 
 
   for (int pass = 0; pass < 2; pass++) {
     for (int i = startI; i < endI; i++) {
-      int foc = !topNav.active && L.zone == 1 && L.itemIdx == i && !L.userModal;
+      int foc = !topNav.active && L.zone == 1 && L.itemIdx == i && !L.modal;
       if ((pass == 0 && foc) || (pass == 1 && !foc))
         continue;
       int r = i / LB_GRID_COLS, c = i % LB_GRID_COLS;
@@ -825,17 +1426,10 @@ static void draw_film_grid(LbFilm *arr, int n, int loading, const char *errMsg) 
         text_draw_wrapped(it->name, cx + cw * 0.5f, cy + ch * 0.40f, cw - 36.0f, 4, 20, 600, WHITE_A(195), 0,
                           ALIGN_CENTER, 26.0f);
       }
-      gfx_rrect_v(cx, cy + ch - 62.0f, cw, 62.0f, 16.0f, RGBA(6, 7, 11, 0), RGBA(6, 7, 11, 174));
+      gfx_rrect_v(cx, cy + ch - 60.0f, cw, 60.0f, 16.0f, RGBA(6, 7, 11, 0), RGBA(6, 7, 11, 174));
       char numStr[16];
       snprintf(numStr, sizeof numStr, "%02d", i + 1);
       text_draw(numStr, cx + 14.0f, cy + ch - 32.0f, 16, 600, WHITE_A(foc ? 245 : 175), 0.3f, 44.0f, ALIGN_LEFT);
-      if (f->memberRating > 0.01f) {
-        char rs[16];
-        format_stars(f->memberRating, rs, sizeof rs);
-        char badge[24];
-        snprintf(badge, sizeof badge, "\xe2\x98\x85 %s", rs);
-        text_draw(badge, cx + cw - 14.0f, cy + ch - 32.0f, 16, 700, RGB(0, 224, 84), 0, 80.0f, ALIGN_RIGHT);
-      }
       card_poster_badges(it, cx, cy, cw, 0, 1.0f);
       if (lifted > 0.04f) {
         lglass_rim(cx, cy, cw, ch, 16.0f, 0.06f * lifted, 0.42f * lifted, 1);
@@ -844,347 +1438,249 @@ static void draw_film_grid(LbFilm *arr, int n, int loading, const char *errMsg) 
         gfx_ring(cx, cy, cw, ch, 16.0f, 1.0f, WHITE_A(20));
       }
       lift_end(lk, cx, cy, cw, ch, 16.0f);
-      hit_add(cx, cy, cw, ch, h_item_foc, h_item_act, i, 0);
+      hit_add(cx, cy, cw, ch, h_det_foc, h_det_act, i, 0);
     }
   }
   gfx_clip_pop();
-  if (loading && n > 0) {
+  if (loading && n > 0)
     text_draw(T("Loading more\xe2\x80\xa6"), SB_W * 0.5f, SB_H - 36.0f, 16, 500, WHITE_A(160), 0, 0, ALIGN_CENTER);
-  }
 }
 
-static void draw_list_cards(LbListCard *arr, int n, int loading, const char *errMsg) {
-  float gridTop = 486.0f;
-  float cw = 412.0f, ch = 212.0f, cgap = 26.0f, rgap = 26.0f;
-  float gridW = LB_HUB_COLS * cw + (LB_HUB_COLS - 1) * cgap;
-  float gx0 = (SB_W - gridW) * 0.5f, gy0 = gridTop + 22.0f;
-
-  if (n == 0) {
-    text_draw(loading ? T("Loading Letterboxd\xe2\x80\xa6")
-                      : (errMsg && *errMsg ? errMsg : T("No public lists found for this profile")),
-              SB_W * 0.5f, SB_H * 0.72f, 24, 500, WHITE_A(158), 0, 960.0f, ALIGN_CENTER);
+/* ---- Mode 0: Apple tvOS Horizontal Carousel Shelves ---- */
+static void draw(void) {
+  if (L.viewMode == 1) {
+    draw_detail_view();
+    if (L.modal)
+      draw_modal();
     return;
   }
 
-  gfx_clip_push(0, gridTop, SB_W, SB_H - gridTop);
-  float scroll = L.scrollY.v;
-  int firstRow = (int)(scroll / (ch + rgap)) - 1;
-  if (firstRow < 0)
-    firstRow = 0;
-  int startI = firstRow * LB_HUB_COLS;
-  int endI = (firstRow + 5) * LB_HUB_COLS;
-  if (endI > n)
-    endI = n;
+  const float padX = 96.0f;
+  const LbFilm *heroFilm = NULL;
+  const LbListCard *heroList = NULL;
+  const char *heroBg = "";
+  const char *filmCtx = "Letterboxd";
 
-  for (int pass = 0; pass < 2; pass++) {
-    for (int i = startI; i < endI; i++) {
-      int foc = !topNav.active && L.zone == 1 && L.cardIdx == i && !L.userModal;
-      if ((pass == 0 && foc) || (pass == 1 && !foc))
-        continue;
-      int r = i / LB_HUB_COLS, c = i % LB_HUB_COLS;
-      float cx = gx0 + c * (cw + cgap);
-      float cy = gy0 + r * (ch + rgap) - scroll;
-      if (cy + ch < gridTop - 30.0f || cy > SB_H + 50.0f)
-        continue;
-      const LbListCard *lc = &arr[i];
-      unsigned long long lk = lift_key(arr, i);
-      float lifted = lift_begin_z(lk, foc, 0.0f, cx, cy, cw, ch, 18.0f, 0.055f);
-
-      /* Editorial Liquid Glass Card */
-      lglass_shell(cx, cy, cw, ch, 18.0f, foc ? RGBA(24, 28, 38, 224) : RGBA(16, 18, 26, 182), foc ? 1.0f : 0.85f);
-      /* Subtle cinephile gradient bar along top */
-      uint32_t c0 = (i % 3 == 0) ? RGBA(255, 128, 0, 95) : (i % 3 == 1) ? RGBA(0, 224, 84, 90) : RGBA(64, 188, 244, 95);
-      uint32_t c1 = (i % 3 == 0) ? RGBA(0, 224, 84, 42) : (i % 3 == 1) ? RGBA(64, 188, 244, 42) : RGBA(255, 128, 0, 42);
-      gfx_rrect_h(cx + 1.0f, cy + 1.0f, cw - 2.0f, 4.0f, 2.0f, c0, c1);
-
-      /* Badge pill */
-      float bw = text_width(lc->badge, 12, 700, 1.0f) + 22.0f;
-      gfx_rrect(cx + 22.0f, cy + 20.0f, bw, 24.0f, 12.0f, WHITE_A(foc ? 36 : 20));
-      text_draw(lc->badge, cx + 22.0f + bw * 0.5f, cy + 24.0f, 12, 700, WHITE_A(foc ? 245 : 185), 1.0f, bw - 8.0f,
-                ALIGN_CENTER);
-
-      text_draw_wrapped(lc->title, cx + 22.0f, cy + 62.0f, cw - 44.0f, 2, 23, 700, WHITE_A(252), -0.4f, ALIGN_LEFT,
-                        28.0f);
-      text_draw_wrapped(lc->subtitle, cx + 22.0f, cy + 128.0f, cw - 44.0f, 2, 15, 400, WHITE_A(162), 0, ALIGN_LEFT,
-                        21.0f);
-
-      if (lifted > 0.04f) {
-        lglass_rim(cx, cy, cw, ch, 18.0f, 0.06f * lifted, 0.42f * lifted, 1);
-        gfx_ring(cx, cy, cw, ch, 18.0f, 2.0f, WHITE_A((int)(228.0f * lifted)));
-      } else {
-        gfx_ring(cx, cy, cw, ch, 18.0f, 1.0f, WHITE_A(24));
-      }
-      lift_end(lk, cx, cy, cw, ch, 18.0f);
-      hit_add(cx, cy, cw, ch, h_card_foc, h_card_act, i, 0);
+  if (L.curRow >= 0 && L.curRow < L.nRows) {
+    int kind = L.rowKinds[L.curRow];
+    int idx = L.rowIdx[L.curRow];
+    if (kind == LB_ROW_WATCHLIST) {
+      heroFilm = film_at(kind, idx);
+      filmCtx = T("My Watchlist");
+    } else if (kind == LB_ROW_DIARY) {
+      heroFilm = film_at(kind, idx);
+      filmCtx = T("My Diary");
+    } else {
+      heroList = list_at(kind, idx);
     }
   }
-  gfx_clip_pop();
-}
+  if (heroFilm)
+    heroBg = heroFilm->it.background;
+  else if (heroList && heroList->backdrop[0])
+    heroBg = heroList->backdrop;
+  else if (L.nRankings > 0 && L.rankings[0].backdrop[0])
+    heroBg = L.rankings[0].backdrop;
 
-static void draw_connect_empty_state(void) {
-  float boxW = 760.0f, boxH = 260.0f;
-  float bx = (SB_W - boxW) * 0.5f, by = 540.0f;
-  lglass_shell(bx, by, boxW, boxH, 24.0f, RGBA(15, 17, 25, 186), 0.92f);
-  draw_lb_dots(SB_W * 0.5f - 18.0f, by + 32.0f);
-  text_draw(T("Connect this profile's Letterboxd"), SB_W * 0.5f, by + 62.0f, 28, 700, WHITE_A(248), -0.4f, boxW - 60.0f,
-            ALIGN_CENTER);
-  text_draw(T("Enter your public @username to sync Watchlist, Diary & Lists (individual per profile)"), SB_W * 0.5f,
-            by + 108.0f, 18, 400, WHITE_A(158), 0, boxW - 80.0f, ALIGN_CENTER);
+  draw_hero_bg(heroBg);
 
-  const char *btnLbl = T("Enter @username");
-  float btnW = text_width(btnLbl, 20, 600, 0) + 64.0f, btnH = 54.0f;
-  float btnX = SB_W * 0.5f - btnW * 0.5f, btnY = by + 168.0f;
-  int foc = !topNav.active && L.zone == 1 && !L.userModal;
-  if (foc) {
-    gfx_shadow(btnX, btnY + 6.0f, btnW, btnH, btnH * 0.5f, 22.0f, WHITE_A(40));
-    gfx_rrect(btnX, btnY, btnW, btnH, btnH * 0.5f, WHITE_A(248));
-  } else {
-    lglass_shell(btnX, btnY, btnW, btnH, btnH * 0.5f, RGBA(24, 28, 38, 190), 0.90f);
-  }
-  text_draw(btnLbl, btnX + btnW * 0.5f, btnY + (btnH - text_line_height(20)) * 0.5f, 20, 600,
-            foc ? RGB(10, 11, 16) : WHITE_A(235), -0.1f, btnW - 24.0f, ALIGN_CENTER);
-  hit_add(btnX, btnY, btnW, btnH, h_cta_foc, h_cta_act, 0, 0);
-}
-
-static void draw(void) {
-  const float padX = 96.0f;
-  int nFilms = 0;
-  LbFilm *films = active_films(&nFilms);
-  const LbFilm *ff = (current_is_film_grid() && L.itemIdx >= 0 && L.itemIdx < nFilms) ? &films[L.itemIdx] : NULL;
-  draw_hero_bg(ff ? ff->it.background : "");
-
-  /* ---- 1) Editorial Eyebrow ---- */
+  /* ---- 1) Editorial Eyebrow & Top-Right Compact Action Pills ---- */
   draw_lb_dots(padX, 114.0f);
   char eye[192];
-  if (L.viewMode == 1)
-    snprintf(eye, sizeof eye, "LETTERBOXD  \xc2\xb7  %s", L.openTitle);
-  else if (L.username[0])
+  if (L.username[0])
     snprintf(eye, sizeof eye, "LETTERBOXD  \xc2\xb7  @%s%s%s", L.username, L.displayName[0] ? "  \xc2\xb7  " : "",
              L.displayName);
   else
     snprintf(eye, sizeof eye, "LETTERBOXD  \xc2\xb7  %s", T("Curated cinema lists"));
-  text_draw(eye, padX + 48.0f, 111.0f, 15, 600, WHITE_A(162), 1.6f, 1140.0f, ALIGN_LEFT);
+  text_draw(eye, padX + 48.0f, 111.0f, 15, 600, WHITE_A(165), 1.6f, 880.0f, ALIGN_LEFT);
 
-  /* ---- 2) Hero Stage Title & Facts ---- */
-  if (ff) {
-    const Item *it = &ff->it;
-    float logoBottom = 286.0f;
-    float la = 0.0f;
-    LogoLook look;
-    GLuint ltex = it->logo[0] ? img_get_logo(it->logo, 520, 130, &la, &look) : 0;
-    if (ltex && la >= 0.45f && la <= 9.0f && look.ground != LOGO_LIGHT && look.ground != LOGO_PICTURE) {
-      float lw = 480.0f, lh = lw / la;
-      if (lh > 114.0f) {
-        lh = 114.0f;
-        lw = lh * la;
-      }
-      gfx_image(ltex, padX, logoBottom - lh, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1);
-    } else {
-      text_draw_wrapped(it->name, padX, logoBottom - 76.0f, 940.0f, 2, 48, 700, WHITE_A(255), -1.1f, ALIGN_LEFT, 56.0f);
-    }
+  /* Top-Right Hero Action Pills: [@user] and [+ Add List] */
+  int pillFoc = !topNav.active && L.zone == 0 && !L.modal;
+  float pillY = 104.0f, pillH = 44.0f;
+  const char *addLbl = T("+ Add list");
+  float addW = text_width(addLbl, 17, 600, 0) + 40.0f;
+  float addX = SB_W - padX - addW;
+  int fAdd = pillFoc && L.barIdx == 1;
+  if (fAdd) {
+    gfx_shadow(addX, pillY + 5.0f, addW, pillH, pillH * 0.5f, 18.0f, WHITE_A(38));
+    gfx_rrect(addX, pillY, addW, pillH, pillH * 0.5f, WHITE_A(248));
+  } else {
+    lglass_shell(addX, pillY, addW, pillH, pillH * 0.5f, RGBA(14, 15, 22, 168), 0.92f);
+  }
+  text_draw(addLbl, addX + addW * 0.5f, pillY + (pillH - text_line_height(17)) * 0.5f, 17, 600,
+            fAdd ? RGB(10, 11, 16) : WHITE_A(232), 0, addW - 18.0f, ALIGN_CENTER);
+  hit_add(addX, pillY, addW, pillH, h_bar_foc, h_bar_act, 1, 0);
 
-    char idxS[16];
-    snprintf(idxS, sizeof idxS, "%02d", L.itemIdx + 1);
-    float iw = text_width(idxS, 21, 700, 0);
-    text_draw(idxS, padX, 304.0f, 21, 700, WHITE_A(248), 0, 60.0f, ALIGN_LEFT);
+  char uLbl[80];
+  if (L.username[0])
+    snprintf(uLbl, sizeof uLbl, "@%s", L.username);
+  else
+    snprintf(uLbl, sizeof uLbl, "%s", T("Connect @Letterboxd"));
+  float uW = fminf(300.0f, fmaxf(170.0f, text_width(uLbl, 17, 600, 0) + 44.0f));
+  float uX = addX - 12.0f - uW;
+  int fUsr = pillFoc && L.barIdx == 0;
+  if (fUsr) {
+    gfx_shadow(uX, pillY + 5.0f, uW, pillH, pillH * 0.5f, 18.0f, WHITE_A(38));
+    gfx_rrect(uX, pillY, uW, pillH, pillH * 0.5f, WHITE_A(248));
+  } else {
+    lglass_shell(uX, pillY, uW, pillH, pillH * 0.5f, RGBA(14, 15, 22, 168), 0.92f);
+  }
+  text_draw(uLbl, uX + uW * 0.5f, pillY + (pillH - text_line_height(17)) * 0.5f, 17, 600,
+            fUsr ? RGB(10, 11, 16) : (L.username[0] ? RGB(0, 224, 84) : WHITE_A(232)), 0, uW - 20.0f, ALIGN_CENTER);
+  hit_add(uX, pillY, uW, pillH, h_bar_foc, h_bar_act, 0, 0);
 
-    char facts[256];
-    if (ff->watchedDate[0])
-      snprintf(facts, sizeof facts, "   \xc2\xb7   %s   \xc2\xb7   %s %s", ff->year[0] ? ff->year : "-", T("Logged"),
-               ff->watchedDate);
-    else if (L.viewMode == 1)
-      snprintf(facts, sizeof facts, "   \xc2\xb7   %s   \xc2\xb7   %s", ff->year[0] ? ff->year : "-", L.openTitle);
+  /* ---- 2) Dynamic Hero Headline & Metadata ---- */
+  if (heroFilm) {
+    draw_hero_film_info(heroFilm, filmCtx, 0);
+  } else if (heroList) {
+    text_draw(heroList->title, padX, 184.0f, 48, 700, WHITE_A(255), -1.1f, 1180.0f, ALIGN_LEFT);
+    text_draw(heroList->subtitle, padX, 254.0f, 22, 400, WHITE_A(196), 0, 1020.0f, ALIGN_LEFT);
+    char meta[140];
+    if (heroList->isAddBtn)
+      snprintf(meta, sizeof meta, "%s", T("Press OK to add a public list from any Letterboxd user"));
     else
-      snprintf(facts, sizeof facts, "   \xc2\xb7   %s   \xc2\xb7   %s", ff->year[0] ? ff->year : "-", T("Watchlist"));
-    text_draw(facts, padX + iw, 304.0f, 21, 500, WHITE_A(196), -0.1f, SB_W - padX * 2.0f - iw, ALIGN_LEFT);
+      snprintf(meta, sizeof meta, "@%s  \xc2\xb7  %s", heroList->user, T("Press OK to explore"));
+    text_draw(meta, padX, 304.0f, 18, 500, WHITE_A(148), 0, 900.0f, ALIGN_LEFT);
+  } else {
+    text_draw("Letterboxd", padX, 184.0f, 50, 700, WHITE_A(255), -1.2f, 900.0f, ALIGN_LEFT);
+    text_draw(T("Your Watchlist, Diary, Personal Lists & Official Letterboxd Rankings"), padX, 256.0f, 22, 400,
+              WHITE_A(182), 0, 1020.0f, ALIGN_LEFT);
+  }
 
-    float sx = padX, sy = 340.0f;
-    if (ff->memberRating > 0.01f) {
-      char rs[16], lbr[48];
-      format_stars(ff->memberRating, rs, sizeof rs);
-      snprintf(lbr, sizeof lbr, "Letterboxd \xe2\x98\x85 %s", rs);
-      text_draw(lbr, sx, sy, 17, 700, RGB(0, 224, 84), 0, 220.0f, ALIGN_LEFT);
-      sx += text_width(lbr, 17, 700, 0) + 24.0f;
+  /* Subtle hairline separator */
+  gfx_rrect_h(padX, 412.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(0), WHITE_A(34));
+  gfx_rrect_h(SB_W * 0.5f, 412.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(34), WHITE_A(0));
+
+  /* ---- 3) Vertical Stack of Horizontal Apple tvOS Carousels ---- */
+  float shelfTop = 424.0f;
+  gfx_clip_push(0, shelfTop, SB_W, SB_H - shelfTop);
+  float curY = shelfTop + 18.0f - L.shelfY.v;
+
+  for (int r = 0; r < L.nRows; r++) {
+    int kind = L.rowKinds[r];
+    float rh = row_height(kind);
+    if (curY + rh < shelfTop - 40.0f || curY > SB_H + 60.0f) {
+      curY += rh;
+      continue;
     }
-    if (traktrows_effective_item_watched(it, lib_is_marked_watched(it))) {
-      icon_draw("check", sx, sy + 2.0f, 16.0f, RGB(154, 238, 190));
-      sx += 22.0f;
-      const char *wl = T("Watched");
-      text_draw(wl, sx, sy, 17, 600, RGB(154, 238, 190), 0, 140.0f, ALIGN_LEFT);
-      sx += text_width(wl, 17, 600, 0) + 22.0f;
-    }
-    if (traktrows_available()) {
-      int rt = traktrows_effective_rating(it->id, 0, NULL);
-      if (rt > 0) {
-        char rtxt[16];
-        if (rt % 2 == 0)
-          snprintf(rtxt, sizeof rtxt, "%d", rt / 2);
-        else
-          snprintf(rtxt, sizeof rtxt, "%d.5", rt / 2);
-        icon_draw("lt_star", sx, sy + 2.0f, 15.0f, WHITE_A(235));
-        sx += 21.0f;
-        text_draw(rtxt, sx, sy, 17, 600, WHITE_A(235), 0, 60.0f, ALIGN_LEFT);
+    const char *rowTitle = kind == LB_ROW_WATCHLIST ? T("My Watchlist")
+                         : kind == LB_ROW_DIARY     ? T("My Diary & Ratings")
+                         : kind == LB_ROW_MYLISTS   ? T("My Lists & Saved Lists")
+                         : kind == LB_ROW_RANKINGS  ? T("Official Letterboxd Rankings")
+                                                    : T("Studios & Genres");
+    int rowActive = !topNav.active && L.zone == 1 && L.curRow == r && !L.modal;
+    text_draw(rowTitle, padX, curY, 24, 700, WHITE_A(rowActive ? 250 : 185), -0.4f, 900.0f, ALIGN_LEFT);
+
+    int cnt = row_count(kind);
+    int isFilm = (kind == LB_ROW_WATCHLIST || kind == LB_ROW_DIARY);
+    float cw = isFilm ? 216.0f : 432.0f;
+    float ch = isFilm ? 324.0f : 248.0f;
+    float gap = isFilm ? 26.0f : 28.0f;
+    float cardY = curY + 42.0f;
+    float scrollX = L.rowX[r].v;
+
+    for (int pass = 0; pass < 2; pass++) {
+      for (int i = 0; i < cnt; i++) {
+        int foc = rowActive && L.rowIdx[r] == i;
+        if ((pass == 0 && foc) || (pass == 1 && !foc))
+          continue;
+        float cx = padX + i * (cw + gap) - scrollX;
+        if (cx + cw < -40.0f || cx > SB_W + 60.0f)
+          continue;
+
+        if (isFilm) {
+          if (kind == LB_ROW_WATCHLIST && i == L.nWl) {
+            /* Final "View All ->" card */
+            unsigned long long lk = lift_key(L.wl, 999);
+            float lifted = lift_begin_z(lk, foc, 0.0f, cx, cardY, cw, ch, 16.0f, 0.06f);
+            lglass_shell(cx, cardY, cw, ch, 16.0f, foc ? RGBA(28, 32, 46, 232) : RGBA(16, 18, 26, 182),
+                         foc ? 1.0f : 0.85f);
+            text_draw("\xe2\x86\x92", cx + cw * 0.5f, cardY + ch * 0.36f, 40, 600,
+                      foc ? WHITE_A(255) : RGB(0, 224, 84), 0, cw - 20.0f, ALIGN_CENTER);
+            text_draw(T("View all"), cx + cw * 0.5f, cardY + ch * 0.56f, 20, 700, WHITE_A(245), -0.2f, cw - 24.0f,
+                      ALIGN_CENTER);
+            if (lifted > 0.04f)
+              gfx_ring(cx, cardY, cw, ch, 16.0f, 2.0f, WHITE_A((int)(230.0f * lifted)));
+            else
+              gfx_ring(cx, cardY, cw, ch, 16.0f, 1.0f, WHITE_A(24));
+            lift_end(lk, cx, cardY, cw, ch, 16.0f);
+            hit_add(cx, cardY, cw, ch, h_shelf_foc, h_shelf_act, r, i);
+          } else {
+            const LbFilm *f = film_at(kind, i);
+            if (!f)
+              continue;
+            const Item *it = &f->it;
+            unsigned long long lk = lift_key(f, r * 512 + i);
+            float lifted = lift_begin_z(lk, foc, 0.0f, cx, cardY, cw, ch, 16.0f, 0.065f);
+            char pbuf[512];
+            const char *purl = sb_poster_of(it, pbuf, sizeof pbuf);
+            GLuint tex = purl && *purl ? img_get_shaped(purl, (int)cw, (int)ch, 16.0f, 1) : 0;
+            if (tex)
+              gfx_image(tex, cx, cardY, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
+            else {
+              ph_surface(cx, cardY, cw, ch, 16.0f);
+              text_draw_wrapped(it->name, cx + cw * 0.5f, cardY + ch * 0.38f, cw - 30.0f, 4, 18, 600, WHITE_A(195), 0,
+                                ALIGN_CENTER, 24.0f);
+            }
+            if (f->memberRating > 0.01f) {
+              gfx_rrect_v(cx, cardY + ch - 52.0f, cw, 52.0f, 16.0f, RGBA(6, 7, 11, 0), RGBA(6, 7, 11, 190));
+              char rs[16], badge[24];
+              format_stars(f->memberRating, rs, sizeof rs);
+              snprintf(badge, sizeof badge, "\xe2\x98\x85 %s", rs);
+              text_draw(badge, cx + cw - 12.0f, cardY + ch - 28.0f, 16, 700, RGB(0, 224, 84), 0, 80.0f, ALIGN_RIGHT);
+            }
+            card_poster_badges(it, cx, cardY, cw, 0, 1.0f);
+            if (lifted > 0.04f) {
+              lglass_rim(cx, cardY, cw, ch, 16.0f, 0.06f * lifted, 0.42f * lifted, 1);
+              gfx_ring(cx, cardY, cw, ch, 16.0f, 2.2f, WHITE_A((int)(230.0f * lifted)));
+            } else {
+              gfx_ring(cx, cardY, cw, ch, 16.0f, 1.0f, WHITE_A(20));
+            }
+            lift_end(lk, cx, cardY, cw, ch, 16.0f);
+            hit_add(cx, cardY, cw, ch, h_shelf_foc, h_shelf_act, r, i);
+          }
+        } else {
+          const LbListCard *lc = list_at(kind, i);
+          if (lc)
+            draw_poster_strip_card(lc, cx, cardY, cw, ch, foc, r, i);
+        }
       }
     }
-  } else if (L.viewMode == 1) {
-    text_draw(L.openTitle, padX, 186.0f, 48, 700, WHITE_A(255), -1.1f, 1140.0f, ALIGN_LEFT);
-    text_draw(L.openSub, padX, 254.0f, 22, 400, WHITE_A(188), 0, 960.0f, ALIGN_LEFT);
-  } else {
-    int nL = 0;
-    LbListCard *larr = active_lists(&nL);
-    const LbListCard *fl = (!current_is_film_grid() && larr && L.cardIdx >= 0 && L.cardIdx < nL) ? &larr[L.cardIdx] : NULL;
-    if (fl) {
-      text_draw(fl->title, padX, 186.0f, 48, 700, WHITE_A(255), -1.1f, 1140.0f, ALIGN_LEFT);
-      text_draw(fl->subtitle, padX, 254.0f, 22, 400, WHITE_A(194), 0, 980.0f, ALIGN_LEFT);
-      char meta[128];
-      snprintf(meta, sizeof meta, "@%s  \xc2\xb7  %s", fl->user, T("Press OK to explore"));
-      text_draw(meta, padX, 304.0f, 18, 500, WHITE_A(142), 0, 720.0f, ALIGN_LEFT);
-    } else {
-      text_draw("Letterboxd", padX, 186.0f, 50, 700, WHITE_A(255), -1.2f, 900.0f, ALIGN_LEFT);
-      text_draw(T("Your Watchlist, Diary, Personal Lists & Official Letterboxd Rankings"), padX, 256.0f, 22, 400,
-                WHITE_A(182), 0, 1020.0f, ALIGN_LEFT);
-    }
+    curY += rh;
   }
+  gfx_clip_pop();
 
-  /* ---- 3) Floating Apple Liquid Glass Action Bar ---- */
-  float barY = 394.0f, barH = 52.0f;
-  int barFoc = !topNav.active && L.zone == 0 && !L.userModal;
-
-  if (L.viewMode == 1) {
-    char backLbl[64];
-    snprintf(backLbl, sizeof backLbl, "\xe2\x86\x90  %s", T("Back"));
-    float bw0 = text_width(backLbl, 19, 600, 0) + 48.0f;
-    int f0 = barFoc && L.barIdx == 0;
-    if (f0) {
-      gfx_shadow(padX, barY + 6.0f, bw0, barH, barH * 0.5f, 20.0f, WHITE_A(36));
-      gfx_rrect(padX, barY, bw0, barH, barH * 0.5f, WHITE_A(248));
-    } else {
-      lglass_shell(padX, barY, bw0, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
-    }
-    text_draw(backLbl, padX + bw0 * 0.5f, barY + (barH - text_line_height(19)) * 0.5f, 19, 600,
-              f0 ? RGB(10, 11, 16) : WHITE_A(232), -0.1f, bw0 - 20.0f, ALIGN_CENTER);
-    hit_add(padX, barY, bw0, barH, h_bar_foc, h_bar_act, 0, 0);
-
-    const char *refLbl = T("Refresh");
-    float bw1 = text_width(refLbl, 19, 600, 0) + 48.0f;
-    float bx1 = padX + bw0 + 14.0f;
-    int f1 = barFoc && L.barIdx == 1;
-    if (f1) {
-      gfx_shadow(bx1, barY + 6.0f, bw1, barH, barH * 0.5f, 20.0f, WHITE_A(36));
-      gfx_rrect(bx1, barY, bw1, barH, barH * 0.5f, WHITE_A(248));
-    } else {
-      lglass_shell(bx1, barY, bw1, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
-    }
-    text_draw(refLbl, bx1 + bw1 * 0.5f, barY + (barH - text_line_height(19)) * 0.5f, 19, f1 ? 600 : 500,
-              f1 ? RGB(10, 11, 16) : WHITE_A(228), -0.1f, bw1 - 20.0f, ALIGN_CENTER);
-    hit_add(bx1, barY, bw1, barH, h_bar_foc, h_bar_act, 1, 0);
-  } else {
-    const char *secLbl[4] = {
-      T("My Watchlist"),
-      T("My Diary"),
-      T("My Lists"),
-      T("Letterboxd Lists")
-    };
-    float segW[4], segX[4], segPad = 5.0f, segGap = 4.0f, capW = segPad * 2.0f;
-    for (int i = 0; i < 4; i++) {
-      segW[i] = text_width(secLbl[i], 19, 600, 0) + 38.0f;
-      capW += segW[i] + (i < 3 ? segGap : 0.0f);
-    }
-    float sx = padX + segPad;
-    for (int i = 0; i < 4; i++) {
-      segX[i] = sx;
-      sx += segW[i] + segGap;
-    }
-    int pillT = (barFoc && L.barIdx < 4) ? L.barIdx : L.sec;
-    pill_to(&L.segPill, segX[pillT], barY + 5.0f, segW[pillT], barH - 10.0f);
-
-    lglass_light(0.16f + 0.22f * pillT);
-    lglass_shell(padX, barY, capW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.92f);
-    if (L.segPill.a.v > 0.01f) {
-      int lit = barFoc && L.barIdx < 4;
-      float px0 = L.segPill.x.v, py0 = L.segPill.y.v, pw0 = L.segPill.w.v, ph0 = L.segPill.h.v, pa = L.segPill.a.v;
-      if (lit) {
-        gfx_shadow(px0, py0 + 4.0f, pw0, ph0, ph0 * 0.5f, 16.0f, WHITE_A((int)(32 * pa)));
-        gfx_rrect(px0, py0, pw0, ph0, ph0 * 0.5f, WHITE_A((int)(246 * pa)));
-      } else {
-        gfx_rrect(px0, py0, pw0, ph0, ph0 * 0.5f, WHITE_A((int)(36 * pa)));
-        gfx_ring(px0, py0, pw0, ph0, ph0 * 0.5f, 1.0f, WHITE_A((int)(62 * pa)));
-      }
-    }
-    for (int i = 0; i < 4; i++) {
-      int f = barFoc && L.barIdx == i;
-      int act = L.sec == i;
-      text_draw(secLbl[i], segX[i] + segW[i] * 0.5f, barY + (barH - text_line_height(19)) * 0.5f, 19,
-                f || act ? 600 : 500, f ? RGB(10, 11, 16) : act ? WHITE_A(250) : WHITE_A(178), -0.1f, segW[i] - 16.0f,
-                ALIGN_CENTER);
-      hit_add(segX[i], barY, segW[i], barH, h_bar_foc, h_bar_act, i, 0);
-    }
-
-    /* Right: Per-profile @username Liquid Glass Pill */
-    char uLbl[80];
-    if (L.username[0])
-      snprintf(uLbl, sizeof uLbl, "@%s", L.username);
-    else
-      snprintf(uLbl, sizeof uLbl, "%s", T("Connect @Letterboxd"));
-    float uW = fminf(340.0f, fmaxf(200.0f, text_width(uLbl, 19, 600, 0) + 56.0f));
-    float uX = SB_W - padX - uW;
-    int uf = barFoc && L.barIdx == 4;
-    if (uf) {
-      gfx_shadow(uX, barY + 6.0f, uW, barH, barH * 0.5f, 20.0f, WHITE_A(36));
-      gfx_rrect(uX, barY, uW, barH, barH * 0.5f, WHITE_A(248));
-    } else {
-      lglass_shell(uX, barY, uW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.92f);
-    }
-    text_draw(uLbl, uX + uW * 0.5f, barY + (barH - text_line_height(19)) * 0.5f, 19, 600,
-              uf ? RGB(10, 11, 16) : (L.username[0] ? RGB(0, 224, 84) : WHITE_A(232)), -0.1f, uW - 24.0f, ALIGN_CENTER);
-    hit_add(uX, barY, uW, barH, h_bar_foc, h_bar_act, 4, 0);
-  }
-
-  /* Clean hairline divider */
-  gfx_rrect_h(padX, 470.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(0), WHITE_A(38));
-  gfx_rrect_h(SB_W * 0.5f, 470.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(38), WHITE_A(0));
-
-  /* ---- 4) Main Content Area ---- */
-  if (L.viewMode == 1) {
-    draw_film_grid(L.listItems, L.nListItems, L.listLoading, L.listErr);
-  } else if (L.sec != LB_SEC_CURATED && !L.username[0]) {
-    draw_connect_empty_state();
-  } else if (L.sec == LB_SEC_WATCHLIST) {
-    draw_film_grid(L.wl, L.nWl, L.wlLoading, L.wlErr);
-  } else if (L.sec == LB_SEC_DIARY) {
-    draw_film_grid(L.diary, L.nDiary, L.userLoading, L.userErr);
-  } else if (L.sec == LB_SEC_MYLISTS) {
-    draw_list_cards(L.myLists, L.nMyLists, L.userLoading, L.userErr);
-  } else {
-    draw_list_cards(L.curated, L.nCurated, L.curatedLoading, NULL);
-  }
-
-  if (L.userModal)
-    draw_user_modal();
+  if (L.modal)
+    draw_modal();
 }
 
 /* ---- Screen Lifecycle ---- */
 static void enter(const void *params) {
   (void)params;
-  L.userModal = 0;
+  L.modal = LB_MODAL_NONE;
   fetch_featured();
 
   int pid = sp_current();
   char stored[64];
-  sanitize_username(store_get("letterboxdUser", ""), stored, sizeof stored);
+  sanitize_token(store_get("letterboxdUser", ""), stored, sizeof stored);
+  const char *savedRaw = store_get("letterboxdLists", "");
+  int savedChanged = strcmp(savedRaw ? savedRaw : "", L.seenSavedJson) != 0;
+
   if (!L.inited || pid != L.seenProfId || strcmp(stored, L.username) != 0) {
     L.inited = 1;
     L.seenProfId = pid;
+    load_saved_lists_from_store();
     reload_for_username(stored);
-    L.sec = L.username[0] ? LB_SEC_WATCHLIST : LB_SEC_CURATED;
-    L.barIdx = L.sec;
     L.zone = 1;
+  } else if (savedChanged) {
+    load_saved_lists_from_store();
+    rebuild_rows(1);
   }
+  ensure_shelf_visible(1);
 }
 
 static void leave(void) {
-  if (L.userModal) {
-    L.userModal = 0;
+  if (L.modal) {
+    L.modal = LB_MODAL_NONE;
     osk_close(&L.osk);
     if (osk_system())
       nkb_close();
@@ -1192,7 +1688,7 @@ static void leave(void) {
 }
 
 static void text_in(const char *u) {
-  if (!L.userModal || !u)
+  if (!L.modal || !u)
     return;
   if (!strcmp(u, "\b")) {
     size_t n = strlen(L.draft);
@@ -1214,9 +1710,9 @@ static void text_in(const char *u) {
 }
 
 static int key(int k) {
-  if (L.userModal) {
+  if (L.modal) {
     if (k == K_BACK && (!L.draft[0] || osk_system() || !L.osk.open)) {
-      L.userModal = 0;
+      L.modal = LB_MODAL_NONE;
       osk_close(&L.osk);
       if (osk_system())
         nkb_close();
@@ -1227,103 +1723,82 @@ static int key(int k) {
         if (nkb_on() && !SDL_IsTextInputActive() && !L.draft[0])
           osk_system_open(L.draft, KB_TEXT);
         else
-          commit_user_modal();
+          commit_modal();
       }
       return 1;
     }
 #if SB_WINDOWED
     if (k == K_OK && plat_text_input() && !app_ptr_pressing()) {
-      commit_user_modal();
+      commit_modal();
       return 1;
     }
 #endif
     if (osk_key(&L.osk, k, L.draft, sizeof L.draft - 1) == 2)
-      commit_user_modal();
+      commit_modal();
     return 1;
   }
 
-  /* ---- Zone 0: Floating Glass Bar ---- */
-  if (L.zone == 0) {
-    if (k == K_UP) {
-      topNav.idx = NAV_LETTERBOXD;
-      topnav_focus();
-      sound_focus();
-      return 1;
+  /* ---- Mode 1: Inside Opened List / Full Watchlist ---- */
+  if (L.viewMode == 1) {
+    if (L.zone == 0) {
+      if (k == K_UP) {
+        topNav.idx = NAV_LETTERBOXD;
+        topnav_focus();
+        sound_focus();
+        return 1;
+      }
+      if (k == K_DOWN) {
+        L.zone = 1;
+        sound_focus();
+        return 1;
+      }
+      int maxBar = L.openIsSaved ? 2 : 1;
+      if (k == K_LEFT && L.barIdx > 0) {
+        L.barIdx--;
+        sound_focus();
+        return 1;
+      }
+      if (k == K_RIGHT && L.barIdx < maxBar) {
+        L.barIdx++;
+        sound_focus();
+        return 1;
+      }
+      if (k == K_OK) {
+        h_bar_act(L.barIdx, 0);
+        return 1;
+      }
+      if (k == K_BACK) {
+        L.viewMode = 0;
+        L.zone = 1;
+        sound_play(SND_TOGGLE);
+        return 1;
+      }
+      return 0;
     }
-    if (k == K_DOWN) {
-      L.zone = 1;
-      sound_focus();
-      return 1;
-    }
-    int maxBar = L.viewMode == 1 ? 1 : 4;
-    if (k == K_LEFT && L.barIdx > 0) {
-      L.barIdx--;
-      sound_focus();
-      return 1;
-    }
-    if (k == K_RIGHT && L.barIdx < maxBar) {
-      L.barIdx++;
-      sound_focus();
-      return 1;
-    }
-    if (k == K_OK) {
-      h_bar_act(L.barIdx, 0);
-      return 1;
-    }
-    if (k == K_BACK && L.viewMode == 1) {
+    int n = L.openIsWl ? L.nWl : L.nListItems;
+    if (k == K_BACK) {
       L.viewMode = 0;
       L.zone = 1;
-      ensure_visible(1);
-      sound_play(SND_TOGGLE);
-      return 1;
-    }
-    return 0;
-  }
-
-  /* ---- Zone 1: Empty Connect CTA ---- */
-  if (L.viewMode == 0 && L.sec != LB_SEC_CURATED && !L.username[0]) {
-    if (k == K_UP) {
-      L.zone = 0;
-      L.barIdx = L.sec;
-      sound_focus();
-      return 1;
-    }
-    if (k == K_OK) {
-      open_user_modal();
-      return 1;
-    }
-    return 0;
-  }
-
-  /* ---- Zone 1: Film Poster Grid (Watchlist / Diary / Inside List) ---- */
-  if (current_is_film_grid()) {
-    int n = 0;
-    active_films(&n);
-    if (k == K_BACK && L.viewMode == 1) {
-      L.viewMode = 0;
-      L.zone = 1;
-      ensure_visible(1);
       sound_play(SND_TOGGLE);
       return 1;
     }
     if (n <= 0) {
       if (k == K_UP) {
         L.zone = 0;
-        L.barIdx = L.viewMode == 1 ? 0 : L.sec;
+        L.barIdx = 0;
         sound_focus();
         return 1;
       }
       return 0;
     }
-    int r = L.itemIdx / LB_GRID_COLS;
-    int c = L.itemIdx % LB_GRID_COLS;
+    int r = L.itemIdx / LB_GRID_COLS, c = L.itemIdx % LB_GRID_COLS;
     if (k == K_UP) {
       if (r == 0) {
         L.zone = 0;
-        L.barIdx = L.viewMode == 1 ? 0 : L.sec;
+        L.barIdx = 0;
       } else {
         L.itemIdx -= LB_GRID_COLS;
-        ensure_visible(0);
+        ensure_det_visible(0);
       }
       sound_focus();
       return 1;
@@ -1334,89 +1809,112 @@ static int key(int k) {
         next = n - 1;
       if (next < n) {
         L.itemIdx = next;
-        ensure_visible(0);
+        ensure_det_visible(0);
         maybe_load_more();
         sound_focus();
       }
       return 1;
     }
-    if (k == K_LEFT) {
-      if (c > 0) {
-        L.itemIdx--;
-        sound_focus();
-      }
+    if (k == K_LEFT && c > 0) {
+      L.itemIdx--;
+      sound_focus();
       return 1;
     }
-    if (k == K_RIGHT) {
-      if (c < LB_GRID_COLS - 1 && L.itemIdx + 1 < n) {
-        L.itemIdx++;
-        maybe_load_more();
-        sound_focus();
-      }
+    if (k == K_RIGHT && c < LB_GRID_COLS - 1 && L.itemIdx + 1 < n) {
+      L.itemIdx++;
+      maybe_load_more();
+      sound_focus();
       return 1;
     }
     if (k == K_OK) {
-      open_current_film();
+      LbFilm *arr = L.openIsWl ? L.wl : L.listItems;
+      open_film(&arr[L.itemIdx]);
       return 1;
     }
     return 0;
   }
 
-  /* ---- Zone 1: List Cards Hub (My Lists / Curated Letterboxd Lists) ---- */
-  {
-    int n = 0;
-    active_lists(&n);
-    if (n <= 0) {
-      if (k == K_UP) {
-        L.zone = 0;
-        L.barIdx = L.sec;
-        sound_focus();
-        return 1;
-      }
-      return 0;
-    }
-    int r = L.cardIdx / LB_HUB_COLS;
-    int c = L.cardIdx % LB_HUB_COLS;
+  /* ---- Mode 0: Top-Right Action Pills (Zone 0) ---- */
+  if (L.zone == 0) {
     if (k == K_UP) {
-      if (r == 0) {
-        L.zone = 0;
-        L.barIdx = L.sec;
-      } else {
-        L.cardIdx -= LB_HUB_COLS;
-        ensure_visible(0);
-      }
+      topNav.idx = NAV_LETTERBOXD;
+      topnav_focus();
       sound_focus();
       return 1;
     }
-    if (k == K_DOWN) {
-      int next = L.cardIdx + LB_HUB_COLS;
-      if (next >= n && (n - 1) / LB_HUB_COLS > r)
-        next = n - 1;
-      if (next < n) {
-        L.cardIdx = next;
-        ensure_visible(0);
-        sound_focus();
-      }
+    if (k == K_DOWN && L.nRows > 0) {
+      L.zone = 1;
+      sound_focus();
       return 1;
     }
-    if (k == K_LEFT) {
-      if (c > 0) {
-        L.cardIdx--;
-        sound_focus();
-      }
+    if (k == K_LEFT && L.barIdx > 0) {
+      L.barIdx--;
+      sound_focus();
       return 1;
     }
-    if (k == K_RIGHT) {
-      if (c < LB_HUB_COLS - 1 && L.cardIdx + 1 < n) {
-        L.cardIdx++;
-        sound_focus();
-      }
+    if (k == K_RIGHT && L.barIdx < 1) {
+      L.barIdx++;
+      sound_focus();
       return 1;
     }
     if (k == K_OK) {
-      open_list_card(L.cardIdx);
+      h_bar_act(L.barIdx, 0);
       return 1;
     }
+    return 0;
+  }
+
+  /* ---- Mode 0: Horizontal Carousel Shelves (Zone 1) ---- */
+  if (L.nRows <= 0) {
+    if (k == K_UP) {
+      L.zone = 0;
+      L.barIdx = 0;
+      sound_focus();
+      return 1;
+    }
+    return 0;
+  }
+  int cnt = row_count(L.rowKinds[L.curRow]);
+  if (k == K_UP) {
+    if (L.curRow == 0) {
+      L.zone = 0;
+      L.barIdx = 0;
+    } else {
+      L.curRow--;
+      ensure_shelf_visible(0);
+      ensure_row_x(L.curRow, 0);
+    }
+    sound_focus();
+    return 1;
+  }
+  if (k == K_DOWN) {
+    if (L.curRow + 1 < L.nRows) {
+      L.curRow++;
+      ensure_shelf_visible(0);
+      ensure_row_x(L.curRow, 0);
+      sound_focus();
+    }
+    return 1;
+  }
+  if (k == K_LEFT) {
+    if (L.rowIdx[L.curRow] > 0) {
+      L.rowIdx[L.curRow]--;
+      ensure_row_x(L.curRow, 0);
+      sound_focus();
+    }
+    return 1;
+  }
+  if (k == K_RIGHT) {
+    if (L.rowIdx[L.curRow] + 1 < cnt) {
+      L.rowIdx[L.curRow]++;
+      ensure_row_x(L.curRow, 0);
+      sound_focus();
+    }
+    return 1;
+  }
+  if (k == K_OK) {
+    activate_carousel_item(L.curRow, L.rowIdx[L.curRow]);
+    return 1;
   }
   return 0;
 }
@@ -1426,23 +1924,38 @@ static void tick(float dt) {
     dt = 0.05f;
   osk_tick(&L.osk, dt);
   orbs_step(&L.orbs, dt, 0, 1.15f, 2.8f);
-  pill_tick(&L.segPill, dt);
-  tween_tick(&L.scrollY, dt);
+  tween_tick(&L.shelfY, dt);
+  tween_tick(&L.detY, dt);
+  for (int i = 0; i < LB_MAX_ROWS; i++)
+    tween_tick(&L.rowX[i], dt);
 }
 
 static const Item *focused(void) {
-  if (L.userModal || topNav.active || L.zone != 1 || !current_is_film_grid())
+  if (L.modal || topNav.active || L.zone != 1)
     return NULL;
-  int n = 0;
-  LbFilm *arr = active_films(&n);
-  if (arr && L.itemIdx >= 0 && L.itemIdx < n)
-    return &arr[L.itemIdx].it;
+  if (L.viewMode == 1) {
+    LbFilm *arr = L.openIsWl ? L.wl : L.listItems;
+    int n = L.openIsWl ? L.nWl : L.nListItems;
+    if (L.itemIdx >= 0 && L.itemIdx < n)
+      return &arr[L.itemIdx].it;
+    return NULL;
+  }
+  if (L.curRow >= 0 && L.curRow < L.nRows) {
+    const LbFilm *f = film_at(L.rowKinds[L.curRow], L.rowIdx[L.curRow]);
+    if (f)
+      return &f->it;
+  }
   return NULL;
 }
 
 void letterboxd_tab_from_bar(void) {
-  L.zone = 0;
-  L.barIdx = L.viewMode == 1 ? 0 : L.sec;
+  if (L.viewMode == 1) {
+    L.zone = 0;
+    L.barIdx = 0;
+  } else {
+    L.zone = L.nRows > 0 ? 1 : 0;
+    L.barIdx = 0;
+  }
 }
 
 Screen letterboxdTabScreen = { enter, leave, key, tick, draw, focused, NULL, text_in, NULL, NULL, NULL, NULL };

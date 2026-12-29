@@ -52,10 +52,19 @@ static struct {
 static unsigned hopeless; /* the film (its number) that has no index, or a picture the library does not know */
 static int warmed; /* the film's index was asked for ahead, whatever came of it */
 static char seen[10][16]; /* the log keys written in this play */
+static char lastNote[120]; /* CUSTOM_FORK: last diagnostic status for Stats for Nerds */
 
 void seek_preview_begin(void) {
   pthread_mutex_lock(&lock);
   memset(seen, 0, sizeof seen);
+  lastNote[0] = 0;
+  pthread_mutex_unlock(&lock);
+}
+void seek_preview_status(char *out, size_t cap) {
+  if (!out || !cap)
+    return;
+  pthread_mutex_lock(&lock);
+  snprintf(out, cap, "%s", lastNote);
   pthread_mutex_unlock(&lock);
 }
 void seek_preview_note(const char *key, const char *fmt, ...) {
@@ -67,13 +76,16 @@ void seek_preview_note(const char *key, const char *fmt, ...) {
   if (fresh)
     snprintf(seen[i], sizeof seen[i], "%s", key);
   pthread_mutex_unlock(&lock);
-  if (!fresh)
-    return;
   char msg[200];
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(msg, sizeof msg, fmt, ap);
   va_end(ap);
+  pthread_mutex_lock(&lock);
+  snprintf(lastNote, sizeof lastNote, "%s", msg);
+  pthread_mutex_unlock(&lock);
+  if (!fresh)
+    return;
   fprintf(stderr, "[seek] %s\n", msg);
 }
 
@@ -202,8 +214,9 @@ static int film_load(void) {
     seek_preview_note("range", "preview skipped: no memory for the range reader");
     return 0;
   }
-  /* Match upstream Origin: strict Content-Range verification prevents FFmpeg from misreading non-range responses as corrupt/hopeless */
-  net_range_strict(S.net, 1);
+  /* CUSTOM_FORK: Allow Debrid/CDN servers that cap single 206 chunks below 512 KB (net.c still rejects HTTP 200 on
+     start > 0 and wrong Content-Range start offsets!). */
+  net_range_strict(S.net, 0);
   return 1;
 }
 /* the film of this request, open: the one kept from the last picture, or read now */
@@ -390,7 +403,8 @@ int seek_preview_wait(double seconds, double late) {
     return late < SP_WAIT_S && SDL_GetTicks() - shownAt < SP_SHOW_MS;
   int begun = attempted == target;
   pthread_mutex_lock(&lock);
-  int working = busy, coming = begun ? (ready ? ready->ok : busy == 1) : busy != 2 && hopeless != film;
+  /* CUSTOM_FORK: Do not abort waiting when container index is still warming (busy == 2): wait smoothly for frame! */
+  int working = busy, coming = begun ? (ready ? ready->ok : busy == 1) : (hopeless != film);
   pthread_mutex_unlock(&lock);
   if (coming && late < SP_WAIT_S)
     return 1;
@@ -400,5 +414,97 @@ int seek_preview_wait(double seconds, double late) {
   else if (!begun && working)
     seek_preview_note("late", "preview at %d s not begun before its seek: earlier work was still going on", target);
   return 0;
+}
+
+/* ---- CUSTOM_FORK: Independent FFmpeg Audio-VAD Extractor (runs on subsync's own background thread) ---- */
+typedef struct {
+  NetRange *net;
+  const char *url;
+  char eff[4096];
+  Uint32 start;
+  int calls, bytes;
+  volatile int *cancel;
+} AudioReadCtx;
+
+static int audio_read_part(void *opaque, int64_t offset, unsigned char *dst, int n, int64_t *size) {
+  AudioReadCtx *a = opaque;
+  if (!a || (a->cancel && *a->cancel) || n <= 0)
+    return -1;
+  Uint32 elapsed = SDL_GetTicks() - a->start;
+  if (elapsed >= SP_AUDIO_MS || ++a->calls > SP_AUDIO_READS || a->bytes >= SP_AUDIO_BYTES)
+    return -1;
+  int left = SP_AUDIO_BYTES - a->bytes;
+  if (n > left)
+    n = left;
+  if (n > (512 << 10))
+    n = 512 << 10;
+  long got = 0;
+  long long total = 0;
+  unsigned char *data = NULL;
+  int http = 0;
+  int rem = (int)(SP_AUDIO_MS - elapsed);
+  if (rem < 1500)
+    rem = 1500;
+  int status = net_range_get(a->net, a->eff[0] ? a->eff : a->url, offset, n, &data, &got, &total, &http, rem);
+  if (status != NR_OK || !data || got <= 0 || got > n || total <= 0 || (*size >= 0 && total != *size) ||
+      (a->cancel && *a->cancel)) {
+    free(data);
+    return -1;
+  }
+  if (!a->eff[0] && net_range_url(a->net)[0] && strlen(net_range_url(a->net)) < sizeof a->eff - 1)
+    snprintf(a->eff, sizeof a->eff, "%s", net_range_url(a->net));
+  *size = total;
+  memcpy(dst, data, (size_t)got);
+  free(data);
+  a->bytes += (int)got;
+  return (int)got;
+}
+
+int seek_preview_audio_vad(const char *url, const double *winStarts, int nwin, double winLenS, unsigned char *binsOut,
+                           int binsPerWin, volatile int *cancel) {
+  if (!url || !by_http(url) || !winStarts || nwin <= 0 || !binsOut || binsPerWin <= 0 || !seek_preview_available())
+    return 0;
+  void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (!lib)
+    return 0;
+  SpOpen fnOpen = (SpOpen)dlsym(lib, "sp_open_audio_v2");
+  if (!fnOpen)
+    fnOpen = (SpOpen)dlsym(lib, "sp_open_v2");
+  SpClose fnClose = (SpClose)dlsym(lib, "sp_close_v2");
+  SpAudioVad fnVad = (SpAudioVad)dlsym(lib, "sp_audio_vad_v2");
+  SpWhy fnWhy = (SpWhy)dlsym(lib, "sp_why_v2");
+  if (!fnOpen || !fnClose || !fnVad) {
+    dlclose(lib);
+    return 0;
+  }
+  NetRange *net = net_range_new();
+  if (!net) {
+    dlclose(lib);
+    return 0;
+  }
+  net_range_strict(net, 0);
+  AudioReadCtx ctx;
+  memset(&ctx, 0, sizeof ctx);
+  ctx.net = net;
+  ctx.url = url;
+  ctx.start = SDL_GetTicks();
+  ctx.cancel = cancel;
+  int got = 0;
+  SpFile *f = fnOpen(audio_read_part, &ctx);
+  if (f) {
+    got = fnVad(f, winStarts, nwin, winLenS, binsOut, binsPerWin);
+    if (!got && fnWhy)
+      fprintf(stderr, "[subsync] audio-vad empty: %s (%d reads, %d bytes, %u ms)\n", fnWhy(), ctx.calls, ctx.bytes,
+              (unsigned)(SDL_GetTicks() - ctx.start));
+    else if (got > 0)
+      fprintf(stderr, "[subsync] audio-vad extracted %d bins (%d reads, %.1f MB, %u ms)\n", got, ctx.calls,
+              ctx.bytes / 1048576.0, (unsigned)(SDL_GetTicks() - ctx.start));
+    fnClose(f);
+  } else if (fnWhy) {
+    fprintf(stderr, "[subsync] audio-vad open failed: %s (%d reads, %d bytes)\n", fnWhy(), ctx.calls, ctx.bytes);
+  }
+  net_range_free(net);
+  dlclose(lib);
+  return got;
 }
 #endif

@@ -488,6 +488,24 @@ interface LetterboxdFeaturedList {
   user: string;
   slug: string;
   badge: string;
+  row: "rankings" | "curated";
+  posters: string[];
+  backdrop: string;
+}
+
+interface SavedLbList {
+  u: string;
+  s: string;
+  t: string;
+  p: string[];
+  bg: string;
+}
+
+function mhPosters(ids: string[]): string[] {
+  return ids.map((id) => `https://images.metahub.space/poster/small/${id}/img`);
+}
+function mhBg(id: string): string {
+  return `https://images.metahub.space/background/medium/${id}/img`;
 }
 
 interface LetterboxdFilmCache {
@@ -520,6 +538,9 @@ const LETTERBOXD_FEATURED_LISTS: LetterboxdFeaturedList[] = [
     user: "official",
     slug: "letterboxds-top-500-films",
     badge: "OFICIAL",
+    row: "rankings",
+    posters: mhPosters(["tt0056058", "tt0068646", "tt0050083", "tt6751668"]),
+    backdrop: mhBg("tt6751668"),
   },
   {
     id: "most-fans",
@@ -528,14 +549,9 @@ const LETTERBOXD_FEATURED_LISTS: LetterboxdFeaturedList[] = [
     user: "official",
     slug: "top-250-films-with-the-most-fans",
     badge: "OFICIAL",
-  },
-  {
-    id: "a24",
-    title: "Todos os Filmes da A24",
-    subtitle: "Filmografia completa do estúdio A24",
-    user: "a24",
-    slug: "every-a24-movie-ever",
-    badge: "ESTÚDIO",
+    row: "rankings",
+    posters: mhPosters(["tt0816692", "tt0097165", "tt3783958", "tt0137523"]),
+    backdrop: mhBg("tt0816692"),
   },
   {
     id: "fastest-1m",
@@ -544,6 +560,9 @@ const LETTERBOXD_FEATURED_LISTS: LetterboxdFeaturedList[] = [
     user: "official",
     slug: "top-100-fastest-films-to-one-million-watched",
     badge: "OFICIAL",
+    row: "rankings",
+    posters: mhPosters(["tt1517268", "tt15398776", "tt15239678", "tt9362722"]),
+    backdrop: mhBg("tt15239678"),
   },
   {
     id: "imdb-250",
@@ -552,6 +571,9 @@ const LETTERBOXD_FEATURED_LISTS: LetterboxdFeaturedList[] = [
     user: "dave",
     slug: "imdb-top-250",
     badge: "CLÁSSICOS",
+    row: "rankings",
+    posters: mhPosters(["tt0111161", "tt0468569", "tt0167260", "tt0110912"]),
+    backdrop: mhBg("tt0468569"),
   },
   {
     id: "must-watch",
@@ -560,78 +582,9 @@ const LETTERBOXD_FEATURED_LISTS: LetterboxdFeaturedList[] = [
     user: "fcbarcelona",
     slug: "movies-everyone-should-watch-at-least-once",
     badge: "CURADORIA",
-  },
-  {
-    id: "top-scifi",
-    title: "Top 250 Ficção Científica",
-    subtitle: "O melhor do Sci-Fi segundo a comunidade Letterboxd",
-    user: "official",
-    slug: "top-250-science-fiction-films",
-    badge: "SCI-FI",
-  },
-  {
-    id: "top-horror",
-    title: "Top 250 Terror",
-    subtitle: "Os maiores filmes de horror de todos os tempos",
-    user: "official",
-    slug: "top-250-horror-films",
-    badge: "TERROR",
-  },
-  {
-    id: "top-animated",
-    title: "Top 250 Animação",
-    subtitle: "Obras-primas da animação mundial",
-    user: "official",
-    slug: "top-250-animated-films",
-    badge: "ANIMAÇÃO",
-  },
-  {
-    id: "top-action",
-    title: "Top 250 Ação",
-    subtitle: "Os filmes de ação mais aclamados",
-    user: "official",
-    slug: "top-250-action-films",
-    badge: "AÇÃO",
-  },
-  {
-    id: "top-crime",
-    title: "Top 250 Crime & Noir",
-    subtitle: "Máfia, suspense policial e thrillers criminais",
-    user: "official",
-    slug: "top-250-crime-films",
-    badge: "CRIME",
-  },
-  {
-    id: "top-mystery",
-    title: "Top 250 Mistério",
-    subtitle: "Enigmas, reviravoltas e investigações",
-    user: "official",
-    slug: "top-250-mystery-films",
-    badge: "MISTÉRIO",
-  },
-  {
-    id: "top-war",
-    title: "Top 250 Guerra",
-    subtitle: "Grandes épicos e dramas de guerra",
-    user: "official",
-    slug: "top-250-war-films",
-    badge: "GUERRA",
-  },
-  {
-    id: "top-docs",
-    title: "Top 250 Documentários",
-    subtitle: "Os melhores documentários do cinema",
-    user: "official",
-    slug: "top-250-documentary-films",
-    badge: "DOCS",
-  },
-  {
-    id: "criterion",
-    title: "The Criterion Collection",
-    subtitle: "Catálogo completo da coleção Criterion",
-    user: "jbutts15",
-    slug: "the-complete-criterion-collection",
-    badge: "COLEÇÃO",
+    row: "rankings",
+    posters: mhPosters(["tt0120382", "tt0338013", "tt2582802", "tt0119217"]),
+    backdrop: mhBg("tt2582802"),
   },
   {
     id: "edgar-wright",
@@ -640,6 +593,119 @@ const LETTERBOXD_FEATURED_LISTS: LetterboxdFeaturedList[] = [
     user: "crew",
     slug: "edgar-wrights-1000-favorite-movies",
     badge: "DIRETOR",
+    row: "rankings",
+    posters: mhPosters(["tt0365748", "tt0425112", "tt0083658", "tt0073195"]),
+    backdrop: mhBg("tt0083658"),
+  },
+  {
+    id: "a24",
+    title: "Todos os Filmes da A24",
+    subtitle: "Filmografia completa do estúdio A24",
+    user: "a24",
+    slug: "every-a24-movie-ever",
+    badge: "ESTÚDIO",
+    row: "curated",
+    posters: mhPosters(["tt6710474", "tt4975722", "tt7784604", "tt8772262"]),
+    backdrop: mhBg("tt6710474"),
+  },
+  {
+    id: "criterion",
+    title: "The Criterion Collection",
+    subtitle: "Catálogo completo da coleção Criterion",
+    user: "jbutts15",
+    slug: "the-complete-criterion-collection",
+    badge: "COLEÇÃO",
+    row: "curated",
+    posters: mhPosters(["tt0047478", "tt0050976", "tt0118694", "tt0053198"]),
+    backdrop: mhBg("tt0118694"),
+  },
+  {
+    id: "top-horror",
+    title: "Top 250 Terror",
+    subtitle: "Os maiores filmes de horror de todos os tempos",
+    user: "official",
+    slug: "top-250-horror-films",
+    badge: "TERROR",
+    row: "curated",
+    posters: mhPosters(["tt0084787", "tt0078748", "tt0081505", "tt0070047"]),
+    backdrop: mhBg("tt0081505"),
+  },
+  {
+    id: "top-scifi",
+    title: "Top 250 Ficção Científica",
+    subtitle: "O melhor do Sci-Fi segundo a comunidade Letterboxd",
+    user: "official",
+    slug: "top-250-science-fiction-films",
+    badge: "SCI-FI",
+    row: "curated",
+    posters: mhPosters(["tt0062622", "tt1856101", "tt2543164", "tt0133093"]),
+    backdrop: mhBg("tt1856101"),
+  },
+  {
+    id: "top-animated",
+    title: "Top 250 Animação",
+    subtitle: "Obras-primas da animação mundial",
+    user: "official",
+    slug: "top-250-animated-films",
+    badge: "ANIMAÇÃO",
+    row: "curated",
+    posters: mhPosters(["tt0245429", "tt4633694", "tt0110357", "tt0910970"]),
+    backdrop: mhBg("tt4633694"),
+  },
+  {
+    id: "top-action",
+    title: "Top 250 Ação",
+    subtitle: "Os filmes de ação mais aclamados",
+    user: "official",
+    slug: "top-250-action-films",
+    badge: "AÇÃO",
+    row: "curated",
+    posters: mhPosters(["tt1392190", "tt0103064", "tt0095016", "tt2911666"]),
+    backdrop: mhBg("tt1392190"),
+  },
+  {
+    id: "top-crime",
+    title: "Top 250 Crime & Noir",
+    subtitle: "Máfia, suspense policial e thrillers criminais",
+    user: "official",
+    slug: "top-250-crime-films",
+    badge: "CRIME",
+    row: "curated",
+    posters: mhPosters(["tt0099685", "tt0114369", "tt0102926", "tt0317248"]),
+    backdrop: mhBg("tt0114369"),
+  },
+  {
+    id: "top-mystery",
+    title: "Top 250 Mistério",
+    subtitle: "Enigmas, reviravoltas e investigações",
+    user: "official",
+    slug: "top-250-mystery-films",
+    badge: "MISTÉRIO",
+    row: "curated",
+    posters: mhPosters(["tt0052357", "tt0209144", "tt1130884", "tt1392214"]),
+    backdrop: mhBg("tt1130884"),
+  },
+  {
+    id: "top-war",
+    title: "Top 250 Guerra",
+    subtitle: "Grandes épicos e dramas de guerra",
+    user: "official",
+    slug: "top-250-war-films",
+    badge: "GUERRA",
+    row: "curated",
+    posters: mhPosters(["tt0078788", "tt0120815", "tt0091251", "tt8579674"]),
+    backdrop: mhBg("tt8579674"),
+  },
+  {
+    id: "top-docs",
+    title: "Top 250 Documentários",
+    subtitle: "Os melhores documentários do cinema",
+    user: "official",
+    slug: "top-250-documentary-films",
+    badge: "DOCS",
+    row: "curated",
+    posters: mhPosters(["tt0110057", "tt0109508", "tt7775622", "tt0085809"]),
+    backdrop: mhBg("tt7775622"),
   },
 ];
 
@@ -1017,7 +1083,15 @@ async function getLetterboxdUserOverview(
     slug: string;
     poster: string;
   }> = [];
-  const lists: Array<{ title: string; user: string; slug: string; previewCount: number }> = [];
+  const lists: Array<{
+    title: string;
+    user: string;
+    slug: string;
+    previewCount: number;
+    posters: string[];
+    backdrop: string;
+    filmSlugs?: string[];
+  }> = [];
   const seenListSlugs = new Set<string>();
   const seenDiary = new Set<string>();
 
@@ -1041,11 +1115,21 @@ async function getLetterboxdUserOverview(
           const liCount = (desc.match(/<li>/gi) || []).length;
           const plusM = desc.match(/\.\.\.plus\s+(\d+)\s+more/i);
           const previewCount = liCount + (plusM ? Number(plusM[1]) : 0);
+          const fSlugs: string[] = [];
+          const fsRe = /letterboxd\.com\/film\/([^/"']+)/gi;
+          let fm: RegExpExecArray | null;
+          while ((fm = fsRe.exec(desc)) !== null && fSlugs.length < 4) {
+            const fs = sanitizeLbToken(fm[1]);
+            if (fs && !fSlugs.includes(fs)) fSlugs.push(fs);
+          }
           lists.push({
             title: decodeHtmlEntities(titleRaw) || ls.replace(/-/g, " "),
             user: lu,
             slug: ls,
             previewCount,
+            posters: [],
+            backdrop: "",
+            filmSlugs: fSlugs,
           });
         }
       }
@@ -1125,9 +1209,128 @@ async function getLetterboxdUserOverview(
     });
   }
 
-  const result = { username, displayName, diary, lists };
+  // Populate 4-poster strip art for user's own RSS lists from cached slugs (best-effort, zero extra subrequests if over budget)
+  const listSlugKeys: string[] = [];
+  for (const l of lists) {
+    for (const s of l.filmSlugs || []) listSlugKeys.push(`lb_slug:${s}`);
+  }
+  const listCache = await storeGetBatch(env, listSlugKeys);
+  const unresolvedListSlugs: string[] = [];
+  for (const l of lists) {
+    for (const s of l.filmSlugs || []) {
+      if (!listCache[`lb_slug:${s}`] && !unresolvedListSlugs.includes(s) && unresolvedListSlugs.length < 12) {
+        unresolvedListSlugs.push(s);
+      }
+    }
+  }
+  for (let i = 0; i < unresolvedListSlugs.length; i += 6) {
+    await Promise.all(
+      unresolvedListSlugs.slice(i, i + 6).map(async (s) => {
+        const r = await resolveFilmSlug(env, s, s.replace(/-/g, " "), "", tmdbApiKey);
+        if (r) listCache[`lb_slug:${s}`] = JSON.stringify(r);
+      }),
+    );
+  }
+  const cleanLists = lists.map((l) => {
+    const posters: string[] = [];
+    let backdrop = "";
+    for (const s of l.filmSlugs || []) {
+      const raw = listCache[`lb_slug:${s}`];
+      if (!raw) continue;
+      try {
+        const m = JSON.parse(raw) as LetterboxdFilmCache;
+        if (m.imdb) {
+          posters.push(`https://images.metahub.space/poster/small/${m.imdb}/img`);
+          if (!backdrop) backdrop = m.backdrop || `https://images.metahub.space/background/medium/${m.imdb}/img`;
+        } else if (m.poster) {
+          posters.push(m.poster);
+          if (!backdrop && m.backdrop) backdrop = m.backdrop;
+        }
+      } catch {
+        // skip
+      }
+    }
+    return {
+      title: l.title,
+      user: l.user,
+      slug: l.slug,
+      previewCount: l.previewCount,
+      posters: posters.slice(0, 4),
+      backdrop,
+    };
+  });
+
+  const result = { username, displayName, diary, lists: cleanLists };
   await storePut(env, cacheKey, JSON.stringify(result), 3600); // 1h cache
   return result;
+}
+
+function parseLetterboxdListInput(raw: string): { user: string; slug: string } | null {
+  const s = (raw || "").trim();
+  if (!s) return null;
+  const full = s.match(/letterboxd\.com\/([^/\s?#]+)\/list\/([^/\s?#]+)/i);
+  if (full) {
+    const user = sanitizeLbToken(full[1]);
+    const slug = sanitizeLbToken(full[2]);
+    return user && slug ? { user, slug } : null;
+  }
+  const cleaned = s.replace(/^@+/, "").replace(/^\/+|\/+$/g, "");
+  const parts = cleaned.split("/").filter(Boolean);
+  if (parts.length === 3 && parts[1].toLowerCase() === "list") {
+    const user = sanitizeLbToken(parts[0]);
+    const slug = sanitizeLbToken(parts[2]);
+    return user && slug ? { user, slug } : null;
+  }
+  if (parts.length === 2) {
+    const user = sanitizeLbToken(parts[0]);
+    const slug = sanitizeLbToken(parts[1]);
+    return user && slug ? { user, slug } : null;
+  }
+  return null;
+}
+
+async function getLetterboxdListInfo(
+  env: Env,
+  user: string,
+  slug: string,
+  tmdbApiKey?: string,
+): Promise<{ title: string; user: string; slug: string; posters: string[]; backdrop: string; count: number }> {
+  const cacheKey = `lb_info_v1:${user}:${slug}`;
+  const cached = await storeGet(env, cacheKey);
+  if (cached) {
+    try {
+      return JSON.parse(cached) as {
+        title: string;
+        user: string;
+        slug: string;
+        posters: string[];
+        backdrop: string;
+        count: number;
+      };
+    } catch {
+      // refetch
+    }
+  }
+  const pageUrl = `https://letterboxd.com/${encodeURIComponent(user)}/list/${encodeURIComponent(slug)}/`;
+  const p1 = await fetchLetterboxdHtmlPage(env, `lb_html_v1:list:${user}:${slug}:lp1`, pageUrl);
+  const top4 = await resolveSliceEntries(env, p1.entries.slice(0, 4), tmdbApiKey);
+  const posters = top4
+    .map((x) => (x.imdb.startsWith("tt") ? `https://images.metahub.space/poster/small/${x.imdb}/img` : x.poster))
+    .filter(Boolean)
+    .slice(0, 4);
+  const backdrop =
+    top4.find((x) => x.backdrop)?.backdrop ||
+    (top4[0]?.imdb.startsWith("tt") ? `https://images.metahub.space/background/medium/${top4[0].imdb}/img` : "");
+  const out = {
+    title: p1.pageTitle || slug.replace(/-/g, " "),
+    user,
+    slug,
+    posters,
+    backdrop,
+    count: p1.entries.length,
+  };
+  await storePut(env, cacheKey, JSON.stringify(out), 21600);
+  return out;
 }
 
 async function getProfileStates(
@@ -1374,6 +1577,10 @@ function renderAll(){
     const addonsListHtml = pAddons.length
       ? pAddons.map((a, ai) => \`<div class="row" style="justify-content:space-between;padding:5px 8px;border-radius:7px;background:#09090d;border:1px solid #23232c;margin-top:6px"><span style="font-size:12px"><b>\${a.name||a.id||'Addon'}</b> \${a.version?'<small style="color:var(--muted)">v'+a.version+'</small>':''}</span><button class="del" style="padding:3px 8px;font-size:11px" onclick="removeProfileAddon(\${p.id},\${ai})">Remover</button></div>\`).join('')
       : \`<small style="color:var(--muted);display:block;margin-top:4px">\${inh ? 'Usando addons da conta Stremio.' : 'Apenas Cinemeta ativo — adicione URLs de addons exclusivos deste perfil abaixo.'}</small>\`;
+    const pLbLists = Array.isArray(ts.savedLbLists) ? ts.savedLbLists : [];
+    const lbListsHtml = pLbLists.length
+      ? pLbLists.map((l, li) => \`<div class="row" style="justify-content:space-between;padding:5px 8px;border-radius:7px;background:#09090d;border:1px solid #23232c;margin-top:6px"><span style="font-size:12px"><b>\${l.t||l.s}</b> <small style="color:#4ade80">@\${l.u}</small></span><button class="del" style="padding:3px 8px;font-size:11px" onclick="removeSavedLbList(\${p.id},\${li})">Remover</button></div>\`).join('')
+      : \`<small style="color:var(--muted);display:block;margin-top:4px">Cole qualquer link de lista pública do Letterboxd (de qualquer pessoa!) para aparecer em <b>Minhas Listas</b> na TV.</small>\`;
     const inhHtml = p.id === 1
       ? \`<small style="color:var(--muted)">Perfil principal: herda os addons da conta Stremio.</small>\`
       : \`<label style="display:inline-flex;align-items:center;gap:8px;margin:0;cursor:pointer;color:var(--txt);font-size:13px"><input type="checkbox" style="width:auto" \${inh?'checked':''} onchange="setInheritAddons(\${p.id}, this.checked)" /> Copiar addons da conta Stremio</label>\`;
@@ -1405,6 +1612,17 @@ function renderAll(){
           <div class="row" style="margin-top:8px">
             <input id="adUrl_\${p.id}" placeholder="https://.../manifest.json ou stremio://..." class="col" style="padding:7px 10px;font-size:13px" />
             <button class="sec" style="padding:7px 12px;font-size:12px" onclick="addProfileAddon(\${p.id})">+ Instalar addon</button>
+          </div>
+        </div>
+        <div class="trakt-box" style="margin-top:10px">
+          <div class="row" style="justify-content:space-between;margin-bottom:4px">
+            <b style="font-size:13px">Listas Salvas do Letterboxd (de qualquer pessoa)</b>
+            <small style="color:#4ade80">● ● ●</small>
+          </div>
+          \${lbListsHtml}
+          <div class="row" style="margin-top:8px">
+            <input id="lbUrl_\${p.id}" placeholder="https://letterboxd.com/usuario/list/nome-da-lista/ ou usuario/slug" class="col" style="padding:7px 10px;font-size:13px" />
+            <button class="ok" style="padding:7px 12px;font-size:12px" onclick="addSavedLbList(\${p.id})">+ Salvar lista</button>
           </div>
         </div>
         <div id="traktBox_\${p.id}" class="trakt-box hidden"></div>
@@ -1551,6 +1769,37 @@ async function removeProfileAddon(pid, idx){
     TRAKT_STATUS[String(pid)] = { ...(TRAKT_STATUS[String(pid)]||{}), profileAddons: r.profileAddons || [] };
     renderAll();
     toast('Addon removido deste perfil.');
+  }catch(e){
+    toast('Erro: '+e.message);
+  }
+}
+
+async function addSavedLbList(pid){
+  const inp = document.getElementById('lbUrl_'+pid);
+  const url = (inp && inp.value || '').trim();
+  if(!url) return toast('Cole a URL de uma lista pública do Letterboxd (ou usuario/slug)!');
+  try{
+    toast('Carregando capa e filmes da lista…');
+    const r = await api('/api/admin/profile/'+pid+'/letterboxd-lists', {method:'POST', body:JSON.stringify({url})});
+    TRAKT_STATUS[String(pid)] = { ...(TRAKT_STATUS[String(pid)]||{}), savedLbLists: r.savedLbLists || [] };
+    if(inp) inp.value = '';
+    renderAll();
+    toast('Lista Letterboxd salva neste perfil! Já vai aparecer em Minhas Listas na TV.');
+  }catch(e){
+    toast('Erro ao salvar lista: '+e.message);
+  }
+}
+
+async function removeSavedLbList(pid, idx){
+  const list = (TRAKT_STATUS[String(pid)] && TRAKT_STATUS[String(pid)].savedLbLists) || [];
+  const item = list[idx];
+  if(!item) return;
+  if(!confirm('Remover a lista "'+(item.t||item.s)+'" deste perfil?')) return;
+  try{
+    const r = await api('/api/admin/profile/'+pid+'/letterboxd-lists', {method:'DELETE', body:JSON.stringify({u:item.u, s:item.s})});
+    TRAKT_STATUS[String(pid)] = { ...(TRAKT_STATUS[String(pid)]||{}), savedLbLists: r.savedLbLists || [] };
+    renderAll();
+    toast('Lista Letterboxd removida.');
   }catch(e){
     toast('Erro: '+e.message);
   }
@@ -1906,6 +2155,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
             libCount?: number;
             inheritAddons?: boolean;
             profileAddons?: Array<{ id?: string; name?: string; version?: string; transportUrl: string }>;
+            savedLbLists?: SavedLbList[];
           }
         > = {};
         for (const p of cfg.profiles) {
@@ -1932,12 +2182,22 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
                   transportUrl: a.transportUrl as string,
                 }))
             : [];
+          let savedLbLists: SavedLbList[] = [];
+          if (st?.prefs?.letterboxdLists) {
+            try {
+              const parsed = JSON.parse(st.prefs.letterboxdLists) as SavedLbList[];
+              if (Array.isArray(parsed)) savedLbLists = parsed;
+            } catch {
+              savedLbLists = [];
+            }
+          }
           traktStatus[String(p.id)] = {
             connected: ok,
             username: ok ? st?.traktUser || "" : "",
             libCount,
             inheritAddons,
             profileAddons,
+            savedLbLists,
           };
         }
         return jsonResponse({ ...cfg, traktStatus });
@@ -2097,6 +2357,58 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         );
         return jsonResponse({ ok: true, profileAddons: summary });
       }
+
+      // Per-profile Saved Letterboxd Lists (from ANY public user): POST/DELETE /api/admin/profile/:id/letterboxd-lists
+      const lbSavedMatch = path.match(/^\/api\/admin\/profile\/([1-6])\/letterboxd-lists$/);
+      if (lbSavedMatch && (request.method === "POST" || request.method === "DELETE")) {
+        const pid = lbSavedMatch[1];
+        const nowSec = Math.floor(Date.now() / 1000);
+        let st: Record<string, unknown> = {};
+        const prevRaw = await storeGet(env, `profile_state:${pid}`);
+        if (prevRaw) {
+          try {
+            st = JSON.parse(prevRaw) as Record<string, unknown>;
+          } catch {
+            st = {};
+          }
+        }
+        const prefs = (st.prefs && typeof st.prefs === "object" ? st.prefs : {}) as Record<string, string>;
+        let cur: SavedLbList[] = [];
+        if (prefs.letterboxdLists) {
+          try {
+            const p = JSON.parse(prefs.letterboxdLists) as SavedLbList[];
+            if (Array.isArray(p)) cur = p;
+          } catch {
+            cur = [];
+          }
+        }
+        if (request.method === "POST") {
+          const body = (await request.json().catch(() => null)) as { url?: string } | null;
+          const parsed = parseLetterboxdListInput(body?.url || "");
+          if (!parsed) return jsonResponse({ error: "Link inválido — cole https://letterboxd.com/usuario/list/nome/ ou usuario/slug" }, 400);
+          const cfg = await getConfig(env);
+          let info: { title: string; user: string; slug: string; posters: string[]; backdrop: string; count: number };
+          try {
+            info = await getLetterboxdListInfo(env, parsed.user, parsed.slug, cfg.tmdbApiKey);
+          } catch (e) {
+            return jsonResponse({ error: `Lista não encontrada ou privada (${e instanceof Error ? e.message : "erro"})` }, 400);
+          }
+          const filtered = cur.filter((x) => !(x.u === info.user && x.s === info.slug));
+          filtered.unshift({ u: info.user, s: info.slug, t: info.title.slice(0, 96), p: info.posters.slice(0, 4), bg: info.backdrop });
+          cur = filtered.slice(0, 24);
+        } else {
+          const body = (await request.json().catch(() => null)) as { u?: string; s?: string } | null;
+          const du = sanitizeLbToken(body?.u || "");
+          const ds = sanitizeLbToken(body?.s || "");
+          cur = cur.filter((x) => !(x.u === du && x.s === ds));
+        }
+        prefs.letterboxdLists = JSON.stringify(cur);
+        st.prefs = prefs;
+        st.lbListsUpdatedAt = nowSec;
+        st.updatedAt = nowSec;
+        await storePut(env, `profile_state:${pid}`, JSON.stringify(st));
+        return jsonResponse({ ok: true, savedLbLists: cur });
+      }
       return jsonResponse({ error: "not_found" }, 404);
     }
 
@@ -2145,6 +2457,22 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       return new Response(JSON.stringify({ lists: LETTERBOXD_FEATURED_LISTS }), {
         headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=3600" },
       });
+    }
+
+    const lbInfoMatch = path.match(/^\/api\/letterboxd\/list-info\/([^/]+)\/([^/]+)$/);
+    if (request.method === "GET" && lbInfoMatch) {
+      const user = sanitizeLbToken(decodeURIComponent(lbInfoMatch[1]));
+      const slug = sanitizeLbToken(decodeURIComponent(lbInfoMatch[2]));
+      if (!user || !slug) return jsonResponse({ error: "invalid_list" }, 400);
+      try {
+        const cfg = await getConfig(env);
+        const info = await getLetterboxdListInfo(env, user, slug, cfg.tmdbApiKey);
+        return new Response(JSON.stringify(info), {
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=1800" },
+        });
+      } catch (e) {
+        return jsonResponse({ error: e instanceof Error ? e.message : "letterboxd_error" }, 404);
+      }
     }
 
     const lbUserMatch = path.match(/^\/api\/letterboxd\/user\/([^/]+)$/);
@@ -2353,7 +2681,16 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         incoming.prefs = inPrefs;
         incoming.addonsUpdatedAt = prevAddonsTs;
       }
-      incoming.updatedAt = Math.max(inTs, prevTraktTs, prevResetTs, prevAddonsTs);
+      // Protect newer Web Panel saved Letterboxd lists from a stale TV push
+      const prevLbTs = typeof prev.lbListsUpdatedAt === "number" ? prev.lbListsUpdatedAt : 0;
+      if (prevLbTs > inTs) {
+        const prevPrefs = (prev.prefs && typeof prev.prefs === "object" ? prev.prefs : {}) as Record<string, string>;
+        const inPrefs = (incoming.prefs && typeof incoming.prefs === "object" ? incoming.prefs : {}) as Record<string, string>;
+        if (prevPrefs.letterboxdLists !== undefined) inPrefs.letterboxdLists = prevPrefs.letterboxdLists;
+        incoming.prefs = inPrefs;
+        incoming.lbListsUpdatedAt = prevLbTs;
+      }
+      incoming.updatedAt = Math.max(inTs, prevTraktTs, prevResetTs, prevAddonsTs, prevLbTs);
       // Skip redundant write if content hasn't changed (ignoring updatedAt)
       const cmpPrev = { ...prev, updatedAt: 0 };
       const cmpNext = { ...incoming, updatedAt: 0 };

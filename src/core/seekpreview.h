@@ -1,5 +1,6 @@
 #ifndef SB_SEEKPREVIEW_H
 #define SB_SEEKPREVIEW_H
+#include <stddef.h>
 #include <stdint.h>
 
 #define SP_WIDTH 192
@@ -13,6 +14,11 @@ typedef int (*SpNeed)(const SpFile *f); /* the memory a picture of it takes, in 
 typedef int (*SpFrame)(SpFile *f, double seconds, unsigned char *rgb);
 typedef void (*SpClose)(SpFile *f);
 typedef const char *(*SpWhy)(void);
+/* CUSTOM_FORK: Native FFmpeg Audio Voice Activity Detection (VAD) for ffsubsync-grade subtitle sync.
+   Extracts 50ms speech-activity energy bins (0..255) across `nwin` windows of length `winLenS` starting at
+   `winStarts[i]`. Returns total valid bins across all windows, or 0 if no audio/unsupported. */
+typedef int (*SpAudioVad)(SpFile *f, const double *winStarts, int nwin, double winLenS, unsigned char *binsOut,
+                          int binsPerWin);
 
 /* CUSTOM_FORK: Balanced budgets for 1080p/4K Debrid MKV/MP4 keyframes */
 #define SP_OPEN_MS 10000
@@ -21,11 +27,15 @@ typedef const char *(*SpWhy)(void);
 #define SP_BUDGET_MS 3500
 #define SP_BUDGET_READS 22
 #define SP_BUDGET_BYTES (10 << 20)
+/* Dedicated bounded budget for Audio-VAD subtitle sync (3 windows x 40s audio ~ 1.5-5 MB) */
+#define SP_AUDIO_MS 20000
+#define SP_AUDIO_READS 110
+#define SP_AUDIO_BYTES (14 << 20)
 /* The free memory (MB) a picture must leave, and what reading the index wants to find */
-#define SP_LEAVE_MB 42
-#define SP_OPEN_MB 52
+#define SP_LEAVE_MB 28
+#define SP_OPEN_MB 36
 /* A queued seek waits for its picture at most this long (s) past its moment, and leaves it on screen this long (ms) */
-#define SP_WAIT_S 3.0
+#define SP_WAIT_S 3.2
 #define SP_SHOW_MS 800
 enum { SP_LIM_NONE, SP_LIM_TIME, SP_LIM_READS, SP_LIM_BYTES };
 /* The limit the read about to be made (the calls-th of this attempt, after `bytes` bytes) would break, in the order
@@ -52,6 +62,9 @@ static inline int sp_memory_ok(int freeMb, int needMb) {
 int seek_preview_available(void);
 unsigned seek_preview(const char *url, double seconds);
 unsigned seek_preview_last_tex(void); /* CUSTOM_FORK: keep last decoded frame visible while decoding next second */
+void seek_preview_status(char *out, size_t cap); /* CUSTOM_FORK: live diagnostic status for Stats for Nerds */
+int seek_preview_audio_vad(const char *url, const double *winStarts, int nwin, double winLenS, unsigned char *binsOut,
+                           int binsPerWin, volatile int *cancel);
 void seek_preview_clear(void);
 /* Whether the seek queued to `seconds`, `late` seconds past its moment, is to wait: its picture is being made or is
    next, or has only just come. */
@@ -74,6 +87,21 @@ static inline unsigned seek_preview(const char *url, double seconds) {
   return 0;
 }
 static inline unsigned seek_preview_last_tex(void) {
+  return 0;
+}
+static inline void seek_preview_status(char *out, size_t cap) {
+  if (out && cap)
+    out[0] = 0;
+}
+static inline int seek_preview_audio_vad(const char *url, const double *winStarts, int nwin, double winLenS,
+                                         unsigned char *binsOut, int binsPerWin, volatile int *cancel) {
+  (void)url;
+  (void)winStarts;
+  (void)nwin;
+  (void)winLenS;
+  (void)binsOut;
+  (void)binsPerWin;
+  (void)cancel;
   return 0;
 }
 static inline void seek_preview_clear(void) {}
