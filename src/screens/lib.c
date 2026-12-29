@@ -913,8 +913,7 @@ static void tl_draw(void) {
             icon_draw("check", bx + 9, y + 12 + 9, 28, WHITE_A(255));
           }
           if (traktrows_available()) {
-            int tkRt =
-                traktrows_rating_of(it->id, !strcmp(it->type, "series") ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+            int tkRt = traktrows_effective_rating(it->id, !strcmp(it->type, "series"), NULL);
             if (tkRt > 0)
               card_trakt_star_badge(x, y, LW, tkRt, 0);
           }

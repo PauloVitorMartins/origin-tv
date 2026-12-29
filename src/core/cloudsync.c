@@ -112,13 +112,14 @@ const char *cloudsync_status_text(void) {
 }
 
 int cloudsync_save_trakt_app(const char *cid, const char *sec) {
-  if (!cid || !*cid || !sec || !*sec)
+  if (!cid || !*cid)
     return 0;
   cJSON *obj = cJSON_CreateObject();
   if (!obj)
     return 0;
   cJSON_AddStringToObject(obj, "trakt_client_id", cid);
-  cJSON_AddStringToObject(obj, "trakt_client_secret", sec);
+  if (sec && *sec)
+    cJSON_AddStringToObject(obj, "trakt_client_secret", sec);
   char *out = cJSON_PrintUnformatted(obj);
   cJSON_Delete(obj);
   if (!out)
@@ -131,17 +132,17 @@ int cloudsync_save_trakt_app(const char *cid, const char *sec) {
 }
 
 /* Write Trakt app credentials delivered privately by the user's Cloudflare Worker:
-   1) Always pass client_id to trakt_key_offer() so Trakt Reviews & Ratings work automatically on all TVs (even for PKCE apps with no client_secret!).
-   2) Also write history-apps.json when client_secret is present for legacy device-code sign-in. */
+   1) Always pass client_id to trakt_key_offer() so Trakt Reviews & Ratings work automatically on all TVs.
+   2) Always write history-apps.json (PKCE apps need only client_id; secret is optional!). */
 static void apply_trakt_credentials(const cJSON *trakt) {
   if (!cJSON_IsObject(trakt))
     return;
   const char *cid = js_str(trakt, "client_id", "");
   const char *sec = js_str(trakt, "client_secret", "");
-  if (*cid)
+  if (*cid) {
     trakt_key_offer(cid, 1);
-  if (*cid && *sec)
     cloudsync_save_trakt_app(cid, sec);
+  }
 }
 
 static unsigned parse_hex_color(const char *s, unsigned fallback) {

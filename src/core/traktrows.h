@@ -25,6 +25,8 @@ void traktrows_rate(const char *type, const char *imdb, int rating, void (*cb)(i
 void traktrows_rate_scoped(const char *imdb, int scope, int season, int episode, int rating,
                            void (*cb)(int ok, void *ud), void *ud);
 int traktrows_rating_of(const char *imdb, int scope, int season, int episode); /* 0 if unrated, 1..10 if rated */
+/* CUSTOM_FORK: Global effective rating: movie rating, or show rating -> fallback to rounded average of rated seasons */
+int traktrows_effective_rating(const char *imdb, int isSeries, int *isAvgOut);
 void traktrows_list_add(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_list_remove(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_list_create(const char *name, const char *privacy, void (*cb)(int ok, const char *slug, void *ud), void *ud);

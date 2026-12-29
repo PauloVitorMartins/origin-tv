@@ -553,5 +553,20 @@
   "Reset progress & removed from Continue Watching!": "Progresso zerado e removido de Continuar Assistindo!",
   "Up next on Trakt": "Próximo episódio no Trakt",
   "Edit mode active — press OK to reset to 00:00, remove from Continue Watching or reset as unwatched": "Modo edição ativo — aperte OK para zerar para 00:00, remover de Continuar Assistindo ou marcar como não visto",
-  "Press OK for details  ·  Hold OK or toggle Edit History to reset progress on Trakt": "Aperte OK para detalhes  ·  Segure OK ou ative Editar histórico para zerar no Trakt"
+  "Press OK for details  ·  Hold OK or toggle Edit History to reset progress on Trakt": "Aperte OK para detalhes  ·  Segure OK ou ative Editar histórico para zerar no Trakt",
+  "1-Tap Direct Trakt QR": "QR Trakt Direto (1 Toque)",
+  "Press OK on Option 2 to generate your live 8-digit activation code on screen.": "Aperte OK na Opção 2 para gerar o código de ativação de 8 dígitos direto na TV.",
+  "Point your phone camera here and tap Authorize on Trakt — no password or admin token needed!": "Aponte a câmera do celular e toque em Autorizar no Trakt — sem senha nem Admin Token!",
+  "Auto-checking Trakt every 5s…": "Verificando Trakt automaticamente a cada 5s…",
+  "1. Scan 1-Tap QR Code on Phone (Recommended)": "1. Escanear QR de 1 Toque no Celular (Recomendado)",
+  "Opens Trakt authorization directly for this profile — no admin token needed, syncs to all TVs": "Abre a autorização do Trakt direto para este perfil — sem token admin, sincroniza em todas as TVs",
+  "Configure Cloud Sync pairing or enter your Trakt Client ID (returns here until Trakt is connected)": "Configure o pareamento Cloud Sync ou insira o Client ID do Trakt (volta aqui até conectar)",
+  "Scan the QR code on the left to authorize Trakt in 1 tap!": "Escaneie o QR Code ao lado para autorizar o Trakt em 1 toque!",
+  "Group episodes": "Juntar episódios",
+  "Sync Trakt": "Sincronizar Trakt",
+  "Grouping consecutive episodes": "Agrupando episódios consecutivos",
+  "Showing every episode individually": "Exibindo cada episódio individualmente",
+  "Season avg": "Média temp.",
+  "Unrated": "Não avaliado",
+  "consecutive episodes": "episódios seguidos"
 }

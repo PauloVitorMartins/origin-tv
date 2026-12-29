@@ -940,8 +940,7 @@ static void draw(void) {
           icon_draw("check", cx + cw - 35.0f, cy + 17.0f, 18.0f, WHITE_A(255));
         }
         if (traktrows_available()) {
-          int tkRt =
-              traktrows_rating_of(it->id, !strcmp(it->type, "series") ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+          int tkRt = traktrows_effective_rating(it->id, !strcmp(it->type, "series"), NULL);
           if (tkRt > 0)
             card_trakt_star_badge(cx, cy, cw, tkRt, 0);
         }

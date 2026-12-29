@@ -1252,16 +1252,13 @@ static void draw(void) {
         snprintf(tmp.id, sizeof tmp.id, "%s", it->imdb);
         snprintf(tmp.type, sizeof tmp.type, "%s", it->isSeries ? "series" : "movie");
         int watched = traktrows_effective_item_watched(&tmp, lib_item_watched(&tmp));
-        int rated = traktrows_rating_of(it->imdb, it->isSeries ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+        int rated = traktrows_effective_rating(it->imdb, it->isSeries, NULL);
         if (watched) {
           gfx_rrect(x + cw - 36.0f, y + 10.0f, 26.0f, 26.0f, 13.0f, RGBA(10, 12, 18, 200));
           icon_draw("check", x + cw - 31.0f, y + 15.0f, 16.0f, RGB(88, 232, 152));
         }
-        if (rated > 0) {
-          float sx = watched ? x + cw - 66.0f : x + cw - 36.0f;
-          gfx_rrect(sx, y + 10.0f, 26.0f, 26.0f, 13.0f, RGBA(10, 12, 18, 200));
-          icon_draw("star", sx + 5.0f, y + 15.0f, 16.0f, WHITE_A(245));
-        }
+        if (rated > 0)
+          card_trakt_star_badge(x, y, cw, rated, 0);
       }
       if (lifted > 0.04f) {
         lglass_rim(x, y, cw, ch, 16.0f, 0.06f * lifted, 0.42f * lifted, 1);

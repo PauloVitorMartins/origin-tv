@@ -4400,7 +4400,7 @@ static void draw(void) {
         if (traktrows_available() && !live_page()) {
           char im[32];
           if (imdb_of(im, sizeof im)[0]) {
-            int rt = traktrows_rating_of(im, is_series() ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+            int rt = traktrows_effective_rating(im, is_series(), NULL);
             if (rt > 0)
               draw_trakt_star_pill(rtl ? px + cdx + 330 - 14 - 66 : px + cdx + 14, py + 14, rt);
           }

@@ -58,20 +58,25 @@ typedef struct {
   int year;
   int season;
   int episode;
+  int groupCount; /* 1 = single watch; >1 = consecutive same-series watches collapsed to latest episode */
 } HistCard;
 
 static struct {
   int filter;    /* 0=All, 1=Movies, 2=Shows */
   int editMode;  /* 1 = Edit History active */
+  int groupEps;  /* 1 = collapse strictly consecutive same-series episodes into 1 card (latest episode) */
   int zone;      /* 0 = control bar, 1 = Continue Watching carousel, 2 = full History grid */
-  int barIdx;    /* 0=All, 1=Movies, 2=Shows, 3=Sync Trakt, 4=Edit toggle, 5=Refresh */
+  int barIdx;    /* 0=All, 1=Movies, 2=Shows, 3=Group episodes, 4=Sync Trakt, 5=Edit toggle, 6=Refresh */
 
   /* Continue Watching carousel (Trakt Master / local fallback) */
   ItemList cw;
   int cwIdx;
   Tween cwX;
 
-  /* Full History grid */
+  /* Raw fetched Trakt history + displayed (optionally grouped) grid */
+  HistCard *raw;
+  int rawN;
+  int rawCap;
   HistCard *items;
   int n;
   int cap;
@@ -145,7 +150,26 @@ static void ensure_cw_visible(int snap) {
     tween_to(&H.cwX, want, 0.28f, GLIDE_EASE);
 }
 
-static HistCard *push_card(void) {
+static HistCard *push_raw_card(void) {
+  if (H.rawN >= HIST_MAX_ITEMS)
+    return NULL;
+  if (H.rawN >= H.rawCap) {
+    int nc = H.rawCap ? H.rawCap * 2 : 64;
+    if (nc > HIST_MAX_ITEMS)
+      nc = HIST_MAX_ITEMS;
+    HistCard *p = realloc(H.raw, (size_t)nc * sizeof(HistCard));
+    if (!p)
+      return NULL;
+    H.raw = p;
+    H.rawCap = nc;
+  }
+  HistCard *c = &H.raw[H.rawN++];
+  memset(c, 0, sizeof *c);
+  c->groupCount = 1;
+  return c;
+}
+
+static HistCard *push_display_card(void) {
   if (H.n >= HIST_MAX_ITEMS)
     return NULL;
   if (H.n >= H.cap) {
@@ -161,6 +185,30 @@ static HistCard *push_card(void) {
   HistCard *c = &H.items[H.n++];
   memset(c, 0, sizeof *c);
   return c;
+}
+
+/* Rebuild H.items from H.raw:
+   - When H.groupEps == 0: 1:1 raw list (each episode individually with Series + Episode ratings)
+   - When H.groupEps == 1: collapses strictly consecutive entries of the SAME series (uninterrupted by a
+     movie or another series) into 1 card keeping ONLY the latest/last watched episode in that streak */
+static void rebuild_display_list(void) {
+  H.n = 0;
+  for (int i = 0; i < H.rawN; i++) {
+    HistCard *dst = push_display_card();
+    if (!dst)
+      break;
+    *dst = H.raw[i];
+    dst->groupCount = 1;
+    if (H.groupEps && !strcmp(dst->type, "series") && dst->season > 0 && dst->episode > 0 && dst->imdb[0]) {
+      while (i + 1 < H.rawN && !strcmp(H.raw[i + 1].type, "series") && H.raw[i + 1].season > 0 &&
+             !strcmp(H.raw[i + 1].imdb, dst->imdb)) {
+        i++;
+        dst->groupCount++;
+      }
+    }
+  }
+  if (H.idx >= H.n)
+    H.idx = H.n > 0 ? H.n - 1 : 0;
 }
 
 static void ensure_visible(int snap) {
@@ -187,6 +235,7 @@ static void ensure_visible(int snap) {
 }
 
 static void load_local_fallback(void) {
+  H.rawN = 0;
   H.n = 0;
   H.hasMore = 0;
   H.loading = 0;
@@ -246,12 +295,12 @@ static void load_local_fallback(void) {
       }
     }
   }
-  for (int i = 0; i < nLoc && H.n < HIST_MAX_ITEMS; i++) {
+  for (int i = 0; i < nLoc && H.rawN < HIST_MAX_ITEMS; i++) {
     const cJSON *lit = rows[i].node;
     const char *id = js_str(lit, "_id", lit->string ? lit->string : "");
     const char *type = js_str(lit, "type", "movie");
     const cJSON *st = js_obj(lit, "state");
-    HistCard *c = push_card();
+    HistCard *c = push_raw_card();
     if (!c)
       break;
     snprintf(c->imdb, sizeof c->imdb, "%s", id);
@@ -271,8 +320,7 @@ static void load_local_fallback(void) {
     }
   }
   free(rows);
-  if (H.idx >= H.n)
-    H.idx = H.n > 0 ? H.n - 1 : 0;
+  rebuild_display_list();
 }
 
 static void on_trakt_page(TraktHistItem *items, int n, int hasMore, void *ud) {
@@ -287,10 +335,10 @@ static void on_trakt_page(TraktHistItem *items, int n, int hasMore, void *ud) {
     return;
   }
   H.usingTrakt = 1;
-  H.hasMore = hasMore && (H.n + n < HIST_MAX_ITEMS);
+  H.hasMore = hasMore && (H.rawN + n < HIST_MAX_ITEMS);
   for (int i = 0; i < n; i++) {
     const TraktHistItem *src = &items[i];
-    HistCard *c = push_card();
+    HistCard *c = push_raw_card();
     if (!c)
       break;
     c->histId = src->histId;
@@ -308,8 +356,7 @@ static void on_trakt_page(TraktHistItem *items, int n, int hasMore, void *ud) {
     snprintf(c->logo, sizeof c->logo, "https://images.metahub.space/logo/medium/%s/img", src->imdb);
   }
   free(items);
-  if (H.idx >= H.n)
-    H.idx = H.n > 0 ? H.n - 1 : 0;
+  rebuild_display_list();
   ensure_visible(0);
 }
 
@@ -318,6 +365,7 @@ static void load_page(int page) {
     reload_cw();
     ensure_cw_visible(1);
     H.reqGen++;
+    H.rawN = 0;
     H.n = 0;
     H.idx = 0;
     H.page = 1;
@@ -450,12 +498,17 @@ static void execute_sheet_action(void) {
   if (H.sheetIdx == 0) {
     /* Remove this specific watch play from Trakt history */
     if (H.usingTrakt && c->histId > 0) {
-      traktrows_remove_history_entry(c->histId, on_edit_done, (void *)(intptr_t)1);
-      if (i + 1 < H.n)
-        memmove(&H.items[i], &H.items[i + 1], (size_t)(H.n - i - 1) * sizeof(HistCard));
-      H.n--;
-      if (H.idx >= H.n && H.n > 0)
-        H.idx = H.n - 1;
+      unsigned long long hid = c->histId;
+      traktrows_remove_history_entry(hid, on_edit_done, (void *)(intptr_t)1);
+      for (int k = 0; k < H.rawN; k++) {
+        if (H.raw[k].histId == hid) {
+          if (k + 1 < H.rawN)
+            memmove(&H.raw[k], &H.raw[k + 1], (size_t)(H.rawN - k - 1) * sizeof(HistCard));
+          H.rawN--;
+          break;
+        }
+      }
+      rebuild_display_list();
     } else {
       clear_local_watched_full(c->imdb);
       load_page(1);
@@ -496,12 +549,14 @@ static void enter(const void *params) {
   H.editMode = 0;
   H.zone = 0;
   H.barIdx = H.filter;
+  H.groupEps = !strcmp(store_get("histGroupEps", "false"), "true");
   unsigned tv = traktrows_watched_version();
-  if (H.n == 0 || H.seenTraktVer != tv || H.usingTrakt != traktrows_available()) {
+  if (H.rawN == 0 || H.seenTraktVer != tv || H.usingTrakt != traktrows_available()) {
     H.seenTraktVer = tv;
     load_page(1);
   } else {
     reload_cw();
+    rebuild_display_list();
   }
 }
 
@@ -533,7 +588,7 @@ static int key(int k) {
     return 1;
   }
 
-  /* Zone 0: Control bar [All | Movies | Shows] [Sync Trakt] [Edit history] [Refresh] */
+  /* Zone 0: Control bar [All | Movies | Shows] [Group episodes] [Sync Trakt] [Edit history] [Refresh] */
   if (H.zone == 0) {
     if (k == K_UP) {
       topnav_focus();
@@ -558,19 +613,11 @@ static int key(int k) {
     }
     if (k == K_LEFT && H.barIdx > 0) {
       H.barIdx--;
-      if (H.barIdx < 3 && H.filter != H.barIdx) {
-        H.filter = H.barIdx;
-        load_page(1);
-      }
       sound_focus();
       return 1;
     }
-    if (k == K_RIGHT && H.barIdx < 5) {
+    if (k == K_RIGHT && H.barIdx < 6) {
       H.barIdx++;
-      if (H.barIdx < 3 && H.filter != H.barIdx) {
-        H.filter = H.barIdx;
-        load_page(1);
-      }
       sound_focus();
       return 1;
     }
@@ -586,10 +633,17 @@ static int key(int k) {
         }
         sound_play(SND_TOGGLE);
       } else if (H.barIdx == 3) {
+        H.groupEps = !H.groupEps;
+        store_set("histGroupEps", H.groupEps ? "true" : "false");
+        rebuild_display_list();
+        ensure_visible(0);
+        sound_play(SND_TOGGLE);
+        toast(H.groupEps ? T("Grouping consecutive episodes") : T("Showing every episode individually"), 2400, NULL);
+      } else if (H.barIdx == 4) {
         sound_play(SND_TOGGLE);
         traktrows_sync_and_reconcile_now();
         load_page(1);
-      } else if (H.barIdx == 4) {
+      } else if (H.barIdx == 5) {
         H.editMode = !H.editMode;
         sound_play(SND_TOGGLE);
         toast(H.editMode ? T("Edit mode on — press OK on any title to remove or reset")
@@ -601,7 +655,7 @@ static int key(int k) {
           else if (H.n > 0)
             H.zone = 2;
         }
-      } else if (H.barIdx == 5) {
+      } else if (H.barIdx == 6) {
         sound_play(SND_TOGGLE);
         load_page(1);
       }
@@ -751,9 +805,11 @@ static void tick(float dt) {
   tween_tick(&H.cwX, dt);
   pill_tick(&H.filtPill, dt);
   orbs_step(&H.orbs, dt, 0, 1.15f, 2.8f);
-  if (H.usingTrakt && H.hasMore && !H.loading && H.n > 0 && H.n < HIST_MAX_ITEMS) {
+  if (H.usingTrakt && H.hasMore && !H.loading && H.rawN > 0 && H.rawN < HIST_MAX_ITEMS) {
     int totalRows = (H.n + HIST_COLS - 1) / HIST_COLS;
-    if (H.zone == 2 && (H.idx / HIST_COLS) >= totalRows - 2 && SDL_GetTicks() - H.lastPageMs >= HIST_COOLDOWN_MS)
+    int nearEnd = (H.zone == 2 && (H.idx / HIST_COLS) >= totalRows - 2);
+    int underfilled = (H.groupEps && H.n < HIST_COLS * 2);
+    if ((nearEnd || underfilled) && SDL_GetTicks() - H.lastPageMs >= HIST_COOLDOWN_MS)
       load_page(H.page + 1);
   }
 }
@@ -766,6 +822,75 @@ static void h_card_foc(int i, int b) { (void)b; topnav_leave(); H.zone = 2; H.id
 static void h_card_act(int i, int b) { (void)b; topnav_leave(); H.zone = 2; H.idx = i; key(K_OK); }
 static void h_sheet_foc(int i, int b) { (void)b; H.sheetIdx = i; }
 static void h_sheet_act(int i, int b) { (void)b; H.sheetIdx = i; execute_sheet_action(); }
+
+static void fmt_star_val(int rt, char *out, size_t cap) {
+  if (rt % 2 == 0)
+    snprintf(out, cap, "%d", rt / 2);
+  else
+    snprintf(out, cap, "%.1f", (float)rt * 0.5f);
+}
+
+/* Minimalist slashed star (star + crisp diagonal slash) indicating unrated item on Trakt */
+static void draw_slashed_star(float sx, float sy, float sz, uint32_t starCol, uint32_t slashCol) {
+  icon_draw("lt_star", sx, sy, sz, starCol);
+  float x0 = sx - 1.5f, y0 = sy + sz + 0.8f;
+  float x1 = sx + sz + 1.5f, y1 = sy - 0.8f;
+  float dx = x1 - x0, dy = y1 - y0;
+  float len = sqrtf(dx * dx + dy * dy);
+  if (len < 1.0f)
+    return;
+  float nx = -dy / len, ny = dx / len;
+  /* Subtle dark backing stroke for crisp legibility over the star */
+  float w0 = 1.65f;
+  float px0[4] = { x0 + nx * w0, x1 + nx * w0, x1 - nx * w0, x0 - nx * w0 };
+  float py0[4] = { y0 + ny * w0, y1 + ny * w0, y1 - ny * w0, y0 - ny * w0 };
+  uint32_t bc[4] = { RGBA(8, 9, 14, 215), RGBA(8, 9, 14, 215), RGBA(8, 9, 14, 215), RGBA(8, 9, 14, 215) };
+  gfx_quad_pts(px0, py0, bc);
+  /* Crisp white diagonal slash */
+  float w1 = 0.90f;
+  float px1[4] = { x0 + nx * w1, x1 + nx * w1, x1 - nx * w1, x0 - nx * w1 };
+  float py1[4] = { y0 + ny * w1, y1 + ny * w1, y1 - ny * w1, y0 - ny * w1 };
+  uint32_t fc[4] = { slashCol, slashCol, slashCol, slashCol };
+  gfx_quad_pts(px1, py1, fc);
+}
+
+/* Right-aligned minimalist frosted-glass rating pill:
+   - rt > 0: [prefix] ★ 4.5
+   - rt == 0 && showUnrated: [prefix] (slashed star) */
+static void draw_hist_rating_pill(float rightX, float y, int rt, const char *prefix, int showUnrated) {
+  if (rt <= 0 && !showUnrated)
+    return;
+  const float bh = 24.0f, iconSz = 12.0f;
+  float prefW = (prefix && *prefix) ? (text_width(prefix, 12, 600, 0) + 4.0f) : 0.0f;
+  if (rt > 0) {
+    char val[12];
+    fmt_star_val(rt, val, sizeof val);
+    float valW = text_width(val, 14, 700, 0);
+    float bw = 8.0f + prefW + iconSz + 4.0f + valW + 9.0f;
+    float bx = rightX - bw;
+    gfx_rrect(bx, y, bw, bh, bh * 0.5f, RGBA(10, 12, 18, 212));
+    gfx_ring(bx, y, bw, bh, bh * 0.5f, 1.0f, WHITE_A(62));
+    float cx = bx + 8.0f;
+    if (prefix && *prefix) {
+      text_draw(prefix, cx, y + (bh - text_line_height(12)) * 0.5f, 12, 600, WHITE_A(170), 0, 0, ALIGN_LEFT);
+      cx += prefW;
+    }
+    icon_draw("lt_star", cx, y + (bh - iconSz) * 0.5f, iconSz, WHITE_A(255));
+    text_draw(val, cx + iconSz + 4.0f, y + (bh - text_line_height(14)) * 0.5f, 14, 700, WHITE_A(250), 0, 0,
+              ALIGN_LEFT);
+  } else {
+    float bw = 9.0f + prefW + iconSz + 9.0f;
+    float bx = rightX - bw;
+    gfx_rrect(bx, y, bw, bh, bh * 0.5f, RGBA(10, 12, 18, 190));
+    gfx_ring(bx, y, bw, bh, bh * 0.5f, 1.0f, WHITE_A(36));
+    float cx = bx + 9.0f;
+    if (prefix && *prefix) {
+      text_draw(prefix, cx, y + (bh - text_line_height(12)) * 0.5f, 12, 600, WHITE_A(148), 0, 0, ALIGN_LEFT);
+      cx += prefW;
+    }
+    draw_slashed_star(cx, y + (bh - iconSz) * 0.5f, iconSz, WHITE_A(118), WHITE_A(222));
+  }
+}
 
 static void draw(void) {
   gfx_rect(0, 0, SB_W, SB_H, RGB(8, 9, 13));
@@ -840,15 +965,40 @@ static void draw(void) {
     else
       snprintf(meta, sizeof meta, "%s   \xc2\xb7   %s", T(!strcmp(cwFc->type, "series") ? "Series" : "Movie"),
                T("Continue Watching"));
-    text_draw(meta, padX, 202.0f, 20, 500, WHITE_A(205), -0.1f, 1120.0f, ALIGN_LEFT);
+    text_draw(meta, padX, 202.0f, 20, 500, WHITE_A(205), -0.1f, 940.0f, ALIGN_LEFT);
+    if (traktrows_available()) {
+      int isSer = !strcmp(cwFc->type, "series");
+      int isAvg = 0;
+      int rt = traktrows_effective_rating(cwFc->id, isSer, &isAvg);
+      float mw = text_width(meta, 20, 500, -0.1f);
+      if (mw > 940.0f)
+        mw = 940.0f;
+      float rx = padX + mw + 22.0f;
+      if (rt > 0) {
+        char rv[12], rb[64];
+        fmt_star_val(rt, rv, sizeof rv);
+        if (isAvg)
+          snprintf(rb, sizeof rb, "%s (%s)", rv, T("Season avg"));
+        else
+          snprintf(rb, sizeof rb, "%s", rv);
+        icon_draw("lt_star", rx, 205.0f, 16.0f, WHITE_A(245));
+        text_draw(rb, rx + 22.0f, 202.0f, 20, 600, WHITE_A(235), 0, 260.0f, ALIGN_LEFT);
+      } else {
+        draw_slashed_star(rx, 205.0f, 16.0f, WHITE_A(125), WHITE_A(220));
+        text_draw(T("Unrated"), rx + 22.0f, 202.0f, 19, 500, WHITE_A(145), 0, 180.0f, ALIGN_LEFT);
+      }
+    }
     const char *hint = H.editMode
                            ? T("Edit mode active — press OK to reset to 00:00, remove from Continue Watching or reset as unwatched")
                            : T("Press OK for details  ·  Hold OK or toggle Edit History to reset progress on Trakt");
     text_draw(hint, padX, 240.0f, 18, 400, H.editMode ? RGB(255, 168, 168) : WHITE_A(148), 0, 1160.0f, ALIGN_LEFT);
   } else if (fc) {
     text_draw(fc->title, padX, 142.0f, 44, 700, WHITE_A(255), -1.0f, 1120.0f, ALIGN_LEFT);
-    char meta[240];
-    if (fc->season > 0 && fc->episode > 0)
+    char meta[260];
+    if (fc->season > 0 && fc->episode > 0 && fc->groupCount > 1)
+      snprintf(meta, sizeof meta, "S%02dE%02d   \xc2\xb7   %d %s   \xc2\xb7   %s %s", fc->season, fc->episode,
+               fc->groupCount, T("consecutive episodes"), T("Watched on"), fc->dateNice[0] ? fc->dateNice : "-");
+    else if (fc->season > 0 && fc->episode > 0)
       snprintf(meta, sizeof meta, "S%02dE%02d%s%s   \xc2\xb7   %s %s", fc->season, fc->episode,
                fc->epTitle[0] ? " · " : "", fc->epTitle, T("Watched on"), fc->dateNice[0] ? fc->dateNice : "-");
     else if (fc->year > 0)
@@ -859,7 +1009,45 @@ static void draw(void) {
       snprintf(meta, sizeof meta, "%s   \xc2\xb7   %s %s",
                T(!strcmp(fc->type, "series") ? "Series" : "Movie"), T("Watched on"),
                fc->dateNice[0] ? fc->dateNice : "-");
-    text_draw(meta, padX, 202.0f, 20, 500, WHITE_A(205), -0.1f, 1120.0f, ALIGN_LEFT);
+    text_draw(meta, padX, 202.0f, 20, 500, WHITE_A(205), -0.1f, 860.0f, ALIGN_LEFT);
+    if (traktrows_available()) {
+      int isSer = !strcmp(fc->type, "series");
+      int isAvg = 0;
+      int showRt = traktrows_effective_rating(fc->imdb, isSer, &isAvg);
+      float mw = text_width(meta, 20, 500, -0.1f);
+      if (mw > 860.0f)
+        mw = 860.0f;
+      float rx = padX + mw + 22.0f;
+      if (showRt > 0) {
+        char rv[12], rb[64];
+        fmt_star_val(showRt, rv, sizeof rv);
+        if (isAvg)
+          snprintf(rb, sizeof rb, "%s (%s)", rv, T("Season avg"));
+        else
+          snprintf(rb, sizeof rb, "%s", rv);
+        icon_draw("lt_star", rx, 205.0f, 16.0f, WHITE_A(245));
+        text_draw(rb, rx + 22.0f, 202.0f, 20, 600, WHITE_A(238), 0, 220.0f, ALIGN_LEFT);
+        rx += 22.0f + fminf(220.0f, text_width(rb, 20, 600, 0)) + 20.0f;
+      } else {
+        draw_slashed_star(rx, 205.0f, 16.0f, WHITE_A(125), WHITE_A(220));
+        const char *ul = T("Unrated");
+        text_draw(ul, rx + 22.0f, 202.0f, 19, 500, WHITE_A(145), 0, 160.0f, ALIGN_LEFT);
+        rx += 22.0f + fminf(160.0f, text_width(ul, 19, 500, 0)) + 20.0f;
+      }
+      if (isSer && fc->season > 0 && fc->episode > 0 && fc->groupCount <= 1) {
+        int epRt = traktrows_rating_of(fc->imdb, TRAKT_SCOPE_EPISODE, fc->season, fc->episode);
+        text_draw("Ep", rx, 203.0f, 17, 600, WHITE_A(155), 0, 40.0f, ALIGN_LEFT);
+        rx += text_width("Ep", 17, 600, 0) + 7.0f;
+        if (epRt > 0) {
+          char erv[12];
+          fmt_star_val(epRt, erv, sizeof erv);
+          icon_draw("lt_star", rx, 205.0f, 15.0f, WHITE_A(245));
+          text_draw(erv, rx + 20.0f, 202.0f, 19, 600, WHITE_A(238), 0, 60.0f, ALIGN_LEFT);
+        } else {
+          draw_slashed_star(rx, 205.0f, 15.0f, WHITE_A(125), WHITE_A(220));
+        }
+      }
+    }
     const char *hint = H.editMode ? T("Edit mode active — press OK on any title to remove or reset as unwatched")
                                   : T("Press OK for details  ·  Hold OK or toggle Edit History to remove from Trakt");
     text_draw(hint, padX, 240.0f, 18, 400, H.editMode ? RGB(255, 168, 168) : WHITE_A(148), 0, 1080.0f, ALIGN_LEFT);
@@ -906,42 +1094,59 @@ static void draw(void) {
   }
 
   const char *refLbl = T("Refresh");
-  float refW = text_width(refLbl, 18, 600, 0) + 40.0f;
+  float refW = text_width(refLbl, 17, 600, 0) + 34.0f;
   float refX = SB_W - padX - refW;
-  int refF = bFoc && H.barIdx == 5;
+  int refF = bFoc && H.barIdx == 6;
   if (refF)
     gfx_rrect(refX, barY, refW, barH, barH * 0.5f, WHITE_A(248));
   else
     lglass_shell(refX, barY, refW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
-  text_draw(refLbl, refX + refW * 0.5f, barY + (barH - text_line_height(18)) * 0.5f, 18, 600,
+  text_draw(refLbl, refX + refW * 0.5f, barY + (barH - text_line_height(17)) * 0.5f, 17, 600,
             refF ? RGB(10, 11, 16) : WHITE_A(225), 0, refW - 14.0f, ALIGN_CENTER);
-  hit_add(refX, barY, refW, barH, h_bar_foc, h_bar_act, 5, 0);
+  hit_add(refX, barY, refW, barH, h_bar_foc, h_bar_act, 6, 0);
 
   const char *edLbl = H.editMode ? T("Done editing") : T("Edit history");
-  float edW = text_width(edLbl, 18, 600, 0) + 44.0f;
-  float edX = refX - 12.0f - edW;
-  int edF = bFoc && H.barIdx == 4;
+  float edW = text_width(edLbl, 17, 600, 0) + 36.0f;
+  float edX = refX - 10.0f - edW;
+  int edF = bFoc && H.barIdx == 5;
   if (edF)
     gfx_rrect(edX, barY, edW, barH, barH * 0.5f, WHITE_A(248));
   else if (H.editMode)
     gfx_rrect(edX, barY, edW, barH, barH * 0.5f, RGBA(210, 58, 58, 220));
   else
     lglass_shell(edX, barY, edW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
-  text_draw(edLbl, edX + edW * 0.5f, barY + (barH - text_line_height(18)) * 0.5f, 18, 600,
+  text_draw(edLbl, edX + edW * 0.5f, barY + (barH - text_line_height(17)) * 0.5f, 17, 600,
             edF ? RGB(10, 11, 16) : WHITE_A(242), 0, edW - 14.0f, ALIGN_CENTER);
-  hit_add(edX, barY, edW, barH, h_bar_foc, h_bar_act, 4, 0);
+  hit_add(edX, barY, edW, barH, h_bar_foc, h_bar_act, 5, 0);
 
-  const char *syLbl = T("Sync with Trakt history");
-  float syW = text_width(syLbl, 18, 600, 0) + 44.0f;
-  float syX = edX - 12.0f - syW;
-  int syF = bFoc && H.barIdx == 3;
+  const char *syLbl = T("Sync Trakt");
+  float syW = text_width(syLbl, 17, 600, 0) + 36.0f;
+  float syX = edX - 10.0f - syW;
+  int syF = bFoc && H.barIdx == 4;
   if (syF)
     gfx_rrect(syX, barY, syW, barH, barH * 0.5f, WHITE_A(248));
   else
     lglass_shell(syX, barY, syW, barH, barH * 0.5f, RGBA(22, 42, 74, 175), 0.92f);
-  text_draw(syLbl, syX + syW * 0.5f, barY + (barH - text_line_height(18)) * 0.5f, 18, 600,
+  text_draw(syLbl, syX + syW * 0.5f, barY + (barH - text_line_height(17)) * 0.5f, 17, 600,
             syF ? RGB(10, 11, 16) : RGB(192, 222, 255), 0, syW - 14.0f, ALIGN_CENTER);
-  hit_add(syX, barY, syW, barH, h_bar_foc, h_bar_act, 3, 0);
+  hit_add(syX, barY, syW, barH, h_bar_foc, h_bar_act, 4, 0);
+
+  char gpLbl[64];
+  snprintf(gpLbl, sizeof gpLbl, "%s%s", H.groupEps ? "\xe2\x9c\x93  " : "", T("Group episodes"));
+  float gpW = text_width(gpLbl, 17, 600, 0) + 38.0f;
+  float gpX = syX - 10.0f - gpW;
+  int gpF = bFoc && H.barIdx == 3;
+  if (gpF)
+    gfx_rrect(gpX, barY, gpW, barH, barH * 0.5f, WHITE_A(248));
+  else if (H.groupEps)
+    lglass_shell(gpX, barY, gpW, barH, barH * 0.5f, RGBA(38, 92, 68, 200), 0.95f);
+  else
+    lglass_shell(gpX, barY, gpW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
+  if (!gpF && H.groupEps)
+    gfx_ring(gpX, barY, gpW, barH, barH * 0.5f, 1.2f, RGBA(120, 235, 176, 150));
+  text_draw(gpLbl, gpX + gpW * 0.5f, barY + (barH - text_line_height(17)) * 0.5f, 17, 600,
+            gpF ? RGB(10, 11, 16) : H.groupEps ? RGB(186, 250, 214) : WHITE_A(228), 0, gpW - 14.0f, ALIGN_CENTER);
+  hit_add(gpX, barY, gpW, barH, h_bar_foc, h_bar_act, 3, 0);
 
   /* Hairline divider */
   float divY = 378.0f;
@@ -1006,6 +1211,12 @@ static void draw(void) {
             gfx_rrect(x + CW_CARD_W - 38.0f, rowY + 10.0f, 28.0f, 28.0f, 14.0f, RGBA(210, 52, 52, 230));
             text_draw("\xc3\x97", x + CW_CARD_W - 24.0f, rowY + 10.0f + (28.0f - text_line_height(18)) * 0.5f, 18,
                       700, WHITE_A(255), 0, 24.0f, ALIGN_CENTER);
+          }
+          if (traktrows_available()) {
+            int cwSer = !strcmp(it->type, "series");
+            int cwRt = traktrows_effective_rating(it->id, cwSer, NULL);
+            float rRight = H.editMode ? (x + CW_CARD_W - 44.0f) : (x + CW_CARD_W - 12.0f);
+            draw_hist_rating_pill(rRight, rowY + 12.0f, cwRt, NULL, 1);
           }
           text_draw(it->name, x + 14.0f, rowY + CW_CARD_H - 46.0f, 18, 700, WHITE_A(248), -0.2f, CW_CARD_W - 28.0f,
                     ALIGN_LEFT);
@@ -1094,6 +1305,19 @@ static void draw(void) {
           gfx_rrect(x + cw - 38.0f, y + 10.0f, 28.0f, 28.0f, 14.0f, RGBA(210, 52, 52, 230));
           text_draw("\xc3\x97", x + cw - 24.0f, y + 10.0f + (28.0f - text_line_height(18)) * 0.5f, 18, 700,
                     WHITE_A(255), 0, 24.0f, ALIGN_CENTER);
+        }
+        if (traktrows_available()) {
+          int isSer = !strcmp(it->type, "series");
+          int showRt = traktrows_effective_rating(it->imdb, isSer, NULL);
+          float rRight = x + cw - 12.0f;
+          float rTop = H.editMode ? (y + 44.0f) : (y + 12.0f);
+          /* Series/Season-Avg (or Movie) rating pill — slashed star when unrated */
+          draw_hist_rating_pill(rRight, rTop, showRt, NULL, 1);
+          /* For individual ungrouped episodes, also show Episode rating pill below (slashed star when unrated) */
+          if (isSer && it->season > 0 && it->episode > 0 && it->groupCount <= 1) {
+            int epRt = traktrows_rating_of(it->imdb, TRAKT_SCOPE_EPISODE, it->season, it->episode);
+            draw_hist_rating_pill(rRight, rTop + 28.0f, epRt, "Ep", 1);
+          }
         }
         if (it->dateNice[0]) {
           char shortDate[16];

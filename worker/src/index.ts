@@ -1035,6 +1035,20 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       );
     }
 
+    // 1-Click Mobile QR redirect to Trakt PKCE OAuth (no ADMIN_TOKEN needed on phone!)
+    const qMatch = path.match(/^\/q\/([A-Za-z0-9_-]{6,24})$/);
+    if (request.method === "GET" && qMatch) {
+      const qRaw = await storeGet(env, `qtrakt:${qMatch[1]}`);
+      if (!qRaw) {
+        return new Response(
+          `<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#09090b;color:#f4f4f7;font:16px/1.5 system-ui;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center"><div style="max-width:420px"><h2>Link expirado</h2><p style="color:#9898a6">Volte para a TV e aperte OK para gerar um novo QR Code.</p></div></body></html>`,
+          { status: 410, headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
+      const qd = JSON.parse(qRaw) as { authUrl: string };
+      return Response.redirect(qd.authUrl, 302);
+    }
+
     // Trakt PKCE OAuth Callback: GET /api/trakt/callback?code=...&state=...
     if (request.method === "GET" && path === "/api/trakt/callback") {
       const code = url.searchParams.get("code") || "";
@@ -1117,6 +1131,13 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       st.traktUpdatedAt = nowSec;
       st.updatedAt = nowSec;
       await storePut(env, `profile_state:${pkce.pid}`, JSON.stringify(st));
+      if ((pkce as { fromTv?: boolean }).fromTv) {
+        const safeUser = username ? `@${username.replace(/[<>&"]/g, "")}` : `Perfil ${pkce.pid}`;
+        return new Response(
+          `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CinePaulo · Trakt Conectado</title></head><body style="margin:0;background:radial-gradient(circle at 50% 0%,#171a26 0%,#09090b 65%);color:#f4f4f7;font:16px/1.5 -apple-system,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center"><div style="max-width:420px;background:#111219;border:1px solid rgba(255,255,255,.14);border-radius:24px;padding:34px 26px"><div style="width:64px;height:64px;border-radius:32px;background:#10b981;color:#052e16;font-size:32px;font-weight:800;display:flex;align-items:center;justify-content:center;margin:0 auto 18px">✓</div><h1 style="margin:0 0 8px;font-size:24px">Trakt conectado!</h1><p style="margin:0 0 14px;color:#a7f3d0;font-weight:600">${safeUser}</p><p style="margin:0;color:#9898a6;font-size:15px">Pode voltar para a TV — o <b>CinePaulo</b> vai liberar automaticamente em poucos segundos e sincronizar todo o seu histórico.</p></div></body></html>`,
+          { headers: { "content-type": "text/html; charset=utf-8" } },
+        );
+      }
       return Response.redirect(`${url.origin}/?trakt=ok&u=${encodeURIComponent(username)}`, 302);
     }
 
@@ -1380,6 +1401,32 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         JSON.stringify({ cat, page, limit, total: all.length, hasMore: (page + 1) * limit < all.length, items: slice }),
         { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=1800" } },
       );
+    }
+
+    // TV-initiated 1-Click Trakt PKCE Quick-Link: POST /api/profile/:id/trakt/quick-link
+    const qlMatch = path.match(/^\/api\/profile\/([1-6])\/trakt\/quick-link$/);
+    if (qlMatch && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = qlMatch[1];
+      const cfg = await getConfig(env);
+      if (!cfg.trakt?.client_id) {
+        return jsonResponse({ error: "trakt_client_id_missing" }, 400);
+      }
+      const verifier = randomVerifier();
+      const challenge = await pkceChallenge(verifier);
+      const state = randomToken().slice(0, 24);
+      const shortCode = randomToken().slice(0, 10);
+      const redirectUri = `${url.origin}/api/trakt/callback`;
+      await storePut(env, `pkce:${state}`, JSON.stringify({ pid, verifier, redirectUri, fromTv: true }), 600);
+      const authUrl =
+        `https://auth.trakt.tv/oauth/authorize?response_type=code` +
+        `&client_id=${encodeURIComponent(cfg.trakt.client_id)}` +
+        `&redirect_uri=${encodeURIComponent(redirectUri)}` +
+        `&state=${encodeURIComponent(state)}` +
+        `&code_challenge=${encodeURIComponent(challenge)}` +
+        `&code_challenge_method=S256`;
+      await storePut(env, `qtrakt:${shortCode}`, JSON.stringify({ authUrl, pid }), 600);
+      return jsonResponse({ url: `${url.origin}/q/${shortCode}`, expiresIn: 600 });
     }
 
     // Bidirectional TV -> Cloud Sync profile metadata edit: PUT /api/profile/:id/meta

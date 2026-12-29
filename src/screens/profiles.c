@@ -1510,10 +1510,21 @@ static void disc(float x, float y, float D, unsigned color, const char *name, co
   float s = 1.0f + 0.095f * foc, cx = x + D / 2, cy = y + liftY + D / 2;
   float r = isCirc ? (D * 0.5f) : (D * 0.21f);
   gfx_scale_push(s, s, cx, cy);
-  /* Soft grounded elevation shadow shifting down as the card floats toward the viewer */
-  gfx_shadow(x, y + liftY + 16.0f + 18.0f * foc, D, D, r, 22.0f + 34.0f * foc, BLACK_A((int)(105 + 100 * foc)));
-  if (foc > 0.04f)
-    gfx_shadow(x, y + liftY, D, D, r, 26.0f, WHITE_A((int)(28.0f * foc * foc)));
+  /* CUSTOM_FORK: Pure circular radial shadow for circular avatars (zero square blur corners!) */
+  if (isCirc) {
+    float shR = D * (0.58f + 0.12f * foc);
+    float shY = cy + 14.0f + 16.0f * foc;
+    gfx_alpha_tex(gfx_radial_tex(), cx - shR, shY - shR, shR * 2.0f, shR * 2.0f, BLACK_A((int)(128 + 92 * foc)));
+    if (foc > 0.04f) {
+      float glR = D * 0.66f;
+      gfx_alpha_tex(gfx_radial_tex(), cx - glR, cy - glR, glR * 2.0f, glR * 2.0f, WHITE_A((int)(32.0f * foc * foc)));
+    }
+  } else {
+    /* Soft grounded elevation shadow shifting down as the card floats toward the viewer */
+    gfx_shadow(x, y + liftY + 16.0f + 18.0f * foc, D, D, r, 22.0f + 34.0f * foc, BLACK_A((int)(105 + 100 * foc)));
+    if (foc > 0.04f)
+      gfx_shadow(x, y + liftY, D, D, r, 26.0f, WHITE_A((int)(28.0f * foc * foc)));
+  }
 
   int reqD = (int)(D + 0.5f);
   GLuint tex = av && *av && reqD > 0 ? img_get_shaped(av, reqD, reqD, r, 1) : 0;
@@ -1537,10 +1548,14 @@ static void disc(float x, float y, float D, unsigned color, const char *name, co
     text_draw(ini, cx, cy - text_line_height(px) / 2, px, 600, WHITE_A(255), 0, 0, ALIGN_CENTER);
   }
   /* Gentle neutral recession on unfocused tiles (preserves natural artwork & skin tones) */
-  if (foc < 0.99f)
-    gfx_rrect(x, y + liftY, D, D, r, BLACK_A((int)(78.0f * (1.0f - foc))));
-  /* Subtle Liquid Glass top-edge specular light + delicate hairline rim */
-  if (foc > 0.04f) {
+  if (foc < 0.99f) {
+    if (isCirc)
+      gfx_circle(cx, cy, r, BLACK_A((int)(78.0f * (1.0f - foc))));
+    else
+      gfx_rrect(x, y + liftY, D, D, r, BLACK_A((int)(78.0f * (1.0f - foc))));
+  }
+  /* Subtle Liquid Glass top-edge specular light (squircle cards only — keeps circular avatars 100% round) */
+  if (foc > 0.04f && !isCirc) {
     lglass_light(0.24f + 0.10f * sinf((float)app_now() * 0.9f));
     lglass_rim(x, y + liftY, D, D, r, 0.06f * foc, 0.45f * foc, 1);
     gfx_rrect_v(x, y + liftY, D, D * 0.42f, r, WHITE_A((int)(20.0f * foc)), WHITE_A(0));

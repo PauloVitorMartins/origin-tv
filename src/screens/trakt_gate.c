@@ -1,13 +1,16 @@
-/* CUSTOM_FORK: Mandatory Per-Profile Trakt Onboarding Overlay (Apple tvOS Liquid Glass + QR Codes) */
+/* CUSTOM_FORK: Mandatory Per-Profile Trakt Onboarding Overlay (Apple tvOS Liquid Glass + 1-Click QR & PKCE Device Flow) */
 #include "screens/trakt_gate.h"
 #include "core/app.h"
 #include "core/cloudsync.h"
 #include "core/history.h"
 #include "core/hit.h"
 #include "core/i18n.h"
+#include "core/json.h"
 #include "core/keys.h"
 #include "core/kidslock.h"
+#include "core/net.h"
 #include "core/prof.h"
+#include "core/store.h"
 #include "core/stremio.h"
 #include "core/traktrows.h"
 #include "screens/board.h"
@@ -31,10 +34,14 @@
 static struct {
   int open;
   int idx;
-  int allowSettingsBypass; /* temporary bypass while user opens Settings to pair Cloud Sync or Trakt keys */
+  int inSettingsOrQr; /* ONLY allows staying closed while actively inside SCR_SET or qrcard overlay — ZERO bypass! */
   int checkedProf;
   double openAt;
   double lastAutoPull;
+  char quickUrl[320];
+  int quickProf;
+  int quickBusy;
+  unsigned quickGen;
   Orbs orbs;
 } TG;
 
@@ -53,15 +60,56 @@ void trakt_gate_close(void) {
 }
 
 void trakt_gate_reset_for_profile(void) {
-  TG.allowSettingsBypass = 0;
+  TG.inSettingsOrQr = 0;
   TG.checkedProf = -1;
+  TG.quickUrl[0] = 0;
+  TG.quickProf = 0;
+  TG.quickGen++;
+}
+
+static void on_quick_link(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  TG.quickBusy = 0;
+  if (gen != TG.quickGen || st != 200 || !body)
+    return;
+  cJSON *j = net_json(body);
+  const char *u = js_str(j, "url", "");
+  if (u && *u)
+    snprintf(TG.quickUrl, sizeof TG.quickUrl, "%s", u);
+  net_json_free(j);
+}
+
+static void request_quick_link(void) {
+  if (!cloudsync_connected())
+    return;
+  int cur = prof_current();
+  if (cur < 1 || cur > 6)
+    cur = 1;
+  if (TG.quickBusy && TG.quickProf == cur)
+    return;
+  TG.quickBusy = 1;
+  TG.quickProf = cur;
+  TG.quickUrl[0] = 0;
+  TG.quickGen++;
+  char base[320], url[420], hdr[384];
+  cloudsync_base_url(base, sizeof base);
+  snprintf(url, sizeof url, "%s/api/profile/%d/trakt/quick-link", base, cur);
+  snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\nContent-Type: application/json",
+           store_get("cloudSyncToken", ""));
+  if (!net_send("POST", url, hdr, "{}", 2, 12000, on_quick_link, (void *)(uintptr_t)TG.quickGen))
+    TG.quickBusy = 0;
 }
 
 static void on_trakt_connected_cb(void) {
   if (traktrows_available()) {
+    TG.inSettingsOrQr = 0;
     trakt_gate_close();
+    if (cloudsync_connected() && prof_current() > 0)
+      cloudsync_push_profile_now(prof_current());
     traktrows_sync_and_reconcile_now();
     app_refresh_boards();
+    topnav_relayout();
     toast(T("Trakt connected! Syncing profile history\xe2\x80\xa6"), 3000, NULL);
   }
 }
@@ -73,25 +121,32 @@ void trakt_gate_open(void) {
   TG.idx = cloudsync_connected() ? 0 : (history_registered(HISTORY_TRAKT) ? 1 : 0);
   TG.openAt = app_now();
   TG.lastAutoPull = app_now();
-  TG.allowSettingsBypass = 0;
+  TG.inSettingsOrQr = 0;
   memset(&TG.orbs, 0, sizeof TG.orbs);
   app_overlay = &overlay;
   topnav_leave();
+  if (cloudsync_connected() && (!TG.quickUrl[0] || TG.quickProf != prof_current()))
+    request_quick_link();
 }
 
 void trakt_gate_maybe_open(void) {
-  if (TG.open || TG.allowSettingsBypass)
+  if (TG.open)
     return;
-  if (!sb_signed_in() || device_kids_active() || traktrows_available())
+  if (!sb_signed_in() || device_kids_active() || traktrows_available()) {
+    TG.inSettingsOrQr = 0;
+    return;
+  }
+  /* Allow staying inside Settings or an active overlay (like Trakt 8-digit QR Card or Profile Picker),
+     but the INSTANT the user exits Settings/overlay without connecting Trakt, re-lock immediately (ZERO bypass!). */
+  if (SCR == SCR_LOGIN || SCR == SCR_SET)
     return;
   if (app_overlay || profiles_is_open())
     return;
-  if (SCR == SCR_LOGIN || SCR == SCR_SET)
-    return;
+  TG.inSettingsOrQr = 0;
+
   int cur = prof_current();
   if (cur <= 0 && prof_count() > 0)
     return;
-  /* Give Cloud Sync a brief grace window on fresh boot before showing the gate */
   if (TG.checkedProf != cur) {
     TG.checkedProf = cur;
     if (cloudsync_connected())
@@ -103,20 +158,21 @@ void trakt_gate_maybe_open(void) {
 static void activate_opt(int i) {
   sound_play(SND_TOGGLE);
   if (i == 0) {
-    /* Web Panel 1-click sync check */
+    /* 1-Click Mobile QR (refreshes quick-link + checks Cloud Sync) */
     if (cloudsync_connected()) {
+      request_quick_link();
       cloudsync_pull_now(1);
-      toast(T("Checking Web Panel for Trakt connection\xe2\x80\xa6"), 2600, NULL);
+      toast(T("Scan the QR code on the left to authorize Trakt in 1 tap!"), 3200, NULL);
     } else {
-      TG.allowSettingsBypass = 1;
+      TG.inSettingsOrQr = 1;
       trakt_gate_close();
       app_go(SCR_SET, NULL, 1);
       toast(T("Open Trakt & Cloud Sync to pair your 6-digit code"), 3400, NULL);
     }
   } else if (i == 1) {
-    /* Direct TV Device Flow (trakt.tv/activate + QR code) */
+    /* Direct TV PKCE Device Flow (trakt.tv/activate + live 8-digit code + QR!) */
     if (history_registered(HISTORY_TRAKT)) {
-      TG.allowSettingsBypass = 1;
+      TG.inSettingsOrQr = 1;
       trakt_gate_close();
       history_connect(HISTORY_TRAKT, on_trakt_connected_cb);
     } else {
@@ -132,8 +188,8 @@ static void activate_opt(int i) {
       toast(T("Still waiting for Trakt — connect on your phone and press Check again"), 3000, NULL);
     }
   } else if (i == 3) {
-    /* Open Settings to configure Cloud Sync / Trakt API keys */
-    TG.allowSettingsBypass = 1;
+    /* Open Settings to configure Cloud Sync / Trakt API keys (returns to Gate if still unconnected!) */
+    TG.inSettingsOrQr = 1;
     trakt_gate_close();
     app_go(SCR_SET, NULL, 1);
   } else if (i == 4) {
@@ -161,7 +217,7 @@ static int key(int k) {
     return 1;
   }
   if (k == K_BACK) {
-    /* Mandatory Trakt per profile: Back jumps to Profile Switcher instead of entering un-synced */
+    /* Mandatory Trakt per profile: Back jumps to Profile Switcher instead of bypassing */
     sound_play(SND_TAB);
     trakt_gate_close();
     profiles_open(PF_SWITCH);
@@ -180,9 +236,9 @@ static void tick(float dt) {
     on_trakt_connected_cb();
     return;
   }
-  /* Auto-check Cloud Sync every 12 seconds so connecting from phone closes the gate automatically! */
+  /* Auto-check Cloud Sync every 5 seconds so authorizing on phone unlocks the TV almost instantly! */
   double now = app_now();
-  if (cloudsync_connected() && now - TG.lastAutoPull >= 12.0) {
+  if (cloudsync_connected() && now - TG.lastAutoPull >= 5.0) {
     TG.lastAutoPull = now;
     cloudsync_pull_now(0);
   }
@@ -207,7 +263,6 @@ static void draw(void) {
   gfx_shadow(mx, my + 24.0f, mw, mh, 32.0f, 74.0f, BLACK_A(215));
   lglass_shell(mx, my, mw, mh, 32.0f, RGBA(14, 15, 22, 232), 1.0f);
 
-  /* Header */
   const char *pnm = prof_name();
   char title[128];
   if (pnm && *pnm)
@@ -221,20 +276,24 @@ static void draw(void) {
   text_draw(T("Trakt keeps each profile's watch history, Continue Watching, ratings and lists 100% separate and synced across all TVs."),
             mx + 64.0f, my + 128.0f, 19, 400, WHITE_A(168), 0, mw - 128.0f, ALIGN_LEFT);
 
-  /* Hairline divider */
   gfx_rrect(mx + 64.0f, my + 174.0f, mw - 128.0f, 1.0f, 0, WHITE_A(26));
 
-  /* Left column: Dynamic QR Code Card */
+  /* Left column: Dynamic 1-Click QR Code Card */
   float qrColX = mx + 64.0f, qrColY = my + 206.0f, qrColW = 470.0f, qrColH = 532.0f;
   lglass_shell(qrColX, qrColY, qrColW, qrColH, 24.0f, RGBA(19, 21, 32, 210), 0.95f);
 
   char panelUrl[320];
   cloudsync_base_url(panelUrl, sizeof panelUrl);
-  const char *qrUrl = (TG.idx == 1) ? "https://trakt.tv/activate" : panelUrl;
-  const char *qrTitle = (TG.idx == 1) ? T("Activate on trakt.tv/activate") : T("Connect via CinePaulo Web Panel");
+  const char *qrUrl = (TG.idx == 1) ? "https://auth.trakt.tv/activate"
+                                    : (TG.quickUrl[0] ? TG.quickUrl : panelUrl);
+  const char *qrTitle = (TG.idx == 1) ? T("Activate on trakt.tv/activate")
+                        : TG.quickUrl[0] ? T("1-Tap Direct Trakt QR")
+                                         : T("Connect via CinePaulo Web Panel");
   const char *qrDesc = (TG.idx == 1)
-                           ? T("Press OK on 'Connect via TV Code' to generate your 8-digit activation code, then scan here.")
-                           : T("Scan with your phone, open your profile card and tap 'Connect Trakt' (1 click via PKCE).");
+                           ? T("Press OK on Option 2 to generate your live 8-digit activation code on screen.")
+                           : TG.quickUrl[0]
+                                 ? T("Point your phone camera here and tap Authorize on Trakt — no password or admin token needed!")
+                                 : T("Scan with your phone, open your profile card and tap 'Connect Trakt' (1 click via PKCE).");
 
   float qrSz = 264.0f;
   float qrX = qrColX + (qrColW - qrSz) * 0.5f;
@@ -246,7 +305,7 @@ static void draw(void) {
   text_draw_wrapped(qrDesc, qrColX + qrColW * 0.5f, qrY + qrSz + 60.0f, qrColW - 56.0f, 4, 16, 400, WHITE_A(162), 0,
                     ALIGN_CENTER, 24.0f);
 
-  const char *autoHint = cloudsync_connected() ? T("Auto-checking Cloud Sync every 12s\xe2\x80\xa6")
+  const char *autoHint = cloudsync_connected() ? T("Auto-checking Trakt every 5s\xe2\x80\xa6")
                                                : T("Tip: Pair Cloud Sync so all TVs receive Trakt automatically");
   text_draw(autoHint, qrColX + qrColW * 0.5f, qrColY + qrColH - 42.0f, 14, 600, RGB(144, 214, 178), 0, qrColW - 40.0f,
             ALIGN_CENTER);
@@ -261,19 +320,19 @@ static void draw(void) {
   int cs = cloudsync_connected();
 
   const char *lbls[TG_OPTS] = {
-    cs ? T("1. Connect in 1 click via Web Panel (Recommended)") : T("1. Pair Cloud Sync Web Panel (Recommended)"),
+    cs ? T("1. Scan 1-Tap QR Code on Phone (Recommended)") : T("1. Pair Cloud Sync Web Panel (Recommended)"),
     T("2. Connect directly on TV (QR + 8-digit code)"),
     T("3. I already connected — Sync & enter now"),
     T("4. Open Settings (Cloud Sync / Trakt API keys)"),
     T("5. Switch to another profile")
   };
   const char *subs[TG_OPTS] = {
-    cs ? T("Scan the QR code on the left, connect this profile on your phone, then press OK here")
+    cs ? T("Opens Trakt authorization directly for this profile — no admin token needed, syncs to all TVs")
        : T("Enter your 6-digit Web Panel code so profiles, avatars & Trakt sync automatically"),
     reg ? T("Generates a live trakt.tv/activate code and QR directly on your TV screen")
         : T("Requires Trakt Client ID configured in Web Panel or Settings first"),
     T("Checks Cloud Sync immediately and loads this profile's Trakt history"),
-    T("Configure Cloud Sync pairing or enter your Trakt Client ID manually"),
+    T("Configure Cloud Sync pairing or enter your Trakt Client ID (returns here until Trakt is connected)"),
     T("Return to 'Who's watching?' to choose a profile that already has Trakt")
   };
   const char *ics[TG_OPTS] = { "lt_star", "play", "refresh", "nav_set", "ph_back" };

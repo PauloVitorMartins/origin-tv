@@ -61,11 +61,16 @@ static int registration_file(int service, char *client, char *secret) {
   cJSON *j = cJSON_Parse(buf);
   const char *id = js_str(j, service == HISTORY_TRAKT ? "trakt_client_id" : "simkl_client_id", "");
   const char *key = js_str(j, "trakt_client_secret", "");
-  int ok = valid(id, 128) && (service == HISTORY_SIMKL || valid(key, 128));
+  /* CUSTOM_FORK: Modern Trakt PKCE apps have no client_secret — client_id alone is valid! */
+  int ok = valid(id, 128);
   if (ok) {
     strcpy(client, id);
-    if (service == HISTORY_TRAKT)
-      strcpy(secret, key);
+    if (service == HISTORY_TRAKT) {
+      if (valid(key, 128))
+        strcpy(secret, key);
+      else
+        secret[0] = 0;
+    }
   }
   cJSON_Delete(j);
   return ok;
@@ -74,6 +79,17 @@ static int registration_file(int service, char *client, char *secret) {
 static int registration(int service, char *client, char *secret) {
   if (registration_file(service, client, secret))
     return 1;
+  /* CUSTOM_FORK: Also accept Trakt PKCE Client ID stored in traktKey (from Web Panel or Settings > Keys) */
+  if (service == HISTORY_TRAKT) {
+    const cJSON *tkNode = store_node("traktKey");
+    const char *tk = cJSON_IsString(tkNode) ? tkNode->valuestring : "";
+    if (valid(tk, 128)) {
+      strcpy(client, tk);
+      secret[0] = 0;
+      return 1;
+    }
+    return 0;
+  }
   if (service != HISTORY_SIMKL || !valid(SIMKL_CLIENT_ID, 128))
     return 0;
   strcpy(client, SIMKL_CLIENT_ID);
@@ -201,8 +217,11 @@ static int poll_code(void *ud) {
              "&client_id=%s&device_code=%s", pair.client, pair.code);
     pair.busy = !!simkl_post(pair.client, "/oauth2/token", buf, paired, ud);
   } else {
-    snprintf(buf, sizeof buf, "{\"code\":\"%s\",\"client_id\":\"%s\",\"client_secret\":\"%s\"}",
-             pair.code, pair.client, pair.secret);
+    if (pair.secret[0])
+      snprintf(buf, sizeof buf, "{\"code\":\"%s\",\"client_id\":\"%s\",\"client_secret\":\"%s\"}",
+               pair.code, pair.client, pair.secret);
+    else
+      snprintf(buf, sizeof buf, "{\"code\":\"%s\",\"client_id\":\"%s\"}", pair.code, pair.client);
     pair.busy = !!net_post_json(TRAKT_AUTH "/oauth/device/token", buf, paired, ud);
   }
   return 0;

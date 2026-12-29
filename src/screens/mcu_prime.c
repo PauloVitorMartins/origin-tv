@@ -556,7 +556,7 @@ static void draw(void) {
       sx += text_width(wlb, 17, 600, 0);
     }
     if (traktrows_available()) {
-      int rt = traktrows_rating_of(it->id, isSer ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+      int rt = traktrows_effective_rating(it->id, isSer, NULL);
       if (rt > 0) {
         char rtxt[16];
         if (rt % 2 == 0)
