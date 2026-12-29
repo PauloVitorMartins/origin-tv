@@ -4487,9 +4487,18 @@ static void card_wide(Board *b, const Row *r, const Item *it, const CardPrep *cp
   if (fc >= 0)
     crop_logo(it, cp, wx + left, cy, cw, ch, clampf(1 - 3 * ek, 0, 1));
   char tag[CARD_TAG];
-  if (card_ep_tag(it, tag, sizeof tag))
+  int hasEp = card_ep_tag(it, tag, sizeof tag);
+  if (hasEp)
     card_ep_badge(tag, x, cy, cw, r->wide ? 0 : CARD_MARK,
                   1); /* (Continue Watching as posters: the episode stays on the card as it opens) */
+  /* CUSTOM_FORK: Keep watched check & Trakt star badge visible on the focused mini-card,
+     smoothly fading them out as the inline trailer video begins playing */
+  if (!r->wide) {
+    float va = (focused && ek >= 0.999f) ? btr_card_alpha() : 0.0f;
+    float ba = 1.0f - va;
+    if (ba > 0.01f)
+      card_poster_badges(it, ox, cy, ow, hasEp, ba);
+  }
 }
 static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   int rtl = app_rtl();

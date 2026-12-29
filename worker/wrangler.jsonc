@@ -15,6 +15,13 @@
       "id": "ee6b6740c65c4172b772f7bae9b9b2a5"
     }
   ],
+  "d1_databases": [
+    {
+      "binding": "SYNC_DB",
+      "database_name": "cinepaulo-sync-db",
+      "database_id": "d8931582-d084-480e-b2cb-92b77eb75475"
+    }
+  ],
   "vars": {
     "AVATARS_GITHUB_REPO": "PauloVitorMartins/avatares-streaming"
   }

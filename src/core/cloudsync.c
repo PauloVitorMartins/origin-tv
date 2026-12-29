@@ -21,7 +21,7 @@
 #include <time.h>
 
 #define CS_POLL_MS 300000U   /* pull every 5 minutes */
-#define CS_PUSH_DEBOUNCE 8000U
+#define CS_PUSH_DEBOUNCE 45000U /* CUSTOM_FORK: batch rapid playback saves to avoid excessive cloud writes */
 #define CS_DEFAULT_URL "https://origin-plus-sync.stardew-modpack-license-worker.workers.dev"
 
 static struct {

@@ -642,6 +642,50 @@ void card_trakt_star_badge(float x, float y, float w, int rt, int shiftDown) {
   text_draw(sb, bx + 9.0f + 13.0f + 5.0f, by + (bh - text_line_height(15)) * 0.5f, 15, 700, WHITE_A(248), 0, 0,
             ALIGN_LEFT);
 }
+void card_poster_badges(const Item *it, float x, float y, float w, int hasEp, float alpha) {
+  if (!it || alpha <= 0.005f)
+    return;
+  int watched = lib_item_watched(it) || traktrows_item_watched(it);
+  int inLib = SCR != SCR_LIB && lib_has(it->id);
+  int tkRt = traktrows_available()
+                 ? traktrows_rating_of(it->id, !strcmp(it->type, "series") ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0)
+                 : 0;
+  if (!watched && !inLib && tkRt <= 0)
+    return;
+  if (alpha < 0.999f)
+    gfx_opacity_push(alpha);
+  int rtl = app_rtl();
+  float bx = rtl ? x + 12 : x + w - 12 - 42, by = y + 12;
+  if (inLib) {
+    float sx = watched ? (rtl ? bx + 42 + 8 : bx - 8 - 42) : bx;
+    gfx_shadow(sx, by + 3, 42, 42, 21, 12, BLACK_A(120));
+    gfx_circle(sx + 21, by + 21, 21, ACC | 0xff000000u);
+    gfx_rrect_v(sx, by, 42, 42, 21, WHITE_A(70), WHITE_A(0));
+    gfx_ring(sx, by, 42, 42, 21, 1.5f, WHITE_A(70));
+    icon_draw("saved", sx + 10, by + 10, 22, ACC_FG);
+  }
+  if (watched) {
+    float pk = 1;
+    double pt = app_now() - markAt;
+    if (markId[0] && !strcmp(markId, it->id) && pt < 0.45) {
+      float u = (float)(pt / 0.45);
+      pk = 0.55f + 0.45f * ease_apply(EASE_ROW, u);
+      float ra = 1 - u;
+      gfx_ring(bx - 14 * u, by - 14 * u, 42 + 28 * u, 42 + 28 * u, 21 + 14 * u, 2, col_alpha(ACC2, 0.5f * ra));
+    }
+    gfx_scale_push(pk, pk, bx + 21, by + 21);
+    gfx_shadow(bx, by + 3, 42, 42, 21, 12, BLACK_A(120));
+    gfx_circle(bx + 21, by + 21, 21, ACC | 0xff000000u);
+    gfx_rrect_v(bx, by, 42, 42, 21, WHITE_A(70), WHITE_A(0));
+    gfx_ring(bx, by, 42, 42, 21, 1.5f, WHITE_A(70));
+    icon_draw("check", bx + 9, by + 9, 24, ACC_FG);
+    gfx_scale_pop();
+  }
+  if (tkRt > 0)
+    card_trakt_star_badge(x, y, w, tkRt, hasEp);
+  if (alpha < 0.999f)
+    gfx_opacity_pop();
+}
 void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride) {
   cp->lg = i18n_gen();
   cp->crop = 0;

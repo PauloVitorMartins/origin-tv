@@ -1,7 +1,55 @@
 export interface Env {
   SYNC_KV: KVNamespace;
+  SYNC_DB: D1Database; // Cloudflare D1: 100,000 free writes/day (100x KV's 1,000/day limit)
   ADMIN_TOKEN: string; // Set via `wrangler secret put ADMIN_TOKEN`
   AVATARS_GITHUB_REPO?: string;
+}
+
+let dbReady = false;
+async function ensureDb(env: Env): Promise<void> {
+  if (dbReady) return;
+  await env.SYNC_DB.prepare(
+    "CREATE TABLE IF NOT EXISTS kv_store (k TEXT PRIMARY KEY, v TEXT NOT NULL, expires_at INTEGER)",
+  ).run();
+  dbReady = true;
+}
+
+async function storeGet(env: Env, key: string): Promise<string | null> {
+  await ensureDb(env);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const row = await env.SYNC_DB.prepare("SELECT v, expires_at FROM kv_store WHERE k = ?")
+    .bind(key)
+    .first<{ v: string; expires_at: number | null }>();
+  if (row) {
+    if (row.expires_at && row.expires_at <= nowSec) {
+      await env.SYNC_DB.prepare("DELETE FROM kv_store WHERE k = ?").bind(key).run();
+      return null;
+    }
+    return row.v;
+  }
+  // Seamless read-through migration from legacy SYNC_KV (zero data loss, zero KV write quota used!)
+  try {
+    const legacy = await env.SYNC_KV.get(key);
+    if (legacy !== null) return legacy;
+  } catch {
+    // ignore KV failure
+  }
+  return null;
+}
+
+async function storePut(env: Env, key: string, value: string, ttlSec?: number): Promise<void> {
+  await ensureDb(env);
+  const exp = ttlSec ? Math.floor(Date.now() / 1000) + ttlSec : null;
+  await env.SYNC_DB.prepare(
+    "INSERT INTO kv_store (k, v, expires_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, expires_at = excluded.expires_at",
+  )
+    .bind(key, value, exp)
+    .run();
+}
+
+async function storeDel(env: Env, key: string): Promise<void> {
+  await ensureDb(env);
+  await env.SYNC_DB.prepare("DELETE FROM kv_store WHERE k = ?").bind(key).run();
 }
 
 interface ProfileRecord {
@@ -113,12 +161,12 @@ async function isAuthorizedDevice(req: Request, env: Env): Promise<boolean> {
   const token = auth.slice(7).trim();
   if (!token) return false;
   if (env.ADMIN_TOKEN && (await timingSafeEqual(token, env.ADMIN_TOKEN))) return true;
-  const found = await env.SYNC_KV.get(`device:${token}`);
+  const found = await storeGet(env, `device:${token}`);
   return found !== null;
 }
 
 async function getConfig(env: Env): Promise<GlobalConfig> {
-  const raw = await env.SYNC_KV.get("config");
+  const raw = await storeGet(env, "config");
   if (!raw) return structuredClone(DEFAULT_CONFIG);
   try {
     return JSON.parse(raw) as GlobalConfig;
@@ -177,7 +225,7 @@ async function maybeRefreshTraktState(
       expires: nowSec + (tok.expires_in || 86400),
     };
     const next = { ...st, watchHistoryGrant: nextGrant, updatedAt: nowSec };
-    await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(next));
+    await storePut(env, `profile_state:${pid}`, JSON.stringify(next));
     return next;
   } catch {
     return st;
@@ -193,7 +241,7 @@ async function getProfileStates(
   const out: Record<string, unknown> = {};
   await Promise.all(
     profiles.map(async (p) => {
-      const raw = await env.SYNC_KV.get(`profile_state:${p.id}`);
+      const raw = await storeGet(env, `profile_state:${p.id}`);
       if (raw) {
         try {
           let parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -533,25 +581,34 @@ function addProfile(){
 }
 
 async function saveAll(){
-  CFG.theme = document.getElementById('themeSel').value;
-  CFG.tmdbApiKey = document.getElementById('tmdbKey').value.trim();
-  const cid = document.getElementById('traktId').value.trim();
-  const sec = document.getElementById('traktSec').value.trim();
-  CFG.trakt = cid ? {client_id:cid, ...(sec ? {client_secret:sec} : {})} : undefined;
-  CFG.updatedAt = Math.floor(Date.now()/1000);
-  await api('/api/admin/config', {method:'PUT', body:JSON.stringify(CFG)});
-  toast('Salvo! As TVs sincronizam automaticamente.');
+  try{
+    CFG.theme = document.getElementById('themeSel').value;
+    CFG.tmdbApiKey = document.getElementById('tmdbKey').value.trim();
+    const cid = document.getElementById('traktId').value.trim();
+    const sec = document.getElementById('traktSec').value.trim();
+    CFG.trakt = cid ? {client_id:cid, ...(sec ? {client_secret:sec} : {})} : undefined;
+    CFG.updatedAt = Math.floor(Date.now()/1000);
+    await api('/api/admin/config', {method:'PUT', body:JSON.stringify(CFG)});
+    toast('Salvo! As TVs sincronizam automaticamente.');
+  }catch(e){
+    toast('Erro ao salvar: ' + e.message);
+    throw e;
+  }
 }
 
 async function genPair(){
-  const r = await api('/api/admin/pair-code', {method:'POST'});
-  const el = document.getElementById('pairOut');
-  el.textContent = r.code;
-  el.style.fontSize = '24px';
-  el.style.letterSpacing = '4px';
-  el.classList.remove('hidden');
-  navigator.clipboard?.writeText(r.code).catch(()=>{});
-  toast('Código copiado: ' + r.code + ' — digite só ele na TV!');
+  try{
+    const r = await api('/api/admin/pair-code', {method:'POST'});
+    const el = document.getElementById('pairOut');
+    el.textContent = r.code;
+    el.style.fontSize = '24px';
+    el.style.letterSpacing = '4px';
+    el.classList.remove('hidden');
+    navigator.clipboard?.writeText(r.code).catch(()=>{});
+    toast('Código copiado: ' + r.code + ' — digite só ele na TV!');
+  }catch(e){
+    toast('Erro ao gerar código: ' + e.message);
+  }
 }
 
 async function loadGhGallery(){
@@ -589,6 +646,16 @@ if(TOKEN){ document.getElementById('adminTok').value = TOKEN; doLogin(); }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    try {
+      return await handleRequest(request, env);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return jsonResponse({ error: msg || "internal_error" }, 500);
+    }
+  },
+} satisfies ExportedHandler<Env>;
+
+async function handleRequest(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -632,11 +699,11 @@ export default {
       if (!code || !state) {
         return Response.redirect(`${url.origin}/?trakt=err&m=missing_code`, 302);
       }
-      const pkceRaw = await env.SYNC_KV.get(`pkce:${state}`);
+      const pkceRaw = await storeGet(env, `pkce:${state}`);
       if (!pkceRaw) {
         return Response.redirect(`${url.origin}/?trakt=err&m=session_expired`, 302);
       }
-      await env.SYNC_KV.delete(`pkce:${state}`);
+      await storeDel(env, `pkce:${state}`);
       const pkce = JSON.parse(pkceRaw) as { pid: string; verifier: string; redirectUri: string };
       const cfg = await getConfig(env);
       if (!cfg.trakt?.client_id) {
@@ -685,7 +752,7 @@ export default {
       }
       const nowSec = Math.floor(Date.now() / 1000);
       let st: Record<string, unknown> = {};
-      const prevRaw = await env.SYNC_KV.get(`profile_state:${pkce.pid}`);
+      const prevRaw = await storeGet(env, `profile_state:${pkce.pid}`);
       if (prevRaw) {
         try {
           st = JSON.parse(prevRaw) as Record<string, unknown>;
@@ -706,7 +773,7 @@ export default {
       st.traktUser = username;
       st.traktUpdatedAt = nowSec;
       st.updatedAt = nowSec;
-      await env.SYNC_KV.put(`profile_state:${pkce.pid}`, JSON.stringify(st));
+      await storePut(env, `profile_state:${pkce.pid}`, JSON.stringify(st));
       return Response.redirect(`${url.origin}/?trakt=ok&u=${encodeURIComponent(username)}`, 302);
     }
 
@@ -715,11 +782,11 @@ export default {
       const body = (await request.json().catch(() => null)) as { code?: string } | null;
       const code = (body?.code || "").trim().toUpperCase();
       if (!code || code.length < 4 || code.length > 16) return jsonResponse({ error: "invalid_code" }, 400);
-      const valid = await env.SYNC_KV.get(`pair:${code}`);
+      const valid = await storeGet(env, `pair:${code}`);
       if (!valid) return jsonResponse({ error: "code_expired" }, 401);
-      await env.SYNC_KV.delete(`pair:${code}`);
+      await storeDel(env, `pair:${code}`);
       const token = randomToken();
-      await env.SYNC_KV.put(`device:${token}`, JSON.stringify({ createdAt: Date.now() }));
+      await storePut(env, `device:${token}`, JSON.stringify({ createdAt: Date.now() }));
       return jsonResponse({ token });
     }
 
@@ -780,12 +847,12 @@ export default {
           return jsonResponse({ error: "invalid_profiles" }, 400);
         }
         cfg.updatedAt = Math.floor(Date.now() / 1000);
-        await env.SYNC_KV.put("config", JSON.stringify(cfg));
+        await storePut(env, "config", JSON.stringify(cfg));
         return jsonResponse({ ok: true, updatedAt: cfg.updatedAt });
       }
       if (request.method === "POST" && path === "/api/admin/pair-code") {
         const code = randomCode(6);
-        await env.SYNC_KV.put(`pair:${code}`, "1", { expirationTtl: 900 });
+        await storePut(env, `pair:${code}`, "1", 900);
         return jsonResponse({ code, expiresIn: 900 });
       }
 
@@ -801,7 +868,7 @@ export default {
         const challenge = await pkceChallenge(verifier);
         const state = randomToken().slice(0, 24);
         const redirectUri = `${url.origin}/api/trakt/callback`;
-        await env.SYNC_KV.put(`pkce:${state}`, JSON.stringify({ pid, verifier, redirectUri }), { expirationTtl: 600 });
+        await storePut(env, `pkce:${state}`, JSON.stringify({ pid, verifier, redirectUri }), 600);
         const authUrl =
           `https://auth.trakt.tv/oauth/authorize?response_type=code` +
           `&client_id=${encodeURIComponent(cfg.trakt.client_id)}` +
@@ -817,7 +884,7 @@ export default {
         const pid = tkDel[1];
         const nowSec = Math.floor(Date.now() / 1000);
         let st: Record<string, unknown> = {};
-        const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
+        const prevRaw = await storeGet(env, `profile_state:${pid}`);
         if (prevRaw) {
           try {
             st = JSON.parse(prevRaw) as Record<string, unknown>;
@@ -829,7 +896,7 @@ export default {
         delete st.traktUser;
         st.traktUpdatedAt = nowSec;
         st.updatedAt = nowSec;
-        await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
+        await storePut(env, `profile_state:${pid}`, JSON.stringify(st));
         return jsonResponse({ ok: true });
       }
 
@@ -838,7 +905,7 @@ export default {
         const pid = histDel[1];
         const nowSec = Math.floor(Date.now() / 1000);
         let st: Record<string, unknown> = {};
-        const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
+        const prevRaw = await storeGet(env, `profile_state:${pid}`);
         if (prevRaw) {
           try {
             st = JSON.parse(prevRaw) as Record<string, unknown>;
@@ -850,7 +917,7 @@ export default {
         st.cwDismissed = {};
         st.historyResetAt = nowSec;
         st.updatedAt = nowSec;
-        await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
+        await storePut(env, `profile_state:${pid}`, JSON.stringify(st));
         return jsonResponse({ ok: true });
       }
 
@@ -861,7 +928,7 @@ export default {
         const inherit = !!body?.inherit;
         const nowSec = Math.floor(Date.now() / 1000);
         let st: Record<string, unknown> = {};
-        const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
+        const prevRaw = await storeGet(env, `profile_state:${pid}`);
         if (prevRaw) {
           try {
             st = JSON.parse(prevRaw) as Record<string, unknown>;
@@ -874,7 +941,7 @@ export default {
         st.prefs = prefs;
         st.addonsUpdatedAt = nowSec;
         st.updatedAt = nowSec;
-        await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
+        await storePut(env, `profile_state:${pid}`, JSON.stringify(st));
         return jsonResponse({ ok: true, inherit });
       }
 
@@ -883,7 +950,7 @@ export default {
         const pid = adMatch[1];
         const nowSec = Math.floor(Date.now() / 1000);
         let st: Record<string, unknown> = {};
-        const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
+        const prevRaw = await storeGet(env, `profile_state:${pid}`);
         if (prevRaw) {
           try {
             st = JSON.parse(prevRaw) as Record<string, unknown>;
@@ -918,7 +985,7 @@ export default {
         }
         st.addonsUpdatedAt = nowSec;
         st.updatedAt = nowSec;
-        await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(st));
+        await storePut(env, `profile_state:${pid}`, JSON.stringify(st));
         const summary = (st.profileAddons as Array<{ transportUrl: string; manifest?: { id?: string; name?: string; version?: string } }>).map(
           (a) => ({
             id: a.manifest?.id || "",
@@ -971,7 +1038,7 @@ export default {
       const incoming = JSON.parse(text) as Record<string, unknown>;
       const inTs = typeof incoming.updatedAt === "number" ? incoming.updatedAt : Math.floor(Date.now() / 1000);
       let prev: Record<string, unknown> = {};
-      const prevRaw = await env.SYNC_KV.get(`profile_state:${pid}`);
+      const prevRaw = await storeGet(env, `profile_state:${pid}`);
       if (prevRaw) {
         try {
           prev = JSON.parse(prevRaw) as Record<string, unknown>;
@@ -1010,10 +1077,15 @@ export default {
         incoming.addonsUpdatedAt = prevAddonsTs;
       }
       incoming.updatedAt = Math.max(inTs, prevTraktTs, prevResetTs, prevAddonsTs);
-      await env.SYNC_KV.put(`profile_state:${pid}`, JSON.stringify(incoming));
+      // Skip redundant write if content hasn't changed (ignoring updatedAt)
+      const cmpPrev = { ...prev, updatedAt: 0 };
+      const cmpNext = { ...incoming, updatedAt: 0 };
+      if (prevRaw && JSON.stringify(cmpPrev) === JSON.stringify(cmpNext)) {
+        return jsonResponse({ ok: true, profileId: Number(pid), unchanged: true });
+      }
+      await storePut(env, `profile_state:${pid}`, JSON.stringify(incoming));
       return jsonResponse({ ok: true, profileId: Number(pid) });
     }
 
     return jsonResponse({ error: "not_found" }, 404);
-  },
-} satisfies ExportedHandler<Env>;
+}
