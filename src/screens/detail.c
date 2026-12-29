@@ -4424,17 +4424,18 @@ static void draw(void) {
   int drewLogo = 0;
   float nameH = (DC.nameN ? DC.nameN : 1) * 78 * 1.04f;
   if (D.logoUrl[0]) {
-    float asp;
-    GLuint t = img_get(D.logoUrl, 520, 175, &asp);
-    if (t) {
+    float asp = 0.0f;
+    LogoLook look;
+    GLuint t = img_get_logo(D.logoUrl, 520, 175, &asp, &look);
+    if (t && asp >= 0.40f && asp <= 9.5f && look.ground != LOGO_LIGHT && look.ground != LOGO_PICTURE) {
       if (!D.logoSeen) {
         D.logoSeen = 1;
         if (now - D.openAt > 0.05)
           timer_start(&D.logoIn, 0.3f);
       } /* a logo that came late fades in */
-      float w = 520, h = w / asp;
-      if (h > 175) {
-        h = 175;
+      float w = 520.0f, h = w / asp;
+      if (h > 165.0f) {
+        h = 165.0f;
         w = h * asp;
       }
       float la = D.logoIn.on ? 1 - powf(1 - timer_x(&D.logoIn), 3) : 1;
@@ -4451,7 +4452,7 @@ static void draw(void) {
       }
       y += h;
       drewLogo = 1;
-    } else if (img_failed(D.logoUrl))
+    } else if (t || img_logo_failed(D.logoUrl, 520, 175))
       D.logoUrl[0] = 0;
     else if (now - D.openAt < 0.9) {
       y += nameH;

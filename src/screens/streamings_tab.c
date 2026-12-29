@@ -952,15 +952,17 @@ static void draw(void) {
   if (fc) {
     float metaY = 208.0f;
     float logoAsp = 0.0f;
-    GLuint logoTex = fc->logo[0] ? img_get(fc->logo, 560, 140, &logoAsp) : 0;
-    if (logoTex && logoAsp > 0.2f) {
-      float lh = 66.0f, lw = lh * logoAsp;
-      if (lw > 420.0f) {
-        lw = 420.0f;
-        lh = lw / logoAsp;
+    LogoLook look;
+    GLuint logoTex = fc->logo[0] ? img_get_logo(fc->logo, 520, 120, &logoAsp, &look) : 0;
+    if (logoTex && logoAsp >= 0.45f && logoAsp <= 9.0f && look.ground != LOGO_LIGHT && look.ground != LOGO_PICTURE) {
+      float maxW = 460.0f, maxH = 74.0f;
+      float lw = maxW, lh = lw / logoAsp;
+      if (lh > maxH) {
+        lh = maxH;
+        lw = lh * logoAsp;
       }
-      gfx_image(logoTex, padX, 136.0f + (68.0f - lh) * 0.5f, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1);
-      metaY = 212.0f;
+      gfx_image(logoTex, padX, 132.0f + (maxH - lh) * 0.5f, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1);
+      metaY = 214.0f;
     } else {
       text_draw(fc->title, padX, 144.0f, 46, 700, WHITE_A(255), -1.1f, 1080.0f, ALIGN_LEFT);
       metaY = 208.0f;

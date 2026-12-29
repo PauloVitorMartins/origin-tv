@@ -410,7 +410,7 @@ static int key(int k) {
       sound_focus();
       return 1;
     }
-    if (k == K_RIGHT && H.barIdx < 4) {
+    if (k == K_RIGHT && H.barIdx < 5) {
       H.barIdx++;
       if (H.barIdx < 3 && H.filter != H.barIdx) {
         H.filter = H.barIdx;
@@ -429,6 +429,10 @@ static int key(int k) {
         }
         sound_play(SND_TOGGLE);
       } else if (H.barIdx == 3) {
+        sound_play(SND_TOGGLE);
+        traktrows_sync_and_reconcile_now();
+        load_page(1);
+      } else if (H.barIdx == 4) {
         H.editMode = !H.editMode;
         sound_play(SND_TOGGLE);
         toast(H.editMode ? T("Edit mode on — press OK on any title to remove or reset")
@@ -436,7 +440,7 @@ static int key(int k) {
               2600, NULL);
         if (H.editMode && H.n > 0)
           H.zone = 1;
-      } else if (H.barIdx == 4) {
+      } else if (H.barIdx == 5) {
         sound_play(SND_TOGGLE);
         load_page(1);
       }
@@ -644,23 +648,23 @@ static void draw(void) {
     hit_add(fx[i], barY, fw[i], barH, h_bar_foc, h_bar_act, i, 0);
   }
 
-  /* Right buttons: Refresh + Edit history */
+  /* Right buttons: Sync with Trakt + Edit history + Refresh */
   const char *refLbl = T("Refresh");
-  float refW = text_width(refLbl, 18, 600, 0) + 42.0f;
+  float refW = text_width(refLbl, 18, 600, 0) + 40.0f;
   float refX = SB_W - padX - refW;
-  int refF = bFoc && H.barIdx == 4;
+  int refF = bFoc && H.barIdx == 5;
   if (refF)
     gfx_rrect(refX, barY, refW, barH, barH * 0.5f, WHITE_A(248));
   else
     lglass_shell(refX, barY, refW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
   text_draw(refLbl, refX + refW * 0.5f, barY + (barH - text_line_height(18)) * 0.5f, 18, 600,
-            refF ? RGB(10, 11, 16) : WHITE_A(225), 0, refW - 16.0f, ALIGN_CENTER);
-  hit_add(refX, barY, refW, barH, h_bar_foc, h_bar_act, 4, 0);
+            refF ? RGB(10, 11, 16) : WHITE_A(225), 0, refW - 14.0f, ALIGN_CENTER);
+  hit_add(refX, barY, refW, barH, h_bar_foc, h_bar_act, 5, 0);
 
   const char *edLbl = H.editMode ? T("Done editing") : T("Edit history");
-  float edW = text_width(edLbl, 18, 600, 0) + 48.0f;
-  float edX = refX - 14.0f - edW;
-  int edF = bFoc && H.barIdx == 3;
+  float edW = text_width(edLbl, 18, 600, 0) + 44.0f;
+  float edX = refX - 12.0f - edW;
+  int edF = bFoc && H.barIdx == 4;
   if (edF)
     gfx_rrect(edX, barY, edW, barH, barH * 0.5f, WHITE_A(248));
   else if (H.editMode)
@@ -668,8 +672,20 @@ static void draw(void) {
   else
     lglass_shell(edX, barY, edW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
   text_draw(edLbl, edX + edW * 0.5f, barY + (barH - text_line_height(18)) * 0.5f, 18, 600,
-            edF ? RGB(10, 11, 16) : WHITE_A(242), 0, edW - 16.0f, ALIGN_CENTER);
-  hit_add(edX, barY, edW, barH, h_bar_foc, h_bar_act, 3, 0);
+            edF ? RGB(10, 11, 16) : WHITE_A(242), 0, edW - 14.0f, ALIGN_CENTER);
+  hit_add(edX, barY, edW, barH, h_bar_foc, h_bar_act, 4, 0);
+
+  const char *syLbl = T("Sync with Trakt history");
+  float syW = text_width(syLbl, 18, 600, 0) + 44.0f;
+  float syX = edX - 12.0f - syW;
+  int syF = bFoc && H.barIdx == 3;
+  if (syF)
+    gfx_rrect(syX, barY, syW, barH, barH * 0.5f, WHITE_A(248));
+  else
+    lglass_shell(syX, barY, syW, barH, barH * 0.5f, RGBA(22, 42, 74, 175), 0.92f);
+  text_draw(syLbl, syX + syW * 0.5f, barY + (barH - text_line_height(18)) * 0.5f, 18, 600,
+            syF ? RGB(10, 11, 16) : RGB(192, 222, 255), 0, syW - 14.0f, ALIGN_CENTER);
+  hit_add(syX, barY, syW, barH, h_bar_foc, h_bar_act, 3, 0);
 
   /* Hairline divider */
   float divY = 414.0f;

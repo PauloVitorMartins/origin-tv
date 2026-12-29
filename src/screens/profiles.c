@@ -17,6 +17,7 @@
 #include "core/touch.h"
 #include <SDL2/SDL.h>
 #include "screens/profiles.h"
+#include "screens/trakt_gate.h" /* CUSTOM_FORK: mandatory Trakt onboarding gate per profile */
 #include "screens/splash.h" /* CUSTOM_FORK: CinePaulo top wordmark on profile picker */
 #include "screens/login.h"
 #include "screens/board.h"
@@ -980,6 +981,7 @@ static void leave_for(int index) {
   }
   if (index == prof_current()) {
     cloudsync_pull_now(0); /* CUSTOM_FORK: pull latest cloud Continue Watching / Trakt for this profile */
+    trakt_gate_reset_for_profile();
     return; /* the one already behind */
   }
   if (!prof_kept(index)) {
@@ -990,6 +992,7 @@ static void leave_for(int index) {
     return;
   } /* first time on this device: the loading screen while it comes down */
   prof_select(index);
+  trakt_gate_reset_for_profile();
   board_invalidate_all();
   topNav.idx = NAV_HOME;
   int home = SCR == SCR_HOME;

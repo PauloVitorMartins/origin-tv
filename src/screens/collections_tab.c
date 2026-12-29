@@ -34,7 +34,7 @@
 #define COL_HUB_COLS 4
 #define COL_DET_COLS 6
 #define COL_MAX_CARDS 128
-#define COL_MAX_ITEMS 96
+#define COL_MAX_ITEMS 256
 
 typedef struct {
   int isTmdb;
@@ -769,11 +769,12 @@ static void draw_detail_view(void) {
     const Item *it = &C.items[C.itemIdx];
     float logoBottom = 286.0f;
     float la = 0.0f;
-    GLuint ltex = it->logo[0] ? img_get(it->logo, 540, 126, &la) : 0;
-    if (ltex && la > 0.05f) {
-      float lw = 520.0f, lh = lw / la;
-      if (lh > 124.0f) {
-        lh = 124.0f;
+    LogoLook look;
+    GLuint ltex = it->logo[0] ? img_get_logo(it->logo, 520, 130, &la, &look) : 0;
+    if (ltex && la >= 0.45f && la <= 9.0f && look.ground != LOGO_LIGHT && look.ground != LOGO_PICTURE) {
+      float lw = 480.0f, lh = lw / la;
+      if (lh > 114.0f) {
+        lh = 114.0f;
         lw = lh * la;
       }
       gfx_image(ltex, padX, logoBottom - lh, lw, lh, 0, WHITE_A(255), 0, 0, 1, 1);

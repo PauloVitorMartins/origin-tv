@@ -37,6 +37,7 @@
 #include "core/nuvio.h"
 #include "core/prof.h"
 #include "screens/profiles.h"
+#include "screens/trakt_gate.h" /* CUSTOM_FORK: mandatory Trakt onboarding per profile */
 #include "ui/qrcard.h"
 #include "ui/tedit.h"
 #include "core/recs.h"
@@ -3283,8 +3284,10 @@ void app_tick(float dt) {
   sync_tick();
   themes_tick(dt); /* CUSTOM_FORK */
   cloudsync_tick(); /* CUSTOM_FORK */
-  if (app_splash_done && !player_open())
+  if (app_splash_done && !player_open()) {
     traktrows_tick(); /* CUSTOM_FORK: lightweight /sync/last_activities real-time sync */
+    trakt_gate_maybe_open(); /* CUSTOM_FORK: open intuitive Trakt QR onboarding if profile has no Trakt */
+  }
   partyapp_tick();
   recs_tick();
   anilist_tick();

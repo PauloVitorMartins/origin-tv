@@ -32,6 +32,8 @@ void traktrows_list_create(const char *name, const char *privacy, void (*cb)(int
 /* 2-way Trakt playback progress, watched-episode sync & real-time last_activities polling */
 void traktrows_tick(void);
 void traktrows_sync_now(void);
+int traktrows_reconcile_local_lib(int notify); /* CUSTOM_FORK: strict Trakt-Master cleanup of local watched ghosts */
+void traktrows_sync_and_reconcile_now(void);   /* CUSTOM_FORK: force fresh Trakt pull + strict local reconciliation */
 void traktrows_warm_playback(void);
 void traktrows_fetch_show_progress(const char *imdb);
 unsigned traktrows_watched_version(void);

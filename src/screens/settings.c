@@ -1973,6 +1973,8 @@ static int trakt_sync_opts(void) { /* CUSTOM_FORK: clean, intuitive Trakt (per p
             *pnm ? T1("Trakt connected ({s})", "s", pnm) : T("Trakt connected"),
             T("Trakt tab active on the top bar. Press OK to disconnect this profile"));
     traktSyncS[n++].raw = 1;
+    set_act(&traktSyncS[n++], "__traktReconcile", "Sync with Trakt history",
+            "Removes local watched marks that are not watched on this profile's Trakt");
   } else if (sync == HISTORY_SIMKL) {
     set_act(&traktSyncS[n++], "__historyOff", "Disconnect Simkl", "");
   } else {
@@ -4278,6 +4280,10 @@ static int key(int k) {
         history_disconnect();
         prof_refresh();
         toast(T("Trakt disconnected for this profile"), 2500, NULL);
+        return 1;
+      }
+      if (!strcmp(op->k, "__traktReconcile")) {
+        traktrows_sync_and_reconcile_now();
         return 1;
       }
       if (!strcmp(op->k, "__historyTrakt")) { /* CUSTOM_FORK: always available — guides through API keys if needed */

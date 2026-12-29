@@ -17,6 +17,7 @@
 #include "core/anime_addon.h"
 #include "core/nuvio.h"
 #include "core/stprof.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: when Trakt is Master, never re-import old Stremio library history */
 #include "core/kidslock.h"
 #include "core/nuvio_home.h"
 #include "core/homerows.h"
@@ -4067,7 +4068,9 @@ void sb_pull_library(void (*cb)(int, void *), void *ud) {
     return;
   }
   const char *ak = sb_auth_key();
-  if (!ak || libSyncing || sp_local_only()) { /* (a local profile has nothing to pull and nothing to give) */
+  /* CUSTOM_FORK: when Trakt is connected, Trakt is the exclusive Master for watch history & Continue Watching —
+     never let shared Stremio account datastoreGet bleed history across profiles or re-mark unwatched titles! */
+  if (!ak || libSyncing || sp_local_only() || traktrows_available()) {
     if (cb)
       cb(0, ud);
     return;

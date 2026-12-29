@@ -106,6 +106,9 @@ static int wsLoaded;
 static TraktWatchedMovie watchedMovies[MAX_WATCHED_MOVIES];
 static int nWatchedMovies;
 static int watchedMoviesLoaded;
+static int pendingReconcileNotify; /* CUSTOM_FORK: show toast after manual Sync with Trakt history */
+static int lastReconcileGen = -1;  /* CUSTOM_FORK: auto-reconcile once per Trakt sync generation */
+static void traktrows_maybe_auto_reconcile(void);
 static TraktRatingEntry *traktRatings;
 static int nTraktRatings, capTraktRatings;
 static int ratingsLoaded, ratingsLoading;
@@ -863,6 +866,7 @@ static void parse_watched_shows_into_cache(const cJSON *arr, unsigned gen, Trakt
     wsLoaded = 1;
     watchedVersion++;
   }
+  traktrows_maybe_auto_reconcile();
   if (fresh) {
     if (nFresh > 1)
       qsort(fresh, (size_t)nFresh, sizeof(DatedItem), cmp_dated_desc);
@@ -1605,6 +1609,7 @@ static void on_warm_wm(int st, const unsigned char *body, size_t len, void *ud) 
     }
     watchedMoviesLoaded = 1;
     watchedVersion++;
+    traktrows_maybe_auto_reconcile();
   }
   net_json_free(arr);
 }
@@ -2930,4 +2935,135 @@ void traktrows_set_season_watched_at(const char *imdb, int season, const int *ep
     if (epNums[i] > 0)
       traktrows_mark_ep_watched_local(imdb, season, epNums[i], 1);
   traktrows_fetch_show_progress(imdb);
+}
+
+/* CUSTOM_FORK: Strict Trakt-as-Master reconciliation.
+   Any movie or series marked watched locally that is NOT watched on this profile's Trakt account
+   is automatically cleared from local state + Continue Watching so histories NEVER bleed across profiles. */
+static int pb_has_imdb(const char *imdb) {
+  if (!imdb || !*imdb)
+    return 0;
+  for (int i = 0; i < nPbCache; i++)
+    if (!strcmp(pbCache[i].imdb, imdb))
+      return 1;
+  return 0;
+}
+
+int traktrows_reconcile_local_lib(int notify) {
+  if (!traktrows_available() || !watchedMoviesLoaded || !wsLoaded) {
+    if (notify)
+      toast(T("Waiting for Trakt watch history\xe2\x80\xa6"), 2400, NULL);
+    return 0;
+  }
+  cJSON *all = lib_all();
+  int removed = 0;
+  if (cJSON_IsObject(all)) {
+    cJSON *lit;
+    cJSON_ArrayForEach(lit, all) {
+      const char *id = js_str(lit, "_id", lit->string ? lit->string : "");
+      const char *type = js_str(lit, "type", "");
+      if (!id || strncmp(id, "tt", 2) != 0)
+        continue;
+      cJSON *st = cJSON_GetObjectItemCaseSensitive(lit, "state");
+      if (!cJSON_IsObject(st))
+        continue;
+      int isSeries = !strcmp(type, "series");
+      int locTimes = (int)js_num(st, "timesWatched", 0);
+      int locFlag = (int)js_num(st, "flaggedWatched", 0);
+      const char *locW = js_str(st, "watched", "");
+      double locOff = js_num(st, "timeOffset", 0);
+      int locHasWatched = (locTimes > 0 || locFlag > 0 || (locW && *locW));
+      if (!locHasWatched && locOff <= 0)
+        continue;
+
+      if (!isSeries) {
+        if (!traktrows_movie_watched(id)) {
+          if (locHasWatched) {
+            lib_set_movie_watched(lit, 0);
+            cJSON_DeleteItemFromObject(st, "watched");
+            cJSON_ReplaceItemInObject(st, "timesWatched", cJSON_CreateNumber(0));
+            cJSON_ReplaceItemInObject(st, "flaggedWatched", cJSON_CreateNumber(0));
+            removed++;
+          }
+          if (!pb_has_imdb(id) && locOff > 0) {
+            cJSON_DeleteItemFromObject(st, "video_id");
+            cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
+            lib_cw_remove(id);
+            if (!locHasWatched)
+              removed++;
+          }
+        }
+      } else {
+        int hasAnyTrakt = 0;
+        for (int wi = 0; wi < nWsList; wi++)
+          if (!strcmp(wsList[wi].imdb, id) && wsList[wi].neps > 0) {
+            hasAnyTrakt = 1;
+            break;
+          }
+        if (!hasAnyTrakt) {
+          if (locHasWatched) {
+            cJSON_DeleteItemFromObject(st, "watched");
+            cJSON_ReplaceItemInObject(st, "timesWatched", cJSON_CreateNumber(0));
+            cJSON_ReplaceItemInObject(st, "flaggedWatched", cJSON_CreateNumber(0));
+            removed++;
+          }
+          if (!pb_has_imdb(id) && locOff > 0) {
+            cJSON_DeleteItemFromObject(st, "video_id");
+            cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
+            lib_cw_remove(id);
+            if (!locHasWatched)
+              removed++;
+          }
+        }
+      }
+    }
+  }
+  if (removed > 0) {
+    lib_commit();
+    watchedVersion++;
+    app_cw_stale();
+    app_refresh_boards();
+  }
+  if (notify) {
+    if (removed > 0) {
+      char msg[128];
+      snprintf(msg, sizeof msg, T("Synced with Trakt — %d local items cleared"), removed);
+      toast(msg, 3200, NULL);
+    } else {
+      toast(T("100% synced with Trakt watch history!"), 2600, NULL);
+    }
+  }
+  return removed;
+}
+
+static void traktrows_maybe_auto_reconcile(void) {
+  if (!traktrows_available() || !watchedMoviesLoaded || !wsLoaded)
+    return;
+  if (pendingReconcileNotify) {
+    pendingReconcileNotify = 0;
+    lastReconcileGen = (int)traktGen;
+    traktrows_reconcile_local_lib(1);
+    return;
+  }
+  if (lastReconcileGen != (int)traktGen) {
+    lastReconcileGen = (int)traktGen;
+    traktrows_reconcile_local_lib(0);
+  }
+}
+
+void traktrows_sync_and_reconcile_now(void) {
+  if (!traktrows_available()) {
+    toast(T("Connect Trakt to this profile first"), 2600, NULL);
+    return;
+  }
+  pendingReconcileNotify = 1;
+  watchedMoviesLoaded = 0;
+  wsLoaded = 0;
+  pbLoaded = 0;
+  lastReconcileGen = -1;
+  actForceAt = 0;
+  actLastAt = 0;
+  toast(T("Syncing with Trakt history\xe2\x80\xa6"), 2200, NULL);
+  traktrows_warm_playback();
+  traktrows_sync_now();
 }
