@@ -489,10 +489,11 @@ static void push_profile(int profileId, int force) {
     "cwCards", "cwUpcoming", "cardDelay", "cardGrow", "bgTrailer", "bgTrailerVol", "bgAudio", "bgPreview",
     "trailerLang", "reduceMotion", "ssDelay", "iconTitle", "titleHide", "watchNextRow", "askProfile", "updAuto",
     "libSort", "eggUnaired", "tmdbNoNuvio",
-    "discoverTab", "collectionsTab", "streamingsTab", "novelasTab", "historyTab",
+    "discoverTab", "collectionsTab", "streamingsTab", "novelasTab", "historyTab", "letterboxdTab",
     "netflixTab", "appleTab", "maxTab", "primeTab", "disneyTab", "globoTab", "paramountTab",
     "mcuTab", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab",
-    "inheritStremioAddons", "addonMeta", "liveAddon", "liveOpen", "searchFrom", "sugLang"
+    "inheritStremioAddons", "addonMeta", "liveAddon", "liveOpen", "searchFrom", "sugLang",
+    "histGroupEps", "letterboxdUser"
   };
   cJSON *prefs = cJSON_CreateObject();
   if (prefs) {

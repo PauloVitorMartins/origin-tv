@@ -1008,6 +1008,9 @@ static void leave_for(int index) {
     return;
   } /* first time on this device: the loading screen while it comes down */
   prof_select(index);
+  i18n_init(plat_asset_dir(), store_get("uiLang", "auto")); /* CUSTOM_FORK: apply new profile's language & appearance */
+  accent_apply();
+  topnav_relayout();
   trakt_gate_reset_for_profile();
   board_invalidate_all();
   topNav.idx = NAV_HOME;

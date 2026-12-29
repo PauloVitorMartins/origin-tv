@@ -11,11 +11,43 @@
 #include <strings.h>
 #include <time.h>
 
-static const char *const KEYS[] = { "lib",           "streams",   "recsDismissed",        "recsDismissedTT",
-                                    "cwDismissed",   "recsLang1", "recsLang2",            "recsLang3",
-                                    "recsLang4",     "recsLang5", "recsLang6",            "recsLang7",
-                                    "recsLang8",     "trackMem",  "watchHistoryGrant",    "homeRows",
-                                    "recentSearches","catalogueRows", "profileAddons",    "inheritStremioAddons" };
+/* CUSTOM_FORK: Full per-profile local isolation (synced 1:1 with Cloud Sync per profile).
+   Device/account globals (cloudSyncUrl, cloudSyncToken, tmdbApiKey, traktClientId, iptvUrl*, netMbps, user, spProfiles)
+   stay shared across the TV while every personal preference stays strictly independent per profile! */
+static const char *const KEYS[] = {
+  "lib",           "streams",   "recsDismissed",        "recsDismissedTT",
+  "cwDismissed",   "recsLang1", "recsLang2",            "recsLang3",
+  "recsLang4",     "recsLang5", "recsLang6",            "recsLang7",
+  "recsLang8",     "trackMem",  "watchHistoryGrant",    "homeRows",
+  "recentSearches","catalogueRows", "profileAddons",    "inheritStremioAddons",
+  "savedCollections", "traktRecentWatch", "histGroupEps", "letterboxdUser",
+  /* Recommendations & language */
+  "recsOn", "recsPaused", "recsHideCinema", "recsNoAnime", "recsRegion", "recsLangs",
+  /* Subtitles */
+  "subsLang", "subsLang2", "subtitleSize", "subsPos", "subsColor", "subsBgStyle", "subsEdge", "subsFont",
+  "subsFontName", "subsFontPath", "subsOpacity", "subsOutlineColor", "subsHdrOpacity", "subsAssStyle",
+  "subsAutoSync", "subsFileFirst", "subsForced", "subsOpenSubtitles", "subsProvider", "subsShown",
+  /* Audio */
+  "defaultAudioTrack", "enableDefaultAudioTrack", "forceOrigAudio", "origLangs", "audioStereo", "audioDelay",
+  "dtsMode", "truehdMode", "playerVol",
+  /* Player & Autoplay */
+  "seekStep", "instantSeek", "seekPreview", "bingeWatch", "enableNextVideo", "autoSkipIntro", "bufferAhead",
+  "aspectMode", "matchFrameRate", "dvPrefer", "dv5Convert", "dv7Convert", "holdToBoost", "sleepTimer",
+  "externalPlayer", "pictureInPicture", "pipAuto", "autoBest", "autoBestMode", "autoBestNoLang",
+  "autoBestOrder", "autoBestRank", "autoBestWait", "autoAddonOrder", "preserveAddonOrder", "prefRes",
+  "prefQuality", "prefStreamType", "streamOnly", "streamOnlyLangs", "ownConnectionFirst", "lanStream",
+  "downloadsWifi", "nerdStats", "partyOn", "discordStatus",
+  /* Interface, Appearance, Themes & Tabs */
+  "uiLang", "tvUiLocale", "uiScale", "uiSound", "uiSoundVol", "screenFit", "accent", "highQualityArt",
+  "seasonalTheme", "homeLayout", "homeMyList", "homeCollections", "heroSource", "posterCards", "posterShine",
+  "cwCards", "cwUpcoming", "cardDelay", "cardGrow", "bgTrailer", "bgTrailerVol", "bgAudio", "bgPreview",
+  "trailerLang", "reduceMotion", "ssDelay", "iconTitle", "titleHide", "watchNextRow", "askProfile", "updAuto",
+  "libSort", "eggUnaired", "tmdbNoNuvio",
+  "discoverTab", "collectionsTab", "streamingsTab", "novelasTab", "historyTab", "letterboxdTab",
+  "netflixTab", "appleTab", "maxTab", "primeTab", "disneyTab", "globoTab", "paramountTab",
+  "mcuTab", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab",
+  "addonMeta", "liveAddon", "liveOpen", "searchFrom", "sugLang"
+};
 const char *const *sp_keys(int *n) {
   *n = (int)(sizeof KEYS / sizeof *KEYS);
   return KEYS;

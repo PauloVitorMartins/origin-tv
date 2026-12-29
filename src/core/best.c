@@ -1037,9 +1037,11 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     mb = 0; /* a size no file has (a label's "99999999999 GB" too): none */
   double need = mb > 0 ? mb * 8 / (dur * 60) : by_res(rr, 22, 12, 8, 4, 2);
   if (mb > 0) {
-    /* CUSTOM_FORK: strongly reward crisp high-bitrate rips (up to +42) and penalize starved micro-rips (-20) */
+    /* CUSTOM_FORK: strongly reward crisp high-bitrate rips (up to +42) and penalize starved micro-rips (-20);
+       HEVC/x265 encodes achieve equivalent visual quality at ~65% of H.264 bitrate */
+    int isHevc = has_word(l, "hevc") || has_word(l, "x265") || has_word(l, "h265") || strstr(l, "h.265") != NULL;
     double refRate = by_res(rr, 22.0, 12.0, 7.0, 3.5, 1.5);
-    double minRate = by_res(rr, 6.0, 4.0, 2.2, 1.0, 0.5);
+    double minRate = by_res(rr, 6.0, 4.0, 2.2, 1.0, 0.5) * (isHevc ? 0.65 : 1.0);
     sc += fmin(42.0, need / refRate * 16.0);
     if (need < minRate)
       sc -= 20.0;

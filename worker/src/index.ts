@@ -58,6 +58,7 @@ interface ProfileRecord {
   color: string;
   avatar?: string;
   pin?: string;
+  letterboxd?: string;
   made: number;
 }
 
@@ -480,6 +481,655 @@ async function getCommunityAvatars(env: Env, force = false): Promise<CommunityAv
   return result;
 }
 
+interface LetterboxdFeaturedList {
+  id: string;
+  title: string;
+  subtitle: string;
+  user: string;
+  slug: string;
+  badge: string;
+}
+
+interface LetterboxdFilmCache {
+  imdb: string;
+  tmdbId: string;
+  poster: string;
+  backdrop: string;
+}
+
+interface LetterboxdFilmItem {
+  imdb: string;
+  tmdbId: string;
+  slug: string;
+  title: string;
+  year: string;
+  rating?: number;
+  watchedDate?: string;
+  poster: string;
+  backdrop: string;
+}
+
+const LB_UA =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const LETTERBOXD_FEATURED_LISTS: LetterboxdFeaturedList[] = [
+  {
+    id: "top-500",
+    title: "Letterboxd Top 500",
+    subtitle: "Os 500 filmes mais bem avaliados da história no Letterboxd",
+    user: "official",
+    slug: "letterboxds-top-500-films",
+    badge: "OFICIAL",
+  },
+  {
+    id: "most-fans",
+    title: "Top 250 Mais Favoritados",
+    subtitle: "Os filmes com mais fãs declarados no perfil",
+    user: "official",
+    slug: "top-250-films-with-the-most-fans",
+    badge: "OFICIAL",
+  },
+  {
+    id: "a24",
+    title: "Todos os Filmes da A24",
+    subtitle: "Filmografia completa do estúdio A24",
+    user: "a24",
+    slug: "every-a24-movie-ever",
+    badge: "ESTÚDIO",
+  },
+  {
+    id: "fastest-1m",
+    title: "Mais Rápidos a 1 Milhão",
+    subtitle: "Os 100 fenômenos que bateram 1M de logs mais rápido",
+    user: "official",
+    slug: "top-100-fastest-films-to-one-million-watched",
+    badge: "OFICIAL",
+  },
+  {
+    id: "imdb-250",
+    title: "IMDb Top 250",
+    subtitle: "Clássicos definitivos do ranking IMDb no Letterboxd",
+    user: "dave",
+    slug: "imdb-top-250",
+    badge: "CLÁSSICOS",
+  },
+  {
+    id: "must-watch",
+    title: "Para Ver Antes de Morrer",
+    subtitle: "Filmes essenciais que todo cinéfilo precisa assistir",
+    user: "fcbarcelona",
+    slug: "movies-everyone-should-watch-at-least-once",
+    badge: "CURADORIA",
+  },
+  {
+    id: "top-scifi",
+    title: "Top 250 Ficção Científica",
+    subtitle: "O melhor do Sci-Fi segundo a comunidade Letterboxd",
+    user: "official",
+    slug: "top-250-science-fiction-films",
+    badge: "SCI-FI",
+  },
+  {
+    id: "top-horror",
+    title: "Top 250 Terror",
+    subtitle: "Os maiores filmes de horror de todos os tempos",
+    user: "official",
+    slug: "top-250-horror-films",
+    badge: "TERROR",
+  },
+  {
+    id: "top-animated",
+    title: "Top 250 Animação",
+    subtitle: "Obras-primas da animação mundial",
+    user: "official",
+    slug: "top-250-animated-films",
+    badge: "ANIMAÇÃO",
+  },
+  {
+    id: "top-action",
+    title: "Top 250 Ação",
+    subtitle: "Os filmes de ação mais aclamados",
+    user: "official",
+    slug: "top-250-action-films",
+    badge: "AÇÃO",
+  },
+  {
+    id: "top-crime",
+    title: "Top 250 Crime & Noir",
+    subtitle: "Máfia, suspense policial e thrillers criminais",
+    user: "official",
+    slug: "top-250-crime-films",
+    badge: "CRIME",
+  },
+  {
+    id: "top-mystery",
+    title: "Top 250 Mistério",
+    subtitle: "Enigmas, reviravoltas e investigações",
+    user: "official",
+    slug: "top-250-mystery-films",
+    badge: "MISTÉRIO",
+  },
+  {
+    id: "top-war",
+    title: "Top 250 Guerra",
+    subtitle: "Grandes épicos e dramas de guerra",
+    user: "official",
+    slug: "top-250-war-films",
+    badge: "GUERRA",
+  },
+  {
+    id: "top-docs",
+    title: "Top 250 Documentários",
+    subtitle: "Os melhores documentários do cinema",
+    user: "official",
+    slug: "top-250-documentary-films",
+    badge: "DOCS",
+  },
+  {
+    id: "criterion",
+    title: "The Criterion Collection",
+    subtitle: "Catálogo completo da coleção Criterion",
+    user: "jbutts15",
+    slug: "the-complete-criterion-collection",
+    badge: "COLEÇÃO",
+  },
+  {
+    id: "edgar-wright",
+    title: "Edgar Wright's 1000 Favorites",
+    subtitle: "Os 1000 filmes favoritos do diretor Edgar Wright",
+    user: "crew",
+    slug: "edgar-wrights-1000-favorite-movies",
+    badge: "DIRETOR",
+  },
+];
+
+function decodeHtmlEntities(s: string): string {
+  return s
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0*39;|&#x27;|&apos;/gi, "'")
+    .replace(/&rsquo;|&lsquo;/gi, "'")
+    .replace(/&rdquo;|&ldquo;/gi, '"')
+    .replace(/&ndash;/gi, "–")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&#(\d+);/g, (_, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 ? String.fromCharCode(code) : "";
+    })
+    .trim();
+}
+
+function splitTitleYear(raw: string): { title: string; year: string } {
+  const clean = decodeHtmlEntities(raw);
+  const m = clean.match(/^(.*?)\s*\((\d{4})\)\s*$/);
+  if (m) return { title: m[1].trim(), year: m[2] };
+  return { title: clean, year: "" };
+}
+
+function sanitizeLbToken(raw: string): string {
+  return raw.trim().replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 80);
+}
+
+async function storeGetBatch(env: Env, keys: string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (!keys.length) return out;
+  await ensureDb(env);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const uniq = Array.from(new Set(keys));
+  const chunk = 40;
+  for (let i = 0; i < uniq.length; i += chunk) {
+    const slice = uniq.slice(i, i + chunk);
+    const placeholders = slice.map(() => "?").join(",");
+    const res = await env.SYNC_DB.prepare(
+      `SELECT k, v, expires_at FROM kv_store WHERE k IN (${placeholders})`,
+    )
+      .bind(...slice)
+      .all<{ k: string; v: string; expires_at: number | null }>();
+    for (const row of res.results || []) {
+      if (!row.expires_at || row.expires_at > nowSec) out[row.k] = row.v;
+    }
+  }
+  return out;
+}
+
+async function resolveFilmSlug(
+  env: Env,
+  slug: string,
+  title: string,
+  year: string,
+  tmdbApiKey?: string,
+  knownTmdbId?: string,
+  knownPoster?: string,
+): Promise<LetterboxdFilmCache | null> {
+  let imdb = "";
+  let tmdbId = knownTmdbId || "";
+  let poster = knownPoster || "";
+  let backdrop = "";
+
+  // 1) Fast path: if we already have tmdbId (e.g. from RSS) + tmdbApiKey, 1 TMDB call gives imdb_id + HD art!
+  if (tmdbId && tmdbApiKey) {
+    try {
+      const r = await fetch(
+        `https://api.themoviedb.org/3/movie/${encodeURIComponent(tmdbId)}?api_key=${encodeURIComponent(tmdbApiKey)}&append_to_response=external_ids`,
+        { headers: { "user-agent": "CinePaulo-CloudSync/1.0" } },
+      );
+      if (r.ok) {
+        const j = (await r.json()) as {
+          imdb_id?: string;
+          poster_path?: string;
+          backdrop_path?: string;
+          external_ids?: { imdb_id?: string };
+        };
+        imdb = j.imdb_id || j.external_ids?.imdb_id || "";
+        if (!poster && j.poster_path) poster = `https://image.tmdb.org/t/p/w500${j.poster_path}`;
+        if (j.backdrop_path) backdrop = `https://image.tmdb.org/t/p/w1280${j.backdrop_path}`;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2) Direct Letterboxd film page scrape (zero API key needed! Gives BOTH imdb tt... AND tmdbId + og:image!)
+  if (!imdb && slug) {
+    try {
+      const r = await fetch(`https://letterboxd.com/film/${encodeURIComponent(slug)}/`, {
+        headers: { "user-agent": LB_UA, accept: "text/html,application/xhtml+xml" },
+      });
+      if (r.ok) {
+        const html = await r.text();
+        const mImdb = html.match(/imdb\.com\/title\/(tt\d{5,10})/i);
+        if (mImdb) imdb = mImdb[1];
+        const mTmdb = html.match(/themoviedb\.org\/movie\/(\d+)/i);
+        if (!tmdbId && mTmdb) tmdbId = mTmdb[1];
+        const mOg = html.match(/property="og:image"\s+content="([^"]+)"/i);
+        if (!backdrop && mOg && mOg[1].startsWith("http")) backdrop = decodeHtmlEntities(mOg[1]);
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 3) Fallback: TMDB title+year search when Letterboxd film page didn't expose tt...
+  if (!imdb && tmdbApiKey && title) {
+    try {
+      const q = new URLSearchParams({ api_key: tmdbApiKey, query: title });
+      if (year) q.set("year", year);
+      const sr = await fetch(`https://api.themoviedb.org/3/search/movie?${q.toString()}`, {
+        headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
+      });
+      if (sr.ok) {
+        const sj = (await sr.json()) as {
+          results?: Array<{ id?: number; poster_path?: string; backdrop_path?: string }>;
+        };
+        const first = sj.results?.[0];
+        if (first?.id) {
+          tmdbId = String(first.id);
+          if (!poster && first.poster_path) poster = `https://image.tmdb.org/t/p/w500${first.poster_path}`;
+          if (!backdrop && first.backdrop_path) backdrop = `https://image.tmdb.org/t/p/w1280${first.backdrop_path}`;
+          const er = await fetch(
+            `https://api.themoviedb.org/3/movie/${first.id}/external_ids?api_key=${encodeURIComponent(tmdbApiKey)}`,
+            { headers: { "user-agent": "CinePaulo-CloudSync/1.0" } },
+          );
+          if (er.ok) {
+            const ej = (await er.json()) as { imdb_id?: string };
+            if (ej.imdb_id) imdb = ej.imdb_id;
+          }
+        }
+      }
+    } catch {
+      // best effort
+    }
+  }
+
+  if (!imdb && !tmdbId) return null;
+  if (imdb) {
+    if (!poster) poster = `https://images.metahub.space/poster/medium/${imdb}/img`;
+    if (!backdrop) backdrop = `https://images.metahub.space/background/medium/${imdb}/img`;
+  }
+  const entry: LetterboxdFilmCache = { imdb, tmdbId, poster, backdrop };
+  if (slug) await storePut(env, `lb_slug:${slug}`, JSON.stringify(entry));
+  if (tmdbId) await storePut(env, `lb_tmdb:${tmdbId}`, JSON.stringify(entry));
+  return entry;
+}
+
+interface LbRawEntry {
+  slug: string;
+  title: string;
+  year: string;
+}
+
+async function fetchLetterboxdHtmlPage(
+  env: Env,
+  cacheKey: string,
+  pageUrl: string,
+): Promise<{ entries: LbRawEntry[]; hasNextLbPage: boolean; pageTitle: string }> {
+  const cached = await storeGet(env, cacheKey);
+  if (cached) {
+    try {
+      return JSON.parse(cached) as { entries: LbRawEntry[]; hasNextLbPage: boolean; pageTitle: string };
+    } catch {
+      // refetch
+    }
+  }
+  const res = await fetch(pageUrl, {
+    headers: { "user-agent": LB_UA, accept: "text/html,application/xhtml+xml" },
+  });
+  if (!res.ok) {
+    throw new Error(`letterboxd_http_${res.status}`);
+  }
+  const html = await res.text();
+  const titleMatch = html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i);
+  const pageTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).replace(/\s*[•·-]\s*Letterboxd.*$/i, "").trim() : "";
+
+  const entries: LbRawEntry[] = [];
+  const seen = new Set<string>();
+  // Match each poster container carrying data-item-name & data-item-slug (or data-film-slug)
+  const tagRe = /<div\b[^>]*data-(?:item|film)-slug="([^"]+)"[^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(html)) !== null) {
+    const tag = m[0];
+    const slug = m[1].trim();
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    const nameM = tag.match(/data-item-name="([^"]+)"/i) || tag.match(/data-film-name="([^"]+)"/i);
+    const rawName = nameM ? nameM[1] : slug.replace(/-/g, " ");
+    const { title, year } = splitTitleYear(rawName);
+    entries.push({ slug, title, year });
+  }
+  const hasNextLbPage = /class="next"\s+href="[^"]+\/page\/\d+\//i.test(html) || /href="[^"]+\/page\/\d+\/"\s+class="next"/i.test(html);
+  const parsed = { entries, hasNextLbPage, pageTitle };
+  if (entries.length > 0) {
+    await storePut(env, cacheKey, JSON.stringify(parsed), 21600); // 6h cache
+  }
+  return parsed;
+}
+
+async function resolveSliceEntries(
+  env: Env,
+  rawSlice: LbRawEntry[],
+  tmdbApiKey?: string,
+): Promise<LetterboxdFilmItem[]> {
+  const keys = rawSlice.map((e) => `lb_slug:${e.slug}`);
+  const cachedMap = await storeGetBatch(env, keys);
+  const resolved: Record<string, LetterboxdFilmCache | null> = {};
+  const missing: LbRawEntry[] = [];
+  for (const e of rawSlice) {
+    const raw = cachedMap[`lb_slug:${e.slug}`];
+    if (raw) {
+      try {
+        resolved[e.slug] = JSON.parse(raw) as LetterboxdFilmCache;
+        continue;
+      } catch {
+        // refetch
+      }
+    }
+    missing.push(e);
+  }
+  // Resolve uncached slugs in parallel batches of 6 (stays well within CF Worker's 50 subrequest cap!)
+  const batchSize = 6;
+  for (let i = 0; i < missing.length; i += batchSize) {
+    const batch = missing.slice(i, i + batchSize);
+    await Promise.all(
+      batch.map(async (e) => {
+        resolved[e.slug] = await resolveFilmSlug(env, e.slug, e.title, e.year, tmdbApiKey);
+      }),
+    );
+  }
+  const items: LetterboxdFilmItem[] = [];
+  for (const e of rawSlice) {
+    const meta = resolved[e.slug];
+    if (!meta || (!meta.imdb && !meta.tmdbId)) continue;
+    items.push({
+      imdb: meta.imdb || `tmdb:${meta.tmdbId}`,
+      tmdbId: meta.tmdbId || "",
+      slug: e.slug,
+      title: e.title,
+      year: e.year,
+      poster: meta.poster || "",
+      backdrop: meta.backdrop || "",
+    });
+  }
+  return items;
+}
+
+async function getLetterboxdPaged(
+  env: Env,
+  kind: "list" | "watchlist",
+  user: string,
+  slug: string,
+  page: number,
+  tmdbApiKey?: string,
+): Promise<{ title: string; page: number; hasMore: boolean; items: LetterboxdFilmItem[] }> {
+  const perAppPage = 18; // 3 clean rows of 6 cards; <= 18 uncached subrequests worst case!
+  const respCacheKey = `lb_res_v1:${kind}:${user}:${slug}:p${page}`;
+  const cachedResp = await storeGet(env, respCacheKey);
+  if (cachedResp) {
+    try {
+      return JSON.parse(cachedResp) as { title: string; page: number; hasMore: boolean; items: LetterboxdFilmItem[] };
+    } catch {
+      // rebuild
+    }
+  }
+  // Letterboxd watchlists have 28 items/page; lists have 100 items/page.
+  // Map app page (1-based, 18 items) onto Letterboxd HTML pages cleanly.
+  const globalStart = (page - 1) * perAppPage;
+  const globalEnd = globalStart + perAppPage;
+  const estPerLbPage = kind === "watchlist" ? 28 : 100;
+  let lbPage = Math.floor(globalStart / estPerLbPage) + 1;
+  let offset = globalStart % estPerLbPage;
+
+  const makeUrl = (lp: number) =>
+    kind === "watchlist"
+      ? `https://letterboxd.com/${encodeURIComponent(user)}/watchlist/${lp > 1 ? `page/${lp}/` : ""}`
+      : `https://letterboxd.com/${encodeURIComponent(user)}/list/${encodeURIComponent(slug)}/${lp > 1 ? `page/${lp}/` : ""}`;
+  const makeKey = (lp: number) => `lb_html_v1:${kind}:${user}:${slug}:lp${lp}`;
+
+  const p1 = await fetchLetterboxdHtmlPage(env, makeKey(lbPage), makeUrl(lbPage));
+  // If actual Letterboxd page size differs (e.g., list shorter than 100), slice directly
+  let slice: LbRawEntry[] = [];
+  let hasMore = false;
+  if (offset < p1.entries.length) {
+    slice = p1.entries.slice(offset, offset + perAppPage);
+    if (offset + perAppPage < p1.entries.length) {
+      hasMore = true;
+    } else if (p1.hasNextLbPage) {
+      hasMore = true;
+      // Top up remainder from next LB page if slice < perAppPage
+      if (slice.length < perAppPage) {
+        try {
+          const p2 = await fetchLetterboxdHtmlPage(env, makeKey(lbPage + 1), makeUrl(lbPage + 1));
+          const need = perAppPage - slice.length;
+          slice = slice.concat(p2.entries.slice(0, need));
+          hasMore = need < p2.entries.length || p2.hasNextLbPage;
+        } catch {
+          // keep what we have
+        }
+      }
+    }
+  } else if (p1.hasNextLbPage && p1.entries.length > 0) {
+    // Recompute using real LB page size
+    const realSize = p1.entries.length;
+    lbPage = Math.floor(globalStart / realSize) + 1;
+    offset = globalStart % realSize;
+    const pReal = await fetchLetterboxdHtmlPage(env, makeKey(lbPage), makeUrl(lbPage));
+    slice = pReal.entries.slice(offset, offset + perAppPage);
+    hasMore = offset + perAppPage < pReal.entries.length || pReal.hasNextLbPage;
+  }
+
+  const items = await resolveSliceEntries(env, slice, tmdbApiKey);
+  const out = {
+    title: p1.pageTitle || (kind === "watchlist" ? `Watchlist de @${user}` : slug.replace(/-/g, " ")),
+    page,
+    hasMore: hasMore && globalEnd < 1000,
+    items,
+  };
+  if (items.length > 0) {
+    await storePut(env, respCacheKey, JSON.stringify(out), 21600);
+  }
+  return out;
+}
+
+async function getLetterboxdUserOverview(
+  env: Env,
+  username: string,
+  tmdbApiKey?: string,
+): Promise<{
+  username: string;
+  displayName: string;
+  diary: LetterboxdFilmItem[];
+  lists: Array<{ title: string; user: string; slug: string; previewCount: number }>;
+}> {
+  const cacheKey = `lb_user_v1:${username}`;
+  const cached = await storeGet(env, cacheKey);
+  if (cached) {
+    try {
+      return JSON.parse(cached) as {
+        username: string;
+        displayName: string;
+        diary: LetterboxdFilmItem[];
+        lists: Array<{ title: string; user: string; slug: string; previewCount: number }>;
+      };
+    } catch {
+      // refetch
+    }
+  }
+  const rssRes = await fetch(`https://letterboxd.com/${encodeURIComponent(username)}/rss/`, {
+    headers: { "user-agent": LB_UA, accept: "application/rss+xml, application/xml, text/xml" },
+  });
+  if (!rssRes.ok) {
+    throw new Error(`letterboxd_user_http_${rssRes.status}`);
+  }
+  const xml = await rssRes.text();
+  const chTitleM = xml.match(/<channel>[\s\S]*?<title>([\s\S]*?)<\/title>/i);
+  const displayName = chTitleM
+    ? decodeHtmlEntities(chTitleM[1]).replace(/^Letterboxd\s*-\s*/i, "").trim()
+    : `@${username}`;
+
+  const rawDiary: Array<{
+    title: string;
+    year: string;
+    rating?: number;
+    watchedDate?: string;
+    tmdbId: string;
+    slug: string;
+    poster: string;
+  }> = [];
+  const lists: Array<{ title: string; user: string; slug: string; previewCount: number }> = [];
+  const seenListSlugs = new Set<string>();
+  const seenDiary = new Set<string>();
+
+  const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+  let im: RegExpExecArray | null;
+  while ((im = itemRe.exec(xml)) !== null) {
+    const block = im[1];
+    const guid = (block.match(/<guid[^>]*>([\s\S]*?)<\/guid>/i)?.[1] || "").trim();
+    const link = (block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || "").trim();
+    const titleRaw = (block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || "").trim();
+    const desc = (block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || "").trim();
+
+    if (guid.startsWith("letterboxd-list-") || /\/list\/[^/]+\/?$/i.test(link)) {
+      const lm = link.match(/letterboxd\.com\/([^/]+)\/list\/([^/]+)/i);
+      if (lm) {
+        const lu = sanitizeLbToken(lm[1]);
+        const ls = sanitizeLbToken(lm[2]);
+        const key = `${lu}/${ls}`;
+        if (lu && ls && !seenListSlugs.has(key)) {
+          seenListSlugs.add(key);
+          const liCount = (desc.match(/<li>/gi) || []).length;
+          const plusM = desc.match(/\.\.\.plus\s+(\d+)\s+more/i);
+          const previewCount = liCount + (plusM ? Number(plusM[1]) : 0);
+          lists.push({
+            title: decodeHtmlEntities(titleRaw) || ls.replace(/-/g, " "),
+            user: lu,
+            slug: ls,
+            previewCount,
+          });
+        }
+      }
+      continue;
+    }
+
+    const filmTitle = decodeHtmlEntities(block.match(/<letterboxd:filmTitle>([\s\S]*?)<\/letterboxd:filmTitle>/i)?.[1] || "");
+    if (!filmTitle) continue;
+    const filmYear = (block.match(/<letterboxd:filmYear>(\d{4})<\/letterboxd:filmYear>/i)?.[1] || "").trim();
+    const tmdbId = (block.match(/<tmdb:movieId>(\d+)<\/tmdb:movieId>/i)?.[1] || "").trim();
+    const ratingStr = (block.match(/<letterboxd:memberRating>([0-9.]+)<\/letterboxd:memberRating>/i)?.[1] || "").trim();
+    const watchedDate = (block.match(/<letterboxd:watchedDate>([^<]+)<\/letterboxd:watchedDate>/i)?.[1] || "").trim();
+    const slugM = link.match(/\/film\/([^/]+)/i);
+    const slug = slugM ? sanitizeLbToken(slugM[1]) : "";
+    const imgM = desc.match(/<img\s+src="(https:\/\/[^"]+)"/i);
+    const poster = imgM ? decodeHtmlEntities(imgM[1]) : "";
+    const dedup = `${tmdbId || slug || filmTitle}:${watchedDate}`;
+    if (seenDiary.has(dedup)) continue;
+    seenDiary.add(dedup);
+    rawDiary.push({
+      title: filmTitle,
+      year: filmYear,
+      rating: ratingStr ? Number(ratingStr) : undefined,
+      watchedDate: watchedDate || undefined,
+      tmdbId,
+      slug,
+      poster,
+    });
+  }
+
+  // Resolve up to 24 diary items to IMDb IDs (using D1 permanent cache + batch resolution)
+  const slice = rawDiary.slice(0, 24);
+  const lookupKeys: string[] = [];
+  for (const d of slice) {
+    if (d.slug) lookupKeys.push(`lb_slug:${d.slug}`);
+    if (d.tmdbId) lookupKeys.push(`lb_tmdb:${d.tmdbId}`);
+  }
+  const cachedMap = await storeGetBatch(env, lookupKeys);
+  const resolved: Array<LetterboxdFilmCache | null> = slice.map((d) => {
+    const raw = (d.slug && cachedMap[`lb_slug:${d.slug}`]) || (d.tmdbId && cachedMap[`lb_tmdb:${d.tmdbId}`]);
+    if (raw) {
+      try {
+        return JSON.parse(raw) as LetterboxdFilmCache;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
+  const missingIdx: number[] = [];
+  for (let i = 0; i < slice.length; i++) if (!resolved[i]) missingIdx.push(i);
+  for (let i = 0; i < missingIdx.length; i += 6) {
+    const batch = missingIdx.slice(i, i + 6);
+    await Promise.all(
+      batch.map(async (idx) => {
+        const d = slice[idx];
+        resolved[idx] = await resolveFilmSlug(env, d.slug, d.title, d.year, tmdbApiKey, d.tmdbId, d.poster);
+      }),
+    );
+  }
+  const diary: LetterboxdFilmItem[] = [];
+  for (let i = 0; i < slice.length; i++) {
+    const d = slice[i];
+    const meta = resolved[i];
+    const imdb = meta?.imdb || (d.tmdbId ? `tmdb:${d.tmdbId}` : "");
+    if (!imdb) continue;
+    diary.push({
+      imdb,
+      tmdbId: d.tmdbId || meta?.tmdbId || "",
+      slug: d.slug,
+      title: d.title,
+      year: d.year,
+      rating: d.rating,
+      watchedDate: d.watchedDate,
+      poster: d.poster || meta?.poster || "",
+      backdrop: meta?.backdrop || (meta?.imdb ? `https://images.metahub.space/background/medium/${meta.imdb}/img` : ""),
+    });
+  }
+
+  const result = { username, displayName, diary, lists };
+  await storePut(env, cacheKey, JSON.stringify(result), 3600); // 1h cache
+  return result;
+}
+
 async function getProfileStates(
   env: Env,
   profiles: ProfileRecord[],
@@ -734,6 +1384,7 @@ function renderAll(){
           <div class="col"><label>Nome</label><input value="\${p.name||''}" onchange="CFG.profiles[\${idx}].name=this.value" /></div>
           <div style="width:110px"><label>Cor</label><input type="color" value="\${p.color||'#1E88E5'}" onchange="CFG.profiles[\${idx}].color=this.value" style="height:40px;padding:4px" /></div>
           <div style="width:120px"><label>PIN (opcional)</label><input value="\${p.pin||''}" maxlength="4" placeholder="4 dígitos" onchange="CFG.profiles[\${idx}].pin=this.value.trim()" /></div>
+          <div style="width:175px"><label>Letterboxd @usuário</label><input value="\${p.letterboxd||''}" maxlength="40" placeholder="ex: usuario" onchange="CFG.profiles[\${idx}].letterboxd=this.value.trim().replace(/^@+/,'')" /></div>
         </div>
         <div class="row" style="margin-top:6px">
           <div class="col"><label>URL do Avatar (PNG/JPG ou Gravatar)</label><input value="\${p.avatar||''}" placeholder="https://..." onchange="CFG.profiles[\${idx}].avatar=this.value.trim();renderAll()" /></div>
@@ -909,7 +1560,7 @@ function addProfile(){
   if(CFG.profiles.length>=6) return toast('Máximo de 6 perfis');
   const used = new Set(CFG.profiles.map(p=>p.id));
   let id=1; while(used.has(id)) id++;
-  CFG.profiles.push({id, name:'Perfil '+id, color:'#43A047', avatar:'', pin:'', made:Math.floor(Date.now()/1000)});
+  CFG.profiles.push({id, name:'Perfil '+id, color:'#43A047', avatar:'', pin:'', letterboxd:'', made:Math.floor(Date.now()/1000)});
   TRAKT_STATUS[String(id)] = { connected: false, libCount: 0, inheritAddons: false, profileAddons: [] };
   renderAll();
 }
@@ -1489,6 +2140,64 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       );
     }
 
+    // Letterboxd Public Catalog & Per-Profile Watchlist/Diary/Lists API (heavily cached in D1 + Edge)
+    if (request.method === "GET" && path === "/api/letterboxd/featured") {
+      return new Response(JSON.stringify({ lists: LETTERBOXD_FEATURED_LISTS }), {
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=3600" },
+      });
+    }
+
+    const lbUserMatch = path.match(/^\/api\/letterboxd\/user\/([^/]+)$/);
+    if (request.method === "GET" && lbUserMatch) {
+      const user = sanitizeLbToken(decodeURIComponent(lbUserMatch[1]));
+      if (!user) return jsonResponse({ error: "invalid_username" }, 400);
+      try {
+        const cfg = await getConfig(env);
+        const data = await getLetterboxdUserOverview(env, user, cfg.tmdbApiKey);
+        return new Response(JSON.stringify(data), {
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=600" },
+        });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "letterboxd_error";
+        return jsonResponse({ error: msg, username: user, diary: [], lists: [] }, 404);
+      }
+    }
+
+    const lbWlMatch = path.match(/^\/api\/letterboxd\/watchlist\/([^/]+)$/);
+    if (request.method === "GET" && lbWlMatch) {
+      const user = sanitizeLbToken(decodeURIComponent(lbWlMatch[1]));
+      const page = Math.max(1, Math.min(50, Number(url.searchParams.get("page") || "1") || 1));
+      if (!user) return jsonResponse({ error: "invalid_username" }, 400);
+      try {
+        const cfg = await getConfig(env);
+        const data = await getLetterboxdPaged(env, "watchlist", user, "", page, cfg.tmdbApiKey);
+        return new Response(JSON.stringify(data), {
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=900" },
+        });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "letterboxd_error";
+        return jsonResponse({ error: msg, title: `Watchlist de @${user}`, page, hasMore: false, items: [] }, 404);
+      }
+    }
+
+    const lbListMatch = path.match(/^\/api\/letterboxd\/list\/([^/]+)\/([^/]+)$/);
+    if (request.method === "GET" && lbListMatch) {
+      const user = sanitizeLbToken(decodeURIComponent(lbListMatch[1]));
+      const slug = sanitizeLbToken(decodeURIComponent(lbListMatch[2]));
+      const page = Math.max(1, Math.min(50, Number(url.searchParams.get("page") || "1") || 1));
+      if (!user || !slug) return jsonResponse({ error: "invalid_list" }, 400);
+      try {
+        const cfg = await getConfig(env);
+        const data = await getLetterboxdPaged(env, "list", user, slug, page, cfg.tmdbApiKey);
+        return new Response(JSON.stringify(data), {
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=1800" },
+        });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "letterboxd_error";
+        return jsonResponse({ error: msg, title: slug, page, hasMore: false, items: [] }, 404);
+      }
+    }
+
     // TV-initiated 1-Click Trakt PKCE Quick-Link: POST /api/profile/:id/trakt/quick-link
     const qlMatch = path.match(/^\/api\/profile\/([1-6])\/trakt\/quick-link$/);
     if (qlMatch && request.method === "POST") {
@@ -1525,6 +2234,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         color?: string;
         avatar?: string;
         pin?: string | null;
+        letterboxd?: string | null;
       } | null;
       if (!body || typeof body !== "object") return jsonResponse({ error: "invalid_body" }, 400);
       const cfg = await getConfig(env);
@@ -1532,7 +2242,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       let prof = cfg.profiles.find((p) => p.id === pid);
       if (!prof) {
         if (cfg.profiles.length >= 6) return jsonResponse({ error: "max_profiles" }, 400);
-        prof = { id: pid, name: `Perfil ${pid}`, color: "#1E88E5", avatar: "", pin: "", made: nowSec };
+        prof = { id: pid, name: `Perfil ${pid}`, color: "#1E88E5", avatar: "", pin: "", letterboxd: "", made: nowSec };
         cfg.profiles.push(prof);
       }
       if (typeof body.name === "string") {
@@ -1549,6 +2259,9 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       if (body.pin !== undefined) {
         prof.pin = body.pin ? String(body.pin).trim().slice(0, 8) : "";
       }
+      if (body.letterboxd !== undefined) {
+        prof.letterboxd = body.letterboxd ? sanitizeLbToken(String(body.letterboxd)).slice(0, 40) : "";
+      }
       cfg.updatedAt = nowSec;
       await storePut(env, "config", JSON.stringify(cfg));
       return jsonResponse({ ok: true, profile: prof, updatedAt: cfg.updatedAt });
@@ -1561,17 +2274,26 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       const redirectUri = `${url.origin}/api/trakt/callback`;
       const profileStates = await getProfileStates(env, cfg.profiles, cfg, redirectUri);
       for (const p of cfg.profiles) {
-        if (p.id > 1) {
-          const k = String(p.id);
-          const existing = (profileStates[k] && typeof profileStates[k] === "object"
-            ? profileStates[k]
-            : { updatedAt: p.made || Math.floor(Date.now() / 1000) }) as Record<string, unknown>;
-          const prefs = (existing.prefs && typeof existing.prefs === "object" ? existing.prefs : {}) as Record<string, string>;
-          if (!prefs.inheritStremioAddons) {
-            prefs.inheritStremioAddons = "false";
-            existing.prefs = prefs;
-            profileStates[k] = existing;
-          }
+        const k = String(p.id);
+        const existing = (profileStates[k] && typeof profileStates[k] === "object"
+          ? profileStates[k]
+          : { updatedAt: p.made || Math.floor(Date.now() / 1000) }) as Record<string, unknown>;
+        const prefs = (existing.prefs && typeof existing.prefs === "object" ? existing.prefs : {}) as Record<string, string>;
+        let touched = false;
+        if (p.id > 1 && !prefs.inheritStremioAddons) {
+          prefs.inheritStremioAddons = "false";
+          touched = true;
+        }
+        // Mirror Web Panel Letterboxd username into profile prefs when newer or missing locally
+        const lbFromCfg = sanitizeLbToken(p.letterboxd || "");
+        const stTs = typeof existing.updatedAt === "number" ? existing.updatedAt : 0;
+        if (lbFromCfg && (!prefs.letterboxdUser || (cfg.updatedAt || 0) > stTs)) {
+          prefs.letterboxdUser = lbFromCfg;
+          touched = true;
+        }
+        if (touched) {
+          existing.prefs = prefs;
+          profileStates[k] = existing;
         }
       }
       return jsonResponse({
@@ -1639,6 +2361,19 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         return jsonResponse({ ok: true, profileId: Number(pid), unchanged: true });
       }
       await storePut(env, `profile_state:${pid}`, JSON.stringify(incoming));
+      // Mirror TV-updated letterboxdUser back to GlobalConfig profile card so Web Panel stays in sync
+      const inPrefsLb = (incoming.prefs && typeof incoming.prefs === "object"
+        ? (incoming.prefs as Record<string, string>).letterboxdUser
+        : undefined);
+      if (typeof inPrefsLb === "string") {
+        const cleanLb = sanitizeLbToken(inPrefsLb).slice(0, 40);
+        const cfg = await getConfig(env);
+        const p = cfg.profiles.find((x) => x.id === Number(pid));
+        if (p && (p.letterboxd || "") !== cleanLb) {
+          p.letterboxd = cleanLb;
+          await storePut(env, "config", JSON.stringify(cfg));
+        }
+      }
       return jsonResponse({ ok: true, profileId: Number(pid) });
     }
 

@@ -14,19 +14,19 @@ typedef int (*SpFrame)(SpFile *f, double seconds, unsigned char *rgb);
 typedef void (*SpClose)(SpFile *f);
 typedef const char *(*SpWhy)(void);
 
-/* CUSTOM_FORK: Expanded budgets for modern 1080p/4K Debrid MKV/MP4 keyframes */
-#define SP_OPEN_MS 12000
-#define SP_OPEN_READS 32
-#define SP_OPEN_BYTES (16 << 20)
-#define SP_BUDGET_MS 4500
-#define SP_BUDGET_READS 28
-#define SP_BUDGET_BYTES (14 << 20)
+/* CUSTOM_FORK: Balanced budgets for 1080p/4K Debrid MKV/MP4 keyframes */
+#define SP_OPEN_MS 10000
+#define SP_OPEN_READS 28
+#define SP_OPEN_BYTES (12 << 20)
+#define SP_BUDGET_MS 3500
+#define SP_BUDGET_READS 22
+#define SP_BUDGET_BYTES (10 << 20)
 /* The free memory (MB) a picture must leave, and what reading the index wants to find */
-#define SP_LEAVE_MB 50
-#define SP_OPEN_MB 60
+#define SP_LEAVE_MB 42
+#define SP_OPEN_MB 52
 /* A queued seek waits for its picture at most this long (s) past its moment, and leaves it on screen this long (ms) */
-#define SP_WAIT_S 3.5
-#define SP_SHOW_MS 900
+#define SP_WAIT_S 3.0
+#define SP_SHOW_MS 800
 enum { SP_LIM_NONE, SP_LIM_TIME, SP_LIM_READS, SP_LIM_BYTES };
 /* The limit the read about to be made (the calls-th of this attempt, after `bytes` bytes) would break, in the order
    the reader checks them; SP_LIM_NONE when it may go ahead */

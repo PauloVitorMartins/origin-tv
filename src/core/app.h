@@ -23,6 +23,7 @@ typedef enum {
   SCR_COLLECTIONS, /* CUSTOM_FORK: Curated Sagas & TMDB Collection Search */
   SCR_STREAMINGS,  /* CUSTOM_FORK: Streaming Hubs, Direct Platform Tabs & Brazilian Novelas */
   SCR_HISTORY,     /* CUSTOM_FORK: Complete Trakt-synced Watch History + Edit History */
+  SCR_LETTERBOXD,  /* CUSTOM_FORK: Per-Profile Letterboxd Watchlist, Diary, Personal & Curated Lists */
   SCR_MCU,         /* CUSTOM_FORK: Prime Collection #1 — MCU & Multiverse Chronological Screen */
   SCR_N
 } Scr;
@@ -187,11 +188,12 @@ float app_hold_k(double since); /* 0..1 of a hold begun then, on the same clock 
 #define NAV_VIDEOS      18
 #define NAV_TRAKT       19 /* CUSTOM_FORK: Trakt discovery & recommendations */
 #define NAV_HISTORY     20 /* CUSTOM_FORK: Complete Trakt-synced Watch History + Edit History */
-#define NAV_LIB         21 /* My List */
-#define NAV_MCU         22 /* CUSTOM_FORK: Prime Collection #1 — ALWAYS LAST after My List */
+#define NAV_LETTERBOXD  21 /* CUSTOM_FORK: Per-Profile Letterboxd Watchlist, Diary & Lists */
+#define NAV_LIB         22 /* My List */
+#define NAV_MCU         23 /* CUSTOM_FORK: Prime Collection #1 — ALWAYS LAST after My List */
 #define NAV_LAST        NAV_MCU
-#define NAV_SET         23
-#define NAV_N           24
+#define NAV_SET         24
+#define NAV_N           25
 typedef struct {
   int idx, active;
   int want;

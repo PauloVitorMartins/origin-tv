@@ -201,6 +201,13 @@ static void run_autoplay_tests(void) {
   };
   int p3 = pick_idx(s3, 2, 120.0, &tv1080, 50.0);
   check("autoplay: cached 12 GB 1080p Debrid beats 16 GB 1080p P2P (15 seeds)", p3 == 1);
+
+  /* Case 5: Quality 2.6 GB 1080p HEVC/x265 10bit (~2.9 Mbps) is NOT unfairly penalized as starved */
+  Stream sHevc = mk_stream("Movie.2024.1080p.BluRay.10bit.HEVC.x265.EAC3.5.1-QxR", 2.6, 0, 0);
+  BestRate rHevc;
+  best_rate(&sHevc, &tv1080, 40.0, 120.0, &rHevc);
+  check("autoplay HEVC: 2.6 GB 1080p x265 BluRay (2.9 Mbps) is rated ideal (0.65x HEVC threshold)",
+        best_pick_is_ideal(&rHevc, &tv1080, 40.0, &langs));
 }
 
 int main(void) {

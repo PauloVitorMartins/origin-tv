@@ -529,7 +529,7 @@ static Setting
     lookS[16]; /* CUSTOM_FORK: room for highQualityArt + seasonalTheme */
 static Setting upcomingBase; /* Upcoming episodes' row */
 static Setting videosBase; /* the Videos tab's switch */
-static Setting tabS[22]; /* CUSTOM_FORK: full top carousel tab switches + liveOpen + liveAddon */
+static Setting tabS[23]; /* CUSTOM_FORK: full top carousel tab switches + liveOpen + liveAddon */
 static int ntabs = 7;
 #define HOME_ADDON_MAX 64 /* the addons with catalogues Home rows lists */
 static Setting homeS[4 + HOME_ADDON_MAX]; /* (whose rows, the collections, the addon, the order; then each addon) */
@@ -667,7 +667,7 @@ static void live_addon_opts(void) {
     liveOpts[k + 1] = (Opt){ liveIds[k], liveNames[k] };
     k++;
   }
-  ntabs = 19; /* CUSTOM_FORK */
+  ntabs = 20; /* CUSTOM_FORK */
   static const Opt OPENS[] = { { "play", "Plays at once" }, { "page", "Its page" } };
   if (!form_touch())
     set_s(&tabS[ntabs++], "liveOpen", "Opening a Live TV channel",
@@ -2342,7 +2342,8 @@ static void build(void) {
   set_s(&videosBase, "videosTab", "Videos", "Shown when an addon brings YouTube videos and channels", OO, 2, "true");
   tabS[16] = videosBase;
   set_s(&tabS[17], "historyTab", "History", "Full Trakt-synced watch history with Edit & Reset", OO, 2, "true"); /* CUSTOM_FORK */
-  set_s(&tabS[18], "mcuTab", "MCU", "Prime Collection: Marvel & Multiverse in chronological order", OO, 2, "true"); /* CUSTOM_FORK */
+  set_s(&tabS[18], "letterboxdTab", "Letterboxd", "Per-profile Watchlist, Diary, Personal Lists & Curated Rankings", OO, 2, "true"); /* CUSTOM_FORK */
+  set_s(&tabS[19], "mcuTab", "MCU", "Prime Collection: Marvel & Multiverse in chronological order", OO, 2, "true"); /* CUSTOM_FORK */
   live_addon_opts();
   /* language names are shown in their own language, never translated */
   set_s(&langS[0], "uiLang", "Language", "The app restarts in the new language", NULL, 0, "auto");
@@ -2709,7 +2710,8 @@ static void on_speed(int ok, double mbps, void *ud) {
    leave anime out of Shows and Movies */
 static void tabs_changed(const char *k) {
   if (strcmp(k, "discoverTab") && strcmp(k, "collectionsTab") && strcmp(k, "streamingsTab") &&
-      strcmp(k, "novelasTab") && strcmp(k, "historyTab") && strcmp(k, "netflixTab") && strcmp(k, "appleTab") &&
+      strcmp(k, "novelasTab") && strcmp(k, "historyTab") && strcmp(k, "letterboxdTab") &&
+      strcmp(k, "netflixTab") && strcmp(k, "appleTab") &&
       strcmp(k, "maxTab") && strcmp(k, "primeTab") && strcmp(k, "disneyTab") && strcmp(k, "globoTab") &&
       strcmp(k, "paramountTab") && strcmp(k, "mcuTab") && strcmp(k, "showsTab") &&
       strcmp(k, "moviesTab") && strcmp(k, "animeTab") && strcmp(k, "catalogueTab") && strcmp(k, "liveTab") &&

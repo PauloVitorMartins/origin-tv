@@ -202,8 +202,8 @@ static int film_load(void) {
     seek_preview_note("range", "preview skipped: no memory for the range reader");
     return 0;
   }
-  /* CUSTOM_FORK: Allow CDNs/Debrid servers that cap per-request 206 chunk sizes instead of failing with NR_NORANGE */
-  net_range_strict(S.net, 0);
+  /* Match upstream Origin: strict Content-Range verification prevents FFmpeg from misreading non-range responses as corrupt/hopeless */
+  net_range_strict(S.net, 1);
   return 1;
 }
 /* the film of this request, open: the one kept from the last picture, or read now */
@@ -225,7 +225,8 @@ static int film_open(Request *r) {
   report(r, S.why());
   if (S.file && strlen(net_range_url(S.net)) < sizeof S.at - 1)
     snprintf(S.at, sizeof S.at, "%s", net_range_url(S.net));
-  if (!S.file && !r->limit && !r->fail && current(r)) {
+  /* Only mark film permanently hopeless if we actually read substantial header bytes without a network/budget error and still found no index */
+  if (!S.file && !r->limit && !r->fail && r->bytes >= 65536 && r->second >= 0 && current(r)) {
     pthread_mutex_lock(&lock);
     hopeless = r->film;
     pthread_mutex_unlock(&lock);

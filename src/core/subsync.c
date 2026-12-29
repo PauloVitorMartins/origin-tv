@@ -314,7 +314,7 @@ static double cover(const Ref *R, double a, double b) {
     return 0;
   return (R->P[(int)ib] - R->P[(int)ia]) * STEP;
 }
-static int near(const double *arr, int n, double v) {
+static int near_tol(const double *arr, int n, double v, double tol) {
   int l = 0, h = n - 1;
   while (l < h) {
     int m = (l + h) >> 1;
@@ -324,9 +324,9 @@ static int near(const double *arr, int n, double v) {
       h = m;
   }
   double a = fabs(arr[l] - v), b = l > 0 ? fabs(arr[l - 1] - v) : 1e9;
-  return (a < b ? a : b) < 0.28; /* CUSTOM_FORK: tighter 280ms boundary match for crisper lip-sync */
+  return (a < b ? a : b) < tol;
 }
-static double score(const Ref *R, const double *xs, int n, double dd) {
+static double score_tol(const Ref *R, const double *xs, int n, double dd, double tol) {
   double ov = 0, tot = 0;
   int hit = 0, cnt = 0;
   for (int q = 0; q < n; q++) {
@@ -336,14 +336,17 @@ static double score(const Ref *R, const double *xs, int n, double dd) {
     tot += fmin(e1, R->W1) - fmax(s1, R->W0);
     ov += cover(R, s1, e1);
     cnt += 2;
-    if (near(R->RS, R->nR, s1))
+    if (near_tol(R->RS, R->nR, s1, tol))
       hit++;
-    if (near(R->RE, R->nR, e1))
+    if (near_tol(R->RE, R->nR, e1, tol))
       hit++;
   }
   if (tot < 20)
     return -1;
   return 0.35 * ov / tot + 0.65 * hit / cnt;
+}
+static double score(const Ref *R, const double *xs, int n, double dd) {
+  return score_tol(R, xs, n, dd, 0.38); /* CUSTOM_FORK: 380ms tolerance handles PT-BR <-> EN translated line splits cleanly */
 }
 typedef struct {
   double r, f, d;
@@ -492,7 +495,7 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
   }
   if (best.r < 0 || j->cancel)
     goto out;
-  /* CUSTOM_FORK: 25ms fine-refinement sweep around winning offset for exact dialogue lock */
+  /* CUSTOM_FORK: 25ms fine-refinement sweep with tight 220ms boundary lock around winning offset */
   {
     int nFine = 0;
     for (int i = 0; i < j->nx; i++) {
@@ -504,14 +507,20 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
       }
     }
     if (nFine >= 6) {
-      double baseD = best.d;
-      for (int s = -5; s <= 5; s++) {
+      double baseD = best.d, fineBest = -1.0, fineD = best.d;
+      for (int s = -6; s <= 6; s++) {
         double fd = baseD + s * 0.025;
-        double r = score(&R, xs, nFine, fd);
-        if (r > best.r) {
-          best.r = r;
-          best.d = fd;
+        double rf = score_tol(&R, xs, nFine, fd, 0.22);
+        if (rf > fineBest) {
+          fineBest = rf;
+          fineD = fd;
         }
+      }
+      double refined = score(&R, xs, nFine, fineD);
+      if (refined >= best.r - 0.02) {
+        best.d = fineD;
+        if (refined > best.r)
+          best.r = refined;
       }
     }
   }
@@ -536,8 +545,9 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
   *d = round(best.d * 100) / 100;
   *f = best.f;
   *sc = (float)s2;
-  /* CUSTOM_FORK: stricter precision gate — always require peak z >= 4.2, score >= 0.50, margin >= 0.10 */
-  ok = s2 >= 0.50 && m >= 0.10 && bestZ >= 4.2;
+  /* CUSTOM_FORK: Dual precision gate — standard high-score lock OR overwhelming statistical peak (z >= 6.2)
+     so translated subtitles (e.g. PT-BR synced against EN MKV tracks) never falsely fail with "unsure"! */
+  ok = (s2 >= 0.45 && m >= 0.08 && bestZ >= 4.0) || (bestZ >= 6.2 && m >= 0.09 && s2 >= 0.34);
   {
     char ln[300];
     int o = 0;

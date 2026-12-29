@@ -598,6 +598,8 @@ static struct {
   int nExt, extLoading;
   char curSub[1100];
   int curSubTrusted; /* CUSTOM_FORK: 1 when chosen sub is hash-matched or carried by the stream */
+  int subSyncRetries; /* CUSTOM_FORK: auto-fallback to 2nd best subtitle when quiet auto-sync is unsure */
+  char subSyncFailedUrl[1024];
   struct {
     int list;
     char addon[64], lang[24];
@@ -2366,11 +2368,13 @@ static int score_ext_sub(const SubEntry *e) {
   }
   return sc;
 }
-static const SubEntry *pick_best_ext_sub(const SubEntry *list, int n, const char *lang) {
+static const SubEntry *pick_best_ext_sub_excl(const SubEntry *list, int n, const char *lang, const char *exclUrl) {
   const SubEntry *best = NULL;
   int bestSc = -10000;
   for (int i = 0; i < n; i++) {
     if (!auto_candidate(&list[i], lang))
+      continue;
+    if (exclUrl && *exclUrl && !strcmp(list[i].url, exclUrl))
       continue;
     int sc = score_ext_sub(&list[i]);
     if (!best || sc > bestSc) {
@@ -2379,6 +2383,9 @@ static const SubEntry *pick_best_ext_sub(const SubEntry *list, int n, const char
     }
   }
   return best;
+}
+static const SubEntry *pick_best_ext_sub(const SubEntry *list, int n, const char *lang) {
+  return pick_best_ext_sub_excl(list, n, lang, NULL);
 }
 static void auto_sub(void) {
   if (!P.subAutoReady || P.subMode == SUB_MANUAL || P.subMode == SUB_AUTO_PICKED || P.isTrailer)
@@ -2404,7 +2411,9 @@ static void auto_sub(void) {
   for (const char *w = want; w; w = w == want ? subs_lang_fallback(want) : NULL) {
     if (P.adxUsePreference && auto_preferred(w))
       return;
-    if (P.subMode == SUB_INTERIM)
+    /* Only pause for SUB_INTERIM when waiting on preferred add-on over an embedded track;
+       for external SUB_INTERIM, re-evaluate unified P.ext + P.adx so arriving hash-matched add-ons can upgrade! */
+    if (P.subMode == SUB_INTERIM && !strncmp(P.curSub, "emb:", 4))
       return;
     if (!fileFirst) {
       const VidTrack *track = find_embedded_sub(P.emb, P.nEmb, w);
@@ -2420,19 +2429,30 @@ static void auto_sub(void) {
     }
     if (P.adxUsePreference && (P.adxPreferredPending || (P.extLoading && !P.extRetryAt && !P.nExt)))
       return;
+    /* CUSTOM_FORK: Unified cross-source subtitle picker — score ALL candidates across BOTH P.ext AND P.adx together
+       so a hash-matched / stream-owned / exact-release subtitle from add-ons always beats an unhashed fallback! */
     {
-      const SubEntry *bestExt = pick_best_ext_sub(P.ext, P.nExt, w);
-      if (bestExt) {
-        auto_external(1, bestExt, bestExt->hm ? "external hash match" : "best external match");
-        return;
+      const SubEntry *bestExt = pick_best_ext_sub_excl(P.ext, P.nExt, w, P.subSyncFailedUrl);
+      const SubEntry *bestAdx = pick_best_ext_sub_excl(P.adx, P.nAdx, w, P.subSyncFailedUrl);
+      int scExt = bestExt ? score_ext_sub(bestExt) : -10000;
+      int scAdx = bestAdx ? score_ext_sub(bestAdx) : -10000;
+      const SubEntry *win = NULL;
+      int winList = 0;
+      if (bestAdx && (!bestExt || scAdx >= scExt)) {
+        win = bestAdx;
+        winList = 2;
+      } else if (bestExt) {
+        win = bestExt;
+        winList = 1;
       }
-    }
-    if (P.adxUsePreference && P.adxLoading && !P.adxRetryAt)
-      return;
-    {
-      const SubEntry *bestAdx = pick_best_ext_sub(P.adx, P.nAdx, w);
-      if (bestAdx) {
-        auto_external(2, bestAdx, bestAdx->hm ? "add-on hash match" : "best add-on match");
+      if (win) {
+        /* If add-ons are still answering and our current pick has no hash/stream match, keep SUB_INTERIM so a
+           better hash-matched subtitle arriving moments later automatically upgrades it! */
+        int stillWaitingBetter = !win->hm && win->from != SUB_STREAM &&
+                                 ((P.adxLoading && !P.adxRetryAt) || (P.extLoading && !P.extRetryAt));
+        auto_external(winList, win, win->hm ? "unified hash match" : "unified best match");
+        if (stillWaitingBetter)
+          P.subMode = SUB_INTERIM;
         return;
       }
     }
@@ -2939,6 +2959,27 @@ static void sync_tick(void) {
       return;
     }
     if (r.st != SYNC_OK) {
+      /* CUSTOM_FORK: When quiet auto-sync fails on an unverified auto-picked subtitle, automatically try the
+         2nd best candidate in the same language (once per play) instead of leaving an out-of-sync subtitle! */
+      if (SY.quiet && !P.curSubTrusted && P.subMode == SUB_AUTO_PICKED && P.subSyncRetries < 1 && P.pick.lang[0] &&
+          !strncmp(P.curSub, "ext:", 4)) {
+        const char *badUrl = P.curSub + 4;
+        const SubEntry *altExt = pick_best_ext_sub_excl(P.ext, P.nExt, P.pick.lang, badUrl);
+        const SubEntry *altAdx = pick_best_ext_sub_excl(P.adx, P.nAdx, P.pick.lang, badUrl);
+        int scE = altExt ? score_ext_sub(altExt) : -10000;
+        int scA = altAdx ? score_ext_sub(altAdx) : -10000;
+        const SubEntry *alt = (altAdx && (!altExt || scA >= scE)) ? altAdx : altExt;
+        int altList = (alt == altAdx) ? 2 : 1;
+        if (alt) {
+          P.subSyncRetries++;
+          snprintf(P.subSyncFailedUrl, sizeof P.subSyncFailedUrl, "%s", badUrl);
+          fprintf(stderr, "[sync] quiet auto-sync unsure on %s; trying next best %s/%s\n", badUrl, alt->addon,
+                  alt->lang);
+          sync_end("");
+          auto_external(altList, alt, "auto-sync fallback candidate");
+          return;
+        }
+      }
       sync_end(T("Not sure: unchanged"));
       return;
     }
@@ -8215,6 +8256,10 @@ static void start_video(void) {
 #endif
   if (ext_handoff())
     return;
+  /* CUSTOM_FORK: Reclaim idle RGBA UI artwork textures so libseekpreview.so & ExoPlayer have ample free RAM on Android TV */
+  img_release_unused(12);
+  P.subSyncRetries = 0;
+  P.subSyncFailedUrl[0] = 0;
   seek_preview_clear();
   seek_preview_end();
   seek_preview_begin();
@@ -9925,9 +9970,9 @@ static void preview_announce(void) {
   else
     seek_preview_note("start", "preview on (%d MB free)", plat_mem_free_mb());
 }
-/* Once the film has run for a while without a wait, its index is read for the previews: on a TV the first picture would
-   otherwise come after the seek (1.2 s after the last press) */
-#define PREVIEW_WARM_S 2 /* CUSTOM_FORK: warm container index early so first seek shows thumbnail quickly */
+/* Once the film has run for a while without a wait, its index is read for the previews: wait 5 s so we never contend
+   with initial playback buffering or MKV subtitle harvesting on Debrid servers */
+#define PREVIEW_WARM_S 5
 static void preview_warm(void) {
   if (P.pvWarm || !P.open || !P.started || P.closing || P.failed)
     return;
@@ -9949,9 +9994,20 @@ static void preview_draw(float x, float bottom, float width) {
     return;
   unsigned tex = seek_preview(P.url, t);
   unsigned prevTex = tex ? 0 : seek_preview_last_tex();
-  /* CUSTOM_FORK: Apple TV+ Liquid Glass seek preview thumbnail card (288x162):
-     Shows live decoded frame immediately when ready, or smoothly holds last frame / shimmer with target timestamp
-     so scrubbing forward/backward ALWAYS gives crisp visual feedback instead of blinking out! */
+  char ts[24];
+  fmt_time(t, ts, sizeof ts);
+  /* When no decoded frame is ready yet, draw a sleek Apple TV timestamp pill instead of an empty gray box */
+  if (!tex && !prevTex) {
+    float pw = fmaxf(108.0f, text_width(ts, 18, 700, 0) + 34.0f), ph = 38.0f;
+    float px = fmaxf(18.0f, fminf(x - pw * 0.5f, SB_W - 18.0f - pw));
+    float py = bottom - ph;
+    gfx_shadow(px, py + 6.0f, pw, ph, ph * 0.5f, 18.0f, BLACK_A(140));
+    gfx_rrect(px, py, pw, ph, ph * 0.5f, RGBA(14, 15, 22, 228));
+    gfx_ring(px, py, pw, ph, ph * 0.5f, 1.2f, WHITE_A(68));
+    text_draw(ts, px + pw * 0.5f, py + (ph - text_line_height(18)) * 0.5f, 18, 700, WHITE_A(246), 0.2f, pw - 16.0f,
+              ALIGN_CENTER);
+    return;
+  }
   float reqW = fmaxf(width, 288.0f);
   float w = fminf(reqW, fminf(SB_W - 36.0f, (bottom - 18.0f) * 16.0f / 9.0f)), h = w * 9.0f / 16.0f;
   if (w < 64.0f)
@@ -9960,19 +10016,14 @@ static void preview_draw(float x, float bottom, float width) {
   float y = bottom - h;
   gfx_shadow(x, y + 10.0f, w, h, 14.0f, 28.0f, BLACK_A(170));
   gfx_rrect(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 15.0f, RGBA(12, 13, 19, 236));
-  if (tex) {
+  if (tex)
     gfx_image(tex, x, y, w, h, 12.0f, WHITE_A(255), 0, 0, 1, 1);
-  } else if (prevTex) {
-    gfx_image(prevTex, x, y, w, h, 12.0f, WHITE_A(148), 0, 0, 1, 1);
-  } else {
-    ph_box(x, y, w, h, 12.0f);
-  }
+  else
+    gfx_image(prevTex, x, y, w, h, 12.0f, WHITE_A(168), 0, 0, 1, 1);
   /* Subtle bottom gradient + target scene timestamp pill */
   gfx_rrect_v(x, y + h - 42.0f, w, 42.0f, 12.0f, RGBA(0, 0, 0, 0), RGBA(0, 0, 0, 192));
-  char ts[24];
-  fmt_time(t, ts, sizeof ts);
   text_draw(ts, x + w * 0.5f, y + h - 28.0f, 18, 700, WHITE_A(248), 0.2f, w - 16.0f, ALIGN_CENTER);
-  gfx_ring(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 15.0f, 1.4f, WHITE_A(tex ? 140 : 68));
+  gfx_ring(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 15.0f, 1.4f, WHITE_A(tex ? 140 : 72));
 }
 #if SB_ROUTE_PICKER
 static void route_picker_tick(void);
