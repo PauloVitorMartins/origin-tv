@@ -30,8 +30,10 @@
 #include "core/stremio.h"
 #include "core/store.h"
 #include "ui/gfx.h"
+#include "ui/glass.h" /* CUSTOM_FORK: Origin native Liquid Glass shell & specular rim */
 #include "ui/icon.h" /* CUSTOM_FORK: crisp monochrome icons in profile editor & avatar gallery */
 #include "ui/img.h"
+#include "ui/orbs.h" /* CUSTOM_FORK: Origin native reactive ambient light orbs */
 #include "ui/text.h"
 #include "ui/widgets.h"
 #include "ui/sound.h" /* CUSTOM_FORK: tactile audio feedback for profile reorder */
@@ -77,6 +79,9 @@ static struct {
   int kids; /* the pad is the Kids mode's parent PIN (it is also drawn and driven while the Kids browser is up) */
   NvProfile pinFor;
   float foc[MAXP];
+  Orbs orbs; /* CUSTOM_FORK: living reactive ambient atmosphere */
+  Pill dockPill; /* CUSTOM_FORK: gliding Liquid Glass focus pill for unified action dock */
+  float dockA;
   void (*back)(void); /* opened by the profile panel: Back out of the pad or the form returns there */
   double shakeAt; /* a wrong PIN: the message shakes */
 } P;
@@ -683,31 +688,29 @@ static void pe_draw(void) {
     return;
   }
 
-  if (PE.mode == 1) { /* Clean monochrome Visual Profile Editor card */
-    float cw = ph ? fminf(SB_W - 28, 440) : 1140;
-    float ch = ph ? fminf(SB_H - 96, 620) : 680;
+  if (PE.mode == 1) { /* Apple TV / Origin Liquid Glass Visual Profile Editor */
+    float cw = ph ? fminf(SB_W - 28, 440) : 1120;
+    float ch = ph ? fminf(SB_H - 96, 620) : 672;
     float cx = SB_W / 2 - cw / 2, cy = SB_H / 2 - ch / 2;
-    gfx_shadow(cx, cy + 20, cw, ch, 28, 60, BLACK_A(170));
-    gfx_rrect(cx, cy, cw, ch, 28, RGBA(18, 18, 24, 248));
-    gfx_ring(cx, cy, cw, ch, 28, 1.5f, WHITE_A(36));
+    lglass_shell(cx, cy, cw, ch, 30, RGBA(14, 15, 22, 232), 1.0f);
 
     unsigned col = EDIT_COLORS[PE.colorIdx];
     float lx = cx + (ph ? cw / 2 : 190);
     float avD = ph ? 96 : 220;
     float avX = ph ? lx - avD / 2 : cx + 76;
-    float avY = ph ? cy + 28 : cy + 145;
+    float avY = ph ? cy + 28 : cy + 146;
 
     /* Header */
     if (!ph)
-      text_draw(T("Edit profile"), cx + 76, cy + 44, 40, 700, WHITE_A(255), -0.4f, 500, ALIGN_LEFT);
+      text_draw(T("Edit profile"), cx + 76, cy + 46, 38, 600, WHITE_A(250), -0.8f, 500, ALIGN_LEFT);
 
-    /* Avatar preview (Disney+ crisp obsidian backing, ZERO color bleed) */
-    float avR = avD * 0.16f;
-    gfx_shadow(avX, avY + 14, avD, avD, avR, 34, BLACK_A(155));
+    /* Avatar preview (crisp squircle over neutral obsidian backing, ZERO color bleed) */
+    float avR = avD * 0.21f;
+    gfx_shadow(avX, avY + 16, avD, avD, avR, 38, BLACK_A(160));
     int reqD = (int)(avD + 0.5f);
     GLuint prevTex = PE.avatar[0] && reqD > 0 ? img_get_shaped(PE.avatar, reqD, reqD, avR, 1) : 0;
     if (prevTex) {
-      gfx_rrect(avX, avY, avD, avD, avR, RGB(16, 17, 24));
+      gfx_rrect(avX, avY, avD, avD, avR, RGB(15, 16, 22));
       gfx_image(prevTex, avX, avY, avD, avD, 0, WHITE_A(255), 0, 0, 1, 1);
     } else {
       gfx_rrect(avX, avY, avD, avD, avR, RGB((col >> 16) & 255, (col >> 8) & 255, col & 255));
@@ -722,11 +725,12 @@ static void pe_draw(void) {
       text_draw(ini, avX + avD / 2, avY + avD / 2 - text_line_height(px) / 2, px, 700, WHITE_A(255), 0, 0,
                 ALIGN_CENTER);
     }
-    gfx_ring(avX, avY, avD, avD, avR, 1.5f, WHITE_A(56));
+    gfx_ring(avX, avY, avD, avD, avR, 1.4f, WHITE_A(48));
+    lglass_rim(avX, avY, avD, avD, avR, 0.08f, 0.35f, 1);
     if (!ph) {
-      text_draw(PE.name, avX + avD / 2, avY + avD + 26, 30, 700, WHITE_A(245), 0, 280, ALIGN_CENTER);
+      text_draw(PE.name, avX + avD / 2, avY + avD + 26, 28, 600, WHITE_A(245), -0.3f, 280, ALIGN_CENTER);
       text_draw(cloudsync_connected() ? T("Synced with Cloud Sync") : T("Local profile on this TV"), avX + avD / 2,
-                avY + avD + 68, 18, 500, WHITE_A(135), 0, 280, ALIGN_CENTER);
+                avY + avD + 66, 17, 400, WHITE_A(125), 0, 280, ALIGN_CENTER);
     }
 
     /* Right column rows (or stacked on phone) */
@@ -908,24 +912,25 @@ static void pe_draw(void) {
           float y = gridTop + r * rowH - PE.scrollY;
           if (y + cell < gridTop - 40 || y > gridTop + gridH + 40)
             continue;
-          float sc = foc ? 1.0f + 0.09f * PE.gFoc : 1.0f;
-          float rad = cell * 0.16f;
-          gfx_scale_push(sc, sc, x + cell / 2, y + cell / 2);
+          float sc = foc ? 1.0f + 0.085f * PE.gFoc : 1.0f;
+          float liftY = foc ? -8.0f * PE.gFoc : 0.0f;
+          float rad = cell * 0.21f;
+          gfx_scale_push(sc, sc, x + cell / 2, y + liftY + cell / 2);
           if (foc)
-            gfx_shadow(x, y + 12, cell, cell, rad, 28, BLACK_A(170));
-          gfx_rrect(x, y, cell, cell, rad, RGB(18, 19, 28));
-          profile_avatar_draw_r(PE.items[i].url, x, y, cell, rad);
+            gfx_shadow(x, y + liftY + 16, cell, cell, rad, 34, BLACK_A(180));
+          gfx_rrect(x, y + liftY, cell, cell, rad, RGB(16, 17, 23));
+          profile_avatar_draw_r(PE.items[i].url, x, y + liftY, cell, rad);
           int isCurrent = PE.avatar[0] && !strcmp(PE.avatar, PE.items[i].url);
           if (isCurrent) {
-            gfx_circle(x + cell - 22, y + 22, 16, WHITE_A(248));
-            icon_draw("check", x + cell - 31, y + 13, 18, RGB(10, 10, 14));
+            gfx_shadow(x + cell - 38, y + liftY + 8, 30, 30, 15, 10, BLACK_A(120));
+            gfx_circle(x + cell - 23, y + liftY + 23, 15, WHITE_A(248));
+            icon_draw("check", x + cell - 31, y + liftY + 15, 16, RGB(10, 10, 14));
           }
           if (foc) {
-            if (!app_motion_reduced())
-              gfx_glare(x, y, cell, cell, rad, 0.28f + 0.14f * sinf((float)app_now() * 1.1f), WHITE_A(24));
-            gfx_ring(x - 5.0f, y - 5.0f, cell + 10.0f, cell + 10.0f, rad + 5.0f, 3.6f, WHITE_A(252));
+            lglass_rim(x, y + liftY, cell, cell, rad, 0.08f, 0.42f * PE.gFoc, 1);
+            gfx_ring(x, y + liftY, cell, cell, rad, 2.0f, WHITE_A((int)(235 * PE.gFoc)));
           } else {
-            gfx_ring(x, y, cell, cell, rad, 1.1f, WHITE_A(26));
+            gfx_ring(x, y + liftY, cell, cell, rad, 1.0f, WHITE_A(22));
           }
           gfx_scale_pop();
           if (P.open)
@@ -1281,17 +1286,24 @@ static int key(int k) {
     }
     return 1;
   }
-  if (P.syncBtn) { /* CUSTOM_FORK: Cloud Sync (1), Edit Profiles (2), Reorder (3) buttons below profiles */
+  if (P.syncBtn) { /* CUSTOM_FORK: Unified Apple Liquid Glass dock below profiles */
     int canEdit = prof_local() && prof_count() > 0;
     int canReorder = prof_local() && prof_count() > 1;
     int maxBtn = canReorder ? 3 : canEdit ? 2 : 1;
-    if (k == K_UP)
+    if (k == K_UP) {
       P.syncBtn = 0;
-    else if (k == K_LEFT && P.syncBtn > 1)
+      orbs_push(&P.orbs, ORB_UP, 0.35f);
+      sound_focus();
+    } else if (k == K_LEFT && P.syncBtn > 1) {
       P.syncBtn--;
-    else if (k == K_RIGHT && P.syncBtn < maxBtn)
+      orbs_push(&P.orbs, ORB_LEFT, 0.3f);
+      sound_focus();
+    } else if (k == K_RIGHT && P.syncBtn < maxBtn) {
       P.syncBtn++;
-    else if (k == K_OK) {
+      orbs_push(&P.orbs, ORB_RIGHT, 0.3f);
+      sound_focus();
+    } else if (k == K_OK) {
+      orbs_push(&P.orbs, ORB_OK, 0.45f);
       if (P.syncBtn == 1)
         sync_open();
       else if (P.syncBtn == 2 && canEdit) {
@@ -1307,20 +1319,29 @@ static int key(int k) {
         P.reorderMode = 1;
         sound_play(SND_TOGGLE);
       }
-    } else if (k == K_BACK)
+    } else if (k == K_BACK) {
       P.syncBtn = 0;
+      orbs_push(&P.orbs, ORB_BACK, 0.3f);
+    }
     return 1;
   }
   if (k == K_DOWN && prof_local() && !P.editPickMode) {
     P.holdOk = 0;
     P.syncBtn = 1;
+    orbs_push(&P.orbs, ORB_DOWN, 0.35f);
+    sound_focus();
   } else if (k == K_LEFT && P.idx > 0) {
     P.holdOk = 0;
     P.idx--;
+    orbs_push(&P.orbs, ORB_LEFT, 0.42f);
+    sound_focus();
   } else if (k == K_RIGHT && P.idx < n - 1) {
     P.holdOk = 0;
     P.idx++;
+    orbs_push(&P.orbs, ORB_RIGHT, 0.42f);
+    sound_focus();
   } else if (k == K_OK) {
+    orbs_push(&P.orbs, ORB_OK, 0.45f);
     if (!P.editPickMode && prof_local() && prof_count() > 1 && P.idx < prof_count() && !app_ptr_pressing()) {
       if (!P.holdOk) {
         P.holdOk = 1;
@@ -1347,6 +1368,9 @@ static int key(int k) {
 }
 static void tick(float dt) {
   osk_tick(&P.osk, dt);
+  orbs_step(&P.orbs, dt, 0, 1.15f, 3.0f);
+  pill_tick(&P.dockPill, dt);
+  P.dockA += ((P.syncBtn ? 1.0f : 0.0f) - P.dockA) * (dt * 11 > 1 ? 1 : dt * 11);
   if (PE.mode == 2) {
     float s = dt * 14 > 1 ? 1 : dt * 14;
     PE.scrollY += (PE.targetScrollY - PE.scrollY) * s;
@@ -1363,7 +1387,7 @@ static void tick(float dt) {
       sound_play(SND_TOGGLE);
     }
   }
-  float a = dt * 14 > 1 ? 1 : dt * 14;
+  float a = dt * 12 > 1 ? 1 : dt * 12;
   for (int i = 0; i < MAXP; i++)
     P.foc[i] += ((i == P.idx && !P.pinMode && !P.syncBtn ? 1.0f : 0.0f) - P.foc[i]) * a;
 }
@@ -1450,22 +1474,27 @@ int profile_avatar_draw_r(const char *av, float x, float y, float D, float r) {
   return t != 0;
 } /* (rounded square: the bar and the profile panel, as Netflix's) */
 static void disc(float x, float y, float D, unsigned color, const char *name, const char *av, float foc, int lock) {
-  /* CUSTOM_FORK: Disney+ / Apple TV+ profile tile:
-     - ZERO color bleed: when an avatar image is present, draw over neutral obsidian backing & dim unselected tiles
-       with a neutral cinematic dark veil (never bleeding the profile's red/green/blue tint through the photo!)
-     - Deep floating shadow + breathable 7px white outer focus ring + subtle specular sheen on focus */
-  float s = 1.0f + 0.11f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.16f;
+  /* CUSTOM_FORK: Apple tvOS / Origin Focus Engine profile tile:
+     - Physical spring elevation (lifts upward -14px + smooth scale + deepening floor shadow)
+     - Neutral obsidian backing behind photos (ZERO color bleed) + soft cinematic recession when idle
+     - Specular Liquid Glass top catchlight (lglass_rim) + razor-delicate luminous edge (NO clunky 4px outline!) */
+  int ph = form_touch();
+  float liftY = ph ? 0.0f : -14.0f * foc;
+  float s = 1.0f + 0.095f * foc, cx = x + D / 2, cy = y + liftY + D / 2, r = D * 0.21f;
   gfx_scale_push(s, s, cx, cy);
-  gfx_shadow(x, y + 14.0f + 8.0f * foc, D, D, r, 24.0f + 22.0f * foc, BLACK_A((int)(115 + 65 * foc)));
+  /* Soft grounded elevation shadow shifting down as the card floats toward the viewer */
+  gfx_shadow(x, y + liftY + 16.0f + 18.0f * foc, D, D, r, 22.0f + 34.0f * foc, BLACK_A((int)(105 + 100 * foc)));
+  if (foc > 0.04f)
+    gfx_shadow(x, y + liftY, D, D, r, 26.0f, WHITE_A((int)(28.0f * foc * foc)));
 
   int reqD = (int)(D + 0.5f);
   GLuint tex = av && *av && reqD > 0 ? img_get_shaped(av, reqD, reqD, r, 1) : 0;
   if (tex) {
-    gfx_rrect(x, y, D, D, r, RGB(16, 17, 24));
-    gfx_image(tex, x, y, D, D, 0, WHITE_A(255), 0, 0, 1, 1);
+    gfx_rrect(x, y + liftY, D, D, r, RGB(15, 16, 22));
+    gfx_image(tex, x, y + liftY, D, D, 0, WHITE_A(255), 0, 0, 1, 1);
   } else {
-    gfx_rrect(x, y, D, D, r, RGB((color >> 16) & 255, (color >> 8) & 255, color & 255));
-    gfx_rrect_v(x, y, D, D, r, WHITE_A(36), BLACK_A(48));
+    gfx_rrect(x, y + liftY, D, D, r, RGB((color >> 16) & 255, (color >> 8) & 255, color & 255));
+    gfx_rrect_v(x, y + liftY, D, D, r, WHITE_A(36), BLACK_A(48));
     char ini[8] = { 0 };
     {
       const unsigned char *u = (const unsigned char *)name;
@@ -1475,56 +1504,53 @@ static void disc(float x, float y, float D, unsigned color, const char *name, co
     if (ini[0] >= 'a' && ini[0] <= 'z')
       ini[0] -= 32;
     float px = D * 0.44f;
-    text_draw(ini, cx, cy - text_line_height(px) / 2, px, 700, WHITE_A(255), 0, 0, ALIGN_CENTER);
+    text_draw(ini, cx, cy - text_line_height(px) / 2, px, 600, WHITE_A(255), 0, 0, ALIGN_CENTER);
   }
-  /* Neutral cinematic dim on unselected tiles (preserves true skin tones & artwork colors!) */
+  /* Gentle neutral recession on unfocused tiles (preserves natural artwork & skin tones) */
   if (foc < 0.99f)
-    gfx_rrect(x, y, D, D, r, BLACK_A((int)(96.0f * (1.0f - foc))));
-  /* Subtle specular sheen on focused tile */
-  if (foc > 0.05f && !app_motion_reduced()) {
-    float gpos = 0.28f + 0.14f * sinf((float)app_now() * 1.1f);
-    gfx_glare(x, y, D, D, r, gpos, WHITE_A((int)(24.0f * foc)));
+    gfx_rrect(x, y + liftY, D, D, r, BLACK_A((int)(78.0f * (1.0f - foc))));
+  /* Subtle Liquid Glass top-edge specular light + delicate hairline rim */
+  if (foc > 0.04f) {
+    lglass_light(0.24f + 0.10f * sinf((float)app_now() * 0.9f));
+    lglass_rim(x, y + liftY, D, D, r, 0.06f * foc, 0.45f * foc, 1);
+    gfx_rrect_v(x, y + liftY, D, D * 0.42f, r, WHITE_A((int)(20.0f * foc)), WHITE_A(0));
   }
-  /* Crisp subtle hairline when idle; Disney+ breathable outer ring (7px gap) when focused */
-  if (foc < 0.95f)
-    gfx_ring(x, y, D, D, r, 1.2f, WHITE_A((int)(32.0f * (1.0f - foc))));
-  if (foc > 0.05f) {
-    float gap = form_touch() ? 4.0f : 7.0f;
-    float fa = foc * foc; /* crisp focus handoff without lingering gray rings on previous tile */
-    gfx_ring(x - gap, y - gap, D + gap * 2.0f, D + gap * 2.0f, r + gap, form_touch() ? 2.6f : 4.0f,
-             WHITE_A((int)(255.0f * fa)));
+  gfx_ring(x, y + liftY, D, D, r, foc > 0.25f ? 1.8f : 1.1f, WHITE_A((int)(26.0f + 188.0f * foc * foc)));
+  if (foc > 0.08f) {
+    float gap = ph ? 4.0f : 6.0f;
+    float fa = foc * foc;
+    gfx_ring(x - gap, y + liftY - gap, D + gap * 2.0f, D + gap * 2.0f, r + gap, ph ? 1.8f : 2.2f,
+             WHITE_A((int)(215.0f * fa)));
   }
   gfx_scale_pop();
 
-  int ph = form_touch();
-  float ny = y + D + (ph ? 14.0f : 38.0f);
-  int npx = ph ? 15 : 30;
-  text_draw(name, cx, ny + 8.0f * foc, npx, foc > 0.5f ? 700 : 500, WHITE_A((int)(155 + 100 * foc)), -0.2f, D + 44,
-            ALIGN_CENTER);
+  float ny = y + D + (ph ? 14.0f : 34.0f) + (ph ? 0.0f : 6.0f * foc);
+  int npx = ph ? 15 : 28;
+  text_draw(name, cx, ny, npx, foc > 0.5f ? 600 : 500, WHITE_A((int)(138 + 117 * foc)), -0.3f, D + 44, ALIGN_CENTER);
   if (lock) {
-    float pw = ph ? 42.0f : 62.0f, phh = ph ? 18.0f : 26.0f;
-    float py = ny + 8.0f * foc + text_line_height(npx) + 8.0f;
-    gfx_rrect(cx - pw / 2, py, pw, phh, phh / 2, WHITE_A((int)(18 + 14 * foc)));
-    gfx_ring(cx - pw / 2, py, pw, phh, phh / 2, 1.0f, WHITE_A((int)(42 + 28 * foc)));
-    text_draw(T("PIN"), cx, py + (phh - text_line_height(ph ? 10 : 14)) / 2, ph ? 10 : 14, 700,
-              WHITE_A((int)(155 + 75 * foc)), 1.0f, pw - 8, ALIGN_CENTER);
+    float isz = ph ? 13.0f : 17.0f;
+    float ly = ny + text_line_height(npx) + (ph ? 4.0f : 8.0f);
+    icon_draw("p_lock", cx - isz * 0.5f, ly, isz, WHITE_A((int)(110 + 110 * foc)));
   }
 }
 static void add_tile(float x, float y, float D, float foc) {
-  float s = 1.0f + 0.11f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.16f, l = D * 0.30f, t = D * 0.032f;
+  int ph = form_touch();
+  float liftY = ph ? 0.0f : -14.0f * foc;
+  float s = 1.0f + 0.095f * foc, cx = x + D / 2, cy = y + liftY + D / 2, r = D * 0.21f;
   gfx_scale_push(s, s, cx, cy);
-  gfx_rrect(x, y, D, D, r, WHITE_A((int)(10 + 14 * foc)));
-  gfx_ring(x, y, D, D, r, 1.6f, WHITE_A((int)(56 + 130 * foc)));
-  if (foc > 0.02f) {
-    float gap = form_touch() ? 4.0f : 7.0f;
-    gfx_ring(x - gap, y - gap, D + gap * 2.0f, D + gap * 2.0f, r + gap, form_touch() ? 2.5f : 3.6f,
-             WHITE_A((int)(248.0f * foc)));
+  if (foc > 0.04f)
+    gfx_shadow(x, y + liftY + 14.0f + 16.0f * foc, D, D, r, 24.0f + 26.0f * foc, BLACK_A((int)(120 * foc)));
+  lglass_shell(x, y + liftY, D, D, r, RGBA(22, 24, 34, (int)(92 + 56 * foc)), 0.55f + 0.45f * foc);
+  if (foc > 0.08f) {
+    float gap = ph ? 4.0f : 6.0f;
+    gfx_ring(x - gap, y + liftY - gap, D + gap * 2.0f, D + gap * 2.0f, r + gap, ph ? 1.8f : 2.2f,
+             WHITE_A((int)(210.0f * foc * foc)));
   }
-  gfx_rrect(cx - l / 2, cy - t / 2, l, t, t / 2, WHITE_A((int)(145 + 110 * foc)));
-  gfx_rrect(cx - t / 2, cy - l / 2, t, l, t / 2, WHITE_A((int)(145 + 110 * foc)));
+  float isz = D * 0.28f;
+  icon_draw("plus", cx - isz * 0.5f, cy - isz * 0.5f, isz, WHITE_A((int)(135 + 115 * foc)));
   gfx_scale_pop();
-  text_draw(T("Add profile"), cx, y + D + (form_touch() ? 14.0f : 38.0f) + 8.0f * foc, form_touch() ? 15 : 30,
-            foc > 0.5f ? 700 : 500, WHITE_A((int)(145 + 110 * foc)), -0.2f, D + 44, ALIGN_CENTER);
+  text_draw(T("Add profile"), cx, y + D + (ph ? 14.0f : 34.0f) + (ph ? 0.0f : 6.0f * foc), ph ? 15 : 28,
+            foc > 0.5f ? 600 : 500, WHITE_A((int)(125 + 125 * foc)), -0.3f, D + 44, ALIGN_CENTER);
 }
 static void draw(void) {
   if (!P.was)
@@ -1544,11 +1570,15 @@ static void draw(void) {
   if (P.mode == PF_SIGNIN)
     login_backdrop_draw();
   else {
-    /* CUSTOM_FORK: Disney+ velvety deep midnight-obsidian backdrop with true SDF Gaussian ambient glow (ZERO hard edges) */
-    int opaque = (P.mode == PF_START || P.pinMode || P.addMode || PE.mode);
-    gfx_rrect_v(0, 0, SB_W, SB_H, 0, opaque ? RGB(14, 17, 27) : RGBA(13, 16, 25, 246),
-                opaque ? RGB(7, 8, 12) : RGBA(7, 8, 12, 248));
-    gfx_shadow(SB_W * 0.5f - 420.0f, -180.0f, 840.0f, 520.0f, 260.0f, 340.0f, RGBA(110, 145, 255, 28));
+    /* CUSTOM_FORK: Serene Apple TV / Origin solid cinema obsidian with reactive native Orbs ambient light */
+    gfx_rrect_v(0, 0, SB_W, SB_H, 0, RGB(10, 11, 16), RGB(5, 6, 9));
+    NvProfile fp;
+    uint32_t focusTint = RGB(140, 158, 206);
+    if (!P.syncBtn && prof_get(P.idx, &fp)) {
+      uint32_t raw = RGB((fp.color >> 16) & 255, (fp.color >> 8) & 255, fp.color & 255);
+      focusTint = col_mix(raw, RGB(152, 168, 212), 0.76f); /* ultra-refined desaturated studio mood */
+    }
+    orbs_draw_col(&P.orbs, 0.28f, focusTint, RGB(68, 82, 122));
   }
   if (P.open)
     hit_shield(0, 0, SB_W, SB_H);
@@ -1606,25 +1636,17 @@ static void draw(void) {
               ALIGN_CENTER);
   } else if (!P.pinMode) {
     int n = P.editPickMode ? prof_count() : tile_count();
-    float D = n <= 5 ? 204 : 150, G = n <= 5 ? 60 : 42, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
-          y = SB_H / 2 - D / 2 - 26;
-    /* Ultra-soft Gaussian ambient aura behind the focused profile (zero hard edges!) */
-    if (!P.syncBtn && P.idx >= 0 && P.idx < n) {
-      float fx = (app_rtl() ? x + W - D - P.idx * (D + G) : x + P.idx * (D + G)) + D * 0.5f;
-      NvProfile fp;
-      unsigned fc = (prof_get(P.idx, &fp)) ? fp.color : 0xFFFFFFu;
-      gfx_shadow(fx - D * 0.55f, y - D * 0.05f, D * 1.1f, D * 1.1f, D * 0.55f, 180.0f,
-                 RGBA((fc >> 16) & 255, (fc >> 8) & 255, fc & 255, 42));
-    }
-    /* CUSTOM_FORK: Clean monochrome CinePaulo header wordmark at top center */
+    float D = n <= 5 ? 218 : 158, G = n <= 5 ? 58 : 42, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
+          y = SB_H / 2 - D / 2 - 22;
+    /* CUSTOM_FORK: Understated monochrome CinePaulo wordmark at top center */
     {
-      float ww = splash_wordmark_width(36);
-      splash_wordmark_draw(SB_W / 2 - ww / 2, 54, 36, WHITE_A(225));
+      float ww = splash_wordmark_width(30);
+      splash_wordmark_draw(SB_W / 2 - ww / 2, 56, 30, WHITE_A(178));
     }
     text_draw(P.reorderMode    ? T("Reorder profiles (this TV only)")
               : P.editPickMode ? T("Select a profile to edit")
                                : T("Who\xe2\x80\x99s watching?"),
-              SB_W / 2, y - 118, (P.reorderMode || P.editPickMode) ? 42 : 50, 600, WHITE_A(248), -0.5f, 0,
+              SB_W / 2, y - 126, (P.reorderMode || P.editPickMode) ? 44 : 54, 600, WHITE_A(248), -1.1f, 0,
               ALIGN_CENTER);
     for (int i = 0; i < n; i++) {
       NvProfile p;
@@ -1633,95 +1655,98 @@ static void draw(void) {
       if (real) {
         disc(px, y, D, p.color, p.name, p.avatar, P.foc[i], p.pin);
         if (P.editPickMode) {
-          float s = 1.0f + 0.11f * P.foc[i], cx = px + D / 2, cy = y + D / 2, r = D * 0.16f;
+          float liftY = -14.0f * P.foc[i];
+          float s = 1.0f + 0.095f * P.foc[i], cx = px + D / 2, cy = y + liftY + D / 2, r = D * 0.21f;
           gfx_scale_push(s, s, cx, cy);
-          gfx_rrect(px, y, D, D, r, RGBA(9, 10, 16, i == P.idx ? 64 : 112));
+          gfx_rrect(px, y + liftY, D, D, r, RGBA(9, 10, 16, i == P.idx ? 54 : 112));
           float bw = 96, bh = 36;
-          gfx_rrect(cx - bw / 2, y + D - bh - 14, bw, bh, bh / 2,
+          gfx_rrect(cx - bw / 2, y + liftY + D - bh - 14, bw, bh, bh / 2,
                     i == P.idx ? WHITE_A(248) : RGBA(16, 17, 24, 224));
           if (i != P.idx)
-            gfx_ring(cx - bw / 2, y + D - bh - 14, bw, bh, bh / 2, 1.3f, WHITE_A(110));
-          text_draw(T("Edit"), cx, y + D - bh - 14 + (bh - text_line_height(18)) / 2, 18, 700,
+            gfx_ring(cx - bw / 2, y + liftY + D - bh - 14, bw, bh, bh / 2, 1.2f, WHITE_A(95));
+          text_draw(T("Edit"), cx, y + liftY + D - bh - 14 + (bh - text_line_height(18)) / 2, 18, 600,
                     i == P.idx ? RGB(10, 10, 14) : WHITE_A(240), 0, bw - 12, ALIGN_CENTER);
           gfx_scale_pop();
         } else if (P.reorderMode && i == P.idx) {
-          float cy = y + D / 2;
+          float cy = y - 14.0f * P.foc[i] + D / 2;
           if (i > 0)
-            text_draw("\xe2\x97\x80", px - 36, cy - 18, 30, 700, WHITE_A(240), 0, 0, ALIGN_CENTER);
+            text_draw("\xe2\x97\x80", px - 38, cy - 18, 28, 600, WHITE_A(235), 0, 0, ALIGN_CENTER);
           if (i < prof_count() - 1)
-            text_draw("\xe2\x96\xb6", px + D + 36, cy - 18, 30, 700, WHITE_A(240), 0, 0, ALIGN_CENTER);
+            text_draw("\xe2\x96\xb6", px + D + 38, cy - 18, 28, 600, WHITE_A(235), 0, 0, ALIGN_CENTER);
         }
       } else if (!P.reorderMode && !P.editPickMode)
         add_tile(px, y, D, P.foc[i]);
       if (P.open && !P.reorderMode)
         hit_add(px, y, D, D, h_foc, h_act, i, 0);
     }
-    /* CUSTOM_FORK: Refined Disney+ ghost-glass action pills below profiles on TV */
+    /* CUSTOM_FORK: Unified Apple tvOS Liquid Glass Action Dock (lglass_shell + gliding Pill) */
     if (prof_local()) {
-      float bh = 54, by = y + D + 132;
+      float bh = 56, by = y + D + 144;
       if (P.reorderMode) {
-        text_draw(T("Left / Right to move  \xc2\xb7  OK to save"), SB_W / 2, by + 14, 22, 600, WHITE_A(220), 0, 960,
+        text_draw(T("Left / Right to move  \xc2\xb7  OK to save"), SB_W / 2, by + 14, 21, 500, WHITE_A(210), 0, 960,
                   ALIGN_CENTER);
       } else if (P.editPickMode) {
-        text_draw(T("Choose a profile to edit name, avatar, colour & PIN  \xc2\xb7  Back to cancel"), SB_W / 2, by + 14, 21,
-                  500, WHITE_A(190), 0, 1100, ALIGN_CENTER);
+        text_draw(T("Choose a profile to edit name, avatar, colour & PIN  \xc2\xb7  Back to cancel"), SB_W / 2, by + 14, 20,
+                  400, WHITE_A(180), 0, 1100, ALIGN_CENTER);
       } else {
         int canEdit = prof_count() > 0;
         int canReorder = prof_count() > 1;
         int conn = cloudsync_connected();
-        const char *l1 = conn ? T("Sync Cloud Profiles") : T("Connect Cloud Sync");
-        const char *l2 = T("Edit profiles");
-        const char *l3 = T("Reorder profiles");
-        float bw1 = fmaxf(250.0f, text_width(l1, 20, 600, 0) + 56.0f);
-        float bw2 = canEdit ? fmaxf(200.0f, text_width(l2, 20, 600, 0) + 56.0f) : 0;
-        float bw3 = canReorder ? fmaxf(210.0f, text_width(l3, 20, 600, 0) + 56.0f) : 0;
-        float gap = 18;
-        float totW = bw1 + (canEdit ? gap + bw2 : 0) + (canReorder ? gap + bw3 : 0);
-        float bx1 = SB_W / 2 - totW / 2;
-        float bx2 = bx1 + bw1 + gap;
-        float bx3 = bx2 + (canEdit ? bw2 + gap : 0);
-
-        if (P.syncBtn == 1)
-          gfx_shadow(bx1, by + 8, bw1, bh, bh / 2, 24, WHITE_A(48));
-        gfx_rrect(bx1, by, bw1, bh, bh / 2, P.syncBtn == 1 ? WHITE_A(248) : WHITE_A(14));
-        if (P.syncBtn != 1)
-          gfx_ring(bx1, by, bw1, bh, bh / 2, 1.2f, WHITE_A(48));
-        text_draw(l1, bx1 + bw1 / 2, by + bh / 2 - text_line_height(20) / 2, 20, P.syncBtn == 1 ? 700 : 500,
-                  P.syncBtn == 1 ? RGB(10, 11, 16) : WHITE_A(222), 0, bw1 - 28, ALIGN_CENTER);
-        if (P.open)
-          hit_add(bx1, by, bw1, bh, h_sync_foc, h_sync_act, 1, 0);
-
-        if (canEdit) {
-          if (P.syncBtn == 2)
-            gfx_shadow(bx2, by + 8, bw2, bh, bh / 2, 24, WHITE_A(48));
-          gfx_rrect(bx2, by, bw2, bh, bh / 2, P.syncBtn == 2 ? WHITE_A(248) : WHITE_A(14));
-          if (P.syncBtn != 2)
-            gfx_ring(bx2, by, bw2, bh, bh / 2, 1.2f, WHITE_A(48));
-          text_draw(l2, bx2 + bw2 / 2, by + bh / 2 - text_line_height(20) / 2, 20, P.syncBtn == 2 ? 700 : 500,
-                    P.syncBtn == 2 ? RGB(10, 11, 16) : WHITE_A(222), 0, bw2 - 28, ALIGN_CENTER);
-          if (P.open)
-            hit_add(bx2, by, bw2, bh, h_sync_foc, h_sync_act, 2, 0);
+        const char *lbl[3] = {
+          conn ? T("Sync Cloud Profiles") : T("Connect Cloud Sync"),
+          T("Edit profiles"),
+          T("Reorder profiles")
+        };
+        int segCount = 1 + (canEdit ? 1 : 0) + (canReorder ? 1 : 0);
+        int segId[3] = { 1, 2, 3 };
+        float segW[3], segX[3];
+        float innerPad = 6.0f, segGap = 4.0f, dockW = innerPad * 2.0f;
+        for (int s = 0; s < segCount; s++) {
+          segW[s] = fmaxf(s == 0 ? 226.0f : 186.0f, text_width(lbl[s], 19, 600, 0) + 46.0f);
+          dockW += segW[s] + (s + 1 < segCount ? segGap : 0.0f);
         }
-        if (canReorder) {
-          if (P.syncBtn == 3)
-            gfx_shadow(bx3, by + 8, bw3, bh, bh / 2, 24, WHITE_A(48));
-          gfx_rrect(bx3, by, bw3, bh, bh / 2, P.syncBtn == 3 ? WHITE_A(248) : WHITE_A(14));
-          if (P.syncBtn != 3)
-            gfx_ring(bx3, by, bw3, bh, bh / 2, 1.2f, WHITE_A(48));
-          text_draw(l3, bx3 + bw3 / 2, by + bh / 2 - text_line_height(20) / 2, 20, P.syncBtn == 3 ? 700 : 500,
-                    P.syncBtn == 3 ? RGB(10, 11, 16) : WHITE_A(222), 0, bw3 - 28, ALIGN_CENTER);
-          if (P.open)
-            hit_add(bx3, by, bw3, bh, h_sync_foc, h_sync_act, 3, 0);
+        float dockX = SB_W / 2 - dockW / 2;
+        float cx = dockX + innerPad;
+        int focSeg = -1;
+        for (int s = 0; s < segCount; s++) {
+          segX[s] = cx;
+          if (P.syncBtn == segId[s])
+            focSeg = s;
+          cx += segW[s] + segGap;
         }
+        if (focSeg >= 0)
+          pill_to(&P.dockPill, segX[focSeg], by + 5.0f, segW[focSeg], bh - 10.0f);
+        else
+          pill_hide(&P.dockPill);
+
+        /* Single floating Apple Liquid Glass capsule container */
+        float dockVis = 0.68f + 0.32f * P.dockA;
+        gfx_opacity_push(dockVis);
+        lglass_light(0.22f + (focSeg >= 0 ? 0.25f * focSeg : 0.0f));
+        lglass_shell(dockX, by, dockW, bh, bh * 0.5f, RGBA(14, 15, 22, 168), 0.92f);
+        /* Gliding luminous inner focus capsule */
+        if (P.dockPill.a.v > 0.01f) {
+          float px0 = P.dockPill.x.v, py0 = P.dockPill.y.v, pw0 = P.dockPill.w.v, ph0 = P.dockPill.h.v;
+          float pa = P.dockPill.a.v;
+          gfx_shadow(px0, py0 + 4.0f, pw0, ph0, ph0 * 0.5f, 16.0f, WHITE_A((int)(34 * pa)));
+          gfx_rrect(px0, py0, pw0, ph0, ph0 * 0.5f, WHITE_A((int)(246 * pa)));
+          gfx_rrect_v(px0, py0, pw0, ph0 * 0.5f, ph0 * 0.5f, WHITE_A((int)(30 * pa)), WHITE_A(0));
+        }
+        for (int s = 0; s < segCount; s++) {
+          int foc = (focSeg == s);
+          text_draw(lbl[s], segX[s] + segW[s] * 0.5f, by + (bh - text_line_height(19)) * 0.5f, 19, foc ? 600 : 500,
+                    foc ? RGB(10, 11, 16) : WHITE_A(212), -0.1f, segW[s] - 20.0f, ALIGN_CENTER);
+          if (P.open)
+            hit_add(segX[s], by, segW[s], bh, h_sync_foc, h_sync_act, segId[s], 0);
+        }
+        gfx_opacity_pop();
         if (!conn)
           text_draw(T("Optional: pair with your 6-digit code to load cloud profiles & avatars"), SB_W / 2,
-                    by + bh + 16, 18, 400, WHITE_A(120), 0, 960, ALIGN_CENTER);
+                    by + bh + 18, 17, 400, WHITE_A(108), 0, 960, ALIGN_CENTER);
       }
     }
-    /* CUSTOM_FORK: CinePaulo dedication at the foot of the initial profile selection screen */
-    gfx_rrect_h(SB_W / 2 - 90, SB_H - 92, 90, 1.2f, 0, WHITE_A(0), WHITE_A(46));
-    gfx_rrect_h(SB_W / 2, SB_H - 92, 90, 1.2f, 0, WHITE_A(46), WHITE_A(0));
-    text_draw("feito com amor para Bruna e fam\xc3\xadlia", SB_W / 2, SB_H - 72, 21, 500, WHITE_A(178), 0.6f, 960,
+    /* CUSTOM_FORK: Quiet editorial CinePaulo dedication at the foot */
+    text_draw("feito com amor para Bruna e fam\xc3\xadlia", SB_W / 2, SB_H - 58, 18, 400, WHITE_A(118), 0.4f, 960,
               ALIGN_CENTER);
   } else {
     static const char *const L[12] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "<", "0", "OK" };
