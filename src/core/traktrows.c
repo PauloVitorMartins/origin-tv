@@ -220,10 +220,59 @@ int traktrows_effective_rating(const char *imdb, int isSeries, int *isAvgOut) {
   int showRt = traktrows_rating_of(imdb, TRAKT_SCOPE_SHOW, 0, 0);
   if (showRt > 0)
     return showRt;
+  /* Tier 2: average of all rated seasons */
   int sum = 0, cnt = 0;
   for (int i = 0; i < nTraktRatings; i++) {
     if (traktRatings[i].scope == TRAKT_SCOPE_SEASON && !strcmp(traktRatings[i].imdb, imdb) &&
         traktRatings[i].rating >= 1 && traktRatings[i].rating <= 10) {
+      sum += traktRatings[i].rating;
+      cnt++;
+    }
+  }
+  if (cnt > 0) {
+    int avg = (sum * 2 + cnt) / (cnt * 2);
+    if (avg < 1)
+      avg = 1;
+    if (avg > 10)
+      avg = 10;
+    if (isAvgOut)
+      *isAvgOut = 1;
+    return avg;
+  }
+  /* Tier 3: average of all rated episodes of this series */
+  sum = 0;
+  cnt = 0;
+  for (int i = 0; i < nTraktRatings; i++) {
+    if (traktRatings[i].scope == TRAKT_SCOPE_EPISODE && !strcmp(traktRatings[i].imdb, imdb) &&
+        traktRatings[i].rating >= 1 && traktRatings[i].rating <= 10) {
+      sum += traktRatings[i].rating;
+      cnt++;
+    }
+  }
+  if (cnt <= 0)
+    return 0;
+  int avg = (sum * 2 + cnt) / (cnt * 2);
+  if (avg < 1)
+    avg = 1;
+  if (avg > 10)
+    avg = 10;
+  if (isAvgOut)
+    *isAvgOut = 2;
+  return avg;
+}
+
+int traktrows_effective_season_rating(const char *imdb, int season, int *isAvgOut) {
+  if (isAvgOut)
+    *isAvgOut = 0;
+  if (!traktrows_available() || !imdb || !*imdb || season <= 0)
+    return 0;
+  int seRt = traktrows_rating_of(imdb, TRAKT_SCOPE_SEASON, season, 0);
+  if (seRt > 0)
+    return seRt;
+  int sum = 0, cnt = 0;
+  for (int i = 0; i < nTraktRatings; i++) {
+    if (traktRatings[i].scope == TRAKT_SCOPE_EPISODE && traktRatings[i].season == season &&
+        !strcmp(traktRatings[i].imdb, imdb) && traktRatings[i].rating >= 1 && traktRatings[i].rating <= 10) {
       sum += traktRatings[i].rating;
       cnt++;
     }

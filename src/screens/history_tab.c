@@ -978,7 +978,7 @@ static void draw(void) {
         char rv[12], rb[64];
         fmt_star_val(rt, rv, sizeof rv);
         if (isAvg)
-          snprintf(rb, sizeof rb, "%s (%s)", rv, T("Season avg"));
+          snprintf(rb, sizeof rb, "%s (%s)", rv, isAvg == 1 ? T("Season avg") : T("Ep avg"));
         else
           snprintf(rb, sizeof rb, "%s", rv);
         icon_draw("lt_star", rx, 205.0f, 16.0f, WHITE_A(245));
@@ -1022,7 +1022,7 @@ static void draw(void) {
         char rv[12], rb[64];
         fmt_star_val(showRt, rv, sizeof rv);
         if (isAvg)
-          snprintf(rb, sizeof rb, "%s (%s)", rv, T("Season avg"));
+          snprintf(rb, sizeof rb, "%s (%s)", rv, isAvg == 1 ? T("Season avg") : T("Ep avg"));
         else
           snprintf(rb, sizeof rb, "%s", rv);
         icon_draw("lt_star", rx, 205.0f, 16.0f, WHITE_A(245));

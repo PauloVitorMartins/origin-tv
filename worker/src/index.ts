@@ -299,38 +299,82 @@ function mapKalibradoFolder(folder: string): string | null {
 async function getMineAvatars(env: Env, force = false): Promise<AvatarEntry[]> {
   const repo = env.AVATARS_GITHUB_REPO || "PauloVitorMartins/avatares-streaming";
   const cacheKey = `avatars_mine_v1:${repo}`;
+  const backupKey = `avatars_mine_last_good:${repo}`;
   if (!force) {
     const cached = await storeGet(env, cacheKey);
     if (cached) {
       try {
-        return JSON.parse(cached) as AvatarEntry[];
+        const parsed = JSON.parse(cached) as AvatarEntry[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       } catch {
         // refetch
       }
     }
   }
-  try {
-    const res = await fetch(`https://api.github.com/repos/${repo}/git/trees/main?recursive=1`, {
-      headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
-    });
-    if (!res.ok) return [];
-    const j = (await res.json()) as { tree?: Array<{ path?: string; type?: string }> };
-    const items: AvatarEntry[] = (j.tree || [])
-      .filter((x) => x.type === "blob" && x.path && /\.(png|jpe?g|webp)$/i.test(x.path))
-      .map((x) => {
-        const p = x.path as string;
+  const parseTreePaths = (paths: string[]): AvatarEntry[] =>
+    paths
+      .filter((p) => /\.(png|jpe?g|webp|gif)$/i.test(p))
+      .map((p) => {
         const base = p.split("/").pop() || p;
-        const name = base.replace(/\.(png|jpe?g|webp)$/i, "").replace(/[_-]+/g, " ");
+        const name = base.replace(/\.(png|jpe?g|webp|gif)$/i, "").replace(/[_-]+/g, " ");
         return {
           name,
           url: `https://raw.githubusercontent.com/${repo}/main/${encodeRepoPath(p)}`,
         };
       });
-    await storePut(env, cacheKey, JSON.stringify(items), 300); // 5 min TTL so new uploads appear quickly
-    return items;
+
+  // 1) Try GitHub API tree first
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/git/trees/main?recursive=1`, {
+      headers: { "user-agent": "CinePaulo-CloudSync/1.0", accept: "application/vnd.github+json" },
+    });
+    if (res.ok) {
+      const j = (await res.json()) as { tree?: Array<{ path?: string; type?: string }> };
+      const items = parseTreePaths((j.tree || []).filter((x) => x.type === "blob" && x.path).map((x) => x.path as string));
+      if (items.length > 0) {
+        await storePut(env, cacheKey, JSON.stringify(items), 1800);
+        await storePut(env, backupKey, JSON.stringify(items)); // permanent fallback
+        return items;
+      }
+    }
   } catch {
-    return [];
+    // fall through to raw manifest
   }
+
+  // 2) Fallback: raw.githubusercontent.com/main/manifest.json (ZERO GitHub API rate limit!)
+  try {
+    const mRes = await fetch(`https://raw.githubusercontent.com/${repo}/main/manifest.json`, {
+      headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
+    });
+    if (mRes.ok) {
+      const arr = (await mRes.json()) as Array<string | AvatarEntry>;
+      if (Array.isArray(arr) && arr.length > 0) {
+        const items: AvatarEntry[] =
+          typeof arr[0] === "string"
+            ? parseTreePaths(arr as string[])
+            : (arr as AvatarEntry[]).filter((x) => x && x.url);
+        if (items.length > 0) {
+          await storePut(env, cacheKey, JSON.stringify(items), 1800);
+          await storePut(env, backupKey, JSON.stringify(items));
+          return items;
+        }
+      }
+    }
+  } catch {
+    // fall through to permanent D1 backup
+  }
+
+  // 3) Last-known-good permanent D1 cache so rate-limits NEVER zero out personal avatars
+  const fallback = await storeGet(env, backupKey);
+  if (fallback) {
+    try {
+      const parsed = JSON.parse(fallback) as AvatarEntry[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    } catch {
+      // ignore
+    }
+  }
+  return [];
 }
 
 async function getCommunityAvatars(env: Env, force = false): Promise<CommunityAvatarCache> {
@@ -415,10 +459,20 @@ async function getCommunityAvatars(env: Env, force = false): Promise<CommunityAv
   ]);
 
   const result: CommunityAvatarCache = { cats, builtAt: Math.floor(Date.now() / 1000) };
-  // Only cache in D1 if we got real data
+  // Only cache in D1 if we got real data; preserve last-known-good if GitHub rate-limited
   const totalCount = Object.values(cats).reduce((acc, a) => acc + a.length, 0);
   if (totalCount > 50) {
     await storePut(env, cacheKey, JSON.stringify(result), 21600); // 6 hours TTL
+    await storePut(env, "avatars_community_last_good", JSON.stringify(result));
+    return result;
+  }
+  const prev = await storeGet(env, "avatars_community_last_good");
+  if (prev) {
+    try {
+      return JSON.parse(prev) as CommunityAvatarCache;
+    } catch {
+      // ignore
+    }
   }
   return result;
 }

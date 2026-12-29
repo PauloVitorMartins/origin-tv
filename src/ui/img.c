@@ -28,7 +28,7 @@
 #define STBI_NO_HDR
 #define STBI_NO_PIC
 #define STBI_NO_PNM
-#define STBI_NO_GIF
+/* CUSTOM_FORK: GIF decoding enabled so Steam (656) & Pop Culture (168) community avatar packs load natively! */
 #include "stb_image.h"
 #include "ui/palette.h"
 #include "ui/img_contain.h"

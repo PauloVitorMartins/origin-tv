@@ -2924,7 +2924,8 @@ static void dc_check(void) {
       snprintf(n, sizeof n, "%d", D.seasons[i].n);
       snprintf(lbl, sizeof DC.sLbl[i], "%s", T1("Season {n}", "n", n));
     }
-    DC.sRt[i] = (hasTkIm && D.seasons[i].n > 0) ? traktrows_rating_of(sim, TRAKT_SCOPE_SEASON, D.seasons[i].n, 0) : 0;
+    DC.sRt[i] =
+        (hasTkIm && D.seasons[i].n > 0) ? traktrows_effective_season_rating(sim, D.seasons[i].n, NULL) : 0;
     DC.sW[i][0] = text_width(lbl, 27, 600, 0);
     DC.sW[i][1] = text_width(lbl, 27, 700, 0);
     if (DC.sRt[i] > 0) {

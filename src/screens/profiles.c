@@ -1374,6 +1374,8 @@ static int key(int k) {
     } else
       choose(P.idx);
   } else if (k == K_BACK) {
+    if (app_now() - P.at < 0.28)
+      return 1; /* guard against double-fired Android Back events when transitioning from Trakt Gate */
     if (P.editPickMode) {
       P.editPickMode = 0;
       return 1;
