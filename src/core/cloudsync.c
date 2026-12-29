@@ -26,7 +26,7 @@
 #define CS_DEFAULT_URL "https://origin-plus-sync.stardew-modpack-license-worker.workers.dev"
 
 static struct {
-  int pulling, repull, pushing, pairing;
+  int pulling, repull, pushing, pairing, pulledOnce;
   Uint32 lastPull, lastPush, dirtyAt;
   unsigned lastSerial;
   int lastProf;
@@ -217,12 +217,28 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
   char tsKey[32];
   snprintf(tsKey, sizeof tsKey, "csProfTs_%d", curId);
   double localTs = atof(store_get(tsKey, "0"));
-  if (remoteTs <= localTs)
+  const cJSON *wh = cJSON_GetObjectItemCaseSensitive(st, "watchHistoryGrant");
+  const cJSON *curWh = store_node("watchHistoryGrant");
+  /* CUSTOM_FORK: Always recover/refresh a valid remote Trakt token even if localTs >= remoteTs! */
+  int forceTraktHeal =
+      grant_is_trakt(wh) &&
+      (!grant_is_trakt(curWh) || strcmp(js_str(wh, "token", ""), js_str(curWh, "token", "")) != 0);
+  if (remoteTs <= localTs && !forceTraktHeal)
     return;
 
   int changed = 0;
-  const cJSON *wh = cJSON_GetObjectItemCaseSensitive(st, "watchHistoryGrant");
-  int usesTrakt = wh ? grant_is_trakt(wh) : grant_is_trakt(store_node("watchHistoryGrant"));
+  int usesTrakt = wh ? grant_is_trakt(wh) : grant_is_trakt(curWh);
+  if (remoteTs <= localTs && forceTraktHeal) {
+    store_set_node("watchHistoryGrant", cJSON_Duplicate(wh, 1));
+    traktrows_forget();
+    if (traktrows_available())
+      traktrows_sync_now();
+    topnav_relayout();
+    board_invalidate_all();
+    if ((SCR == SCR_HOME || SCR == SCR_LIB) && !player_open())
+      board_rebuild();
+    return;
+  }
   const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows",      "catalogueRows",
                              "recsDismissed", "recsDismissedTT", "trackMem",      "recentSearches",
                              "profileAddons", "savedCollections" };
@@ -284,6 +300,7 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
   (void)len;
   int manual = (int)(intptr_t)ud;
   CS.pulling = 0;
+  CS.pulledOnce = 1;
   CS.lastPull = SDL_GetTicks();
   if (status != 200 || !body) {
     snprintf(CS.status, sizeof CS.status, "Sync error (HTTP %d)", status);
@@ -394,7 +411,7 @@ static void push_profile(int profileId, int force) {
   /* Safety guard: NEVER push the currently loaded store under a different profile's ID! */
   if (profileId != sp_current())
     return;
-  if (!force && CS.pushing > 0)
+  if (!force && (CS.pushing > 0 || !CS.pulledOnce))
     return;
   cJSON *payload = cJSON_CreateObject();
   if (!payload)
@@ -416,10 +433,9 @@ static void push_profile(int profileId, int force) {
     else if (i == 8)
       cJSON_AddItemToObject(payload, "profileAddons", cJSON_CreateArray());
   }
-  if (wh)
+  /* CUSTOM_FORK: Only push watchHistoryGrant when valid; NEVER send null from TV to avoid wiping server Trakt token! */
+  if (grant_is_trakt(wh) || (wh && cJSON_IsObject(wh) && *js_str(wh, "token", "")))
     cJSON_AddItemToObject(payload, "watchHistoryGrant", cJSON_Duplicate(wh, 1));
-  else
-    cJSON_AddNullToObject(payload, "watchHistoryGrant");
   const char *prefKeys[] = {
     /* Recommendations & language */
     "recsOn", "recsPaused", "recsHideCinema", "recsNoAnime", "recsRegion", "recsLangs",

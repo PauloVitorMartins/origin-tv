@@ -1,10 +1,11 @@
-/* CUSTOM_FORK: Dedicated History Screen (Apple tvOS Liquid Glass)
+/* CUSTOM_FORK: Dedicated History & Continue Watching Control Center (Apple tvOS Liquid Glass)
+   - Horizontal Trakt Continue Watching Carousel (movies & series) directly ABOVE the full History grid:
+     * Click/Hold/Edit any CW item -> Reset to 00:00 (remove from Continue Watching on Trakt), Reset as Never Watched, or Open Details
    - Full paginated Trakt watch history (movies & episodes with exact watched date/time & SxxExx badges)
-   - Local fallback when profile has no Trakt connected
    - Edit History mode (or Hold OK / Action Sheet):
      * Remove single watch entry from Trakt history (POST /sync/history/remove by history_id)
      * Reset title as Never Watched (removes ALL Trakt watches + Trakt playback + Continue Watching + local lib)
-   - Sustainable infinite scroll (40 items per page, 350 ms cooldown, viewport-first /poster/large/ loading) */
+   - Strict "Sync with Trakt history" button that clears any local watched ghost not on Trakt */
 #include "screens/history_tab.h"
 #include "core/app.h"
 #include "core/hit.h"
@@ -32,6 +33,10 @@
 #define HIST_MAX_ITEMS 2400
 #define HIST_PAGE_SIZE 40
 #define HIST_COOLDOWN_MS 350U
+#define CW_CARD_W 320.0f
+#define CW_CARD_H 180.0f
+#define CW_CARD_GAP 24.0f
+#define CW_SECTION_H 248.0f
 
 enum {
   HF_ALL = 0,
@@ -57,14 +62,20 @@ typedef struct {
 
 static struct {
   int filter;    /* 0=All, 1=Movies, 2=Shows */
-  int editMode;  /* 1 = Edit History active (clicking a card opens remove/reset sheet) */
-  int zone;      /* 0 = control bar, 1 = history grid */
-  int barIdx;    /* 0=All, 1=Movies, 2=Shows, 3=Edit toggle, 4=Refresh */
-  int idx;
+  int editMode;  /* 1 = Edit History active */
+  int zone;      /* 0 = control bar, 1 = Continue Watching carousel, 2 = full History grid */
+  int barIdx;    /* 0=All, 1=Movies, 2=Shows, 3=Sync Trakt, 4=Edit toggle, 5=Refresh */
 
+  /* Continue Watching carousel (Trakt Master / local fallback) */
+  ItemList cw;
+  int cwIdx;
+  Tween cwX;
+
+  /* Full History grid */
   HistCard *items;
   int n;
   int cap;
+  int idx;
   int page;
   int hasMore;
   int loading;
@@ -73,9 +84,10 @@ static struct {
   unsigned reqGen;
   unsigned seenTraktVer;
 
-  /* Action sheet when editing/removing an entry */
+  /* Action sheet (works for BOTH CW items and History items!) */
   int sheetOpen;
-  int sheetIdx;  /* 0=Remove this entry, 1=Reset as Never Watched, 2=Open Details, 3=Cancel */
+  int sheetFromCw; /* 1 = editing a Continue Watching card, 0 = editing a History card */
+  int sheetIdx;    /* 0..3 */
   int sheetItem;
 
   Tween gridY;
@@ -97,6 +109,42 @@ static void fmt_date_nice(const char *iso, char *out, size_t cap) {
     snprintf(out, cap, "%02d/%02d/%04d", d, m, y);
 }
 
+static void reload_cw(void) {
+  int kind = H.filter == HF_MOVIES ? LIB_CW_MOVIES : H.filter == HF_SHOWS ? LIB_CW_SERIES : LIB_CW_ALL;
+  free(H.cw.items);
+  memset(&H.cw, 0, sizeof H.cw);
+  if (traktrows_available()) {
+    if (!traktrows_cw_items(&H.cw, kind))
+      lib_cw_items_k(&H.cw, kind);
+  } else {
+    lib_cw_items_k(&H.cw, kind);
+  }
+  if (H.cwIdx >= H.cw.n)
+    H.cwIdx = H.cw.n > 0 ? H.cw.n - 1 : 0;
+}
+
+static void ensure_cw_visible(int snap) {
+  if (H.cw.n <= 0) {
+    tween_set(&H.cwX, 0);
+    return;
+  }
+  float step = CW_CARD_W + CW_CARD_GAP;
+  float padX = 96.0f;
+  float viewW = SB_W - padX * 2.0f;
+  float totalW = H.cw.n * CW_CARD_W + (H.cw.n - 1) * CW_CARD_GAP;
+  float maxX = totalW > viewW ? totalW - viewW : 0.0f;
+  float cx = H.cwIdx * step + CW_CARD_W * 0.5f;
+  float want = cx - viewW * 0.5f;
+  if (want < 0.0f)
+    want = 0.0f;
+  if (want > maxX)
+    want = maxX;
+  if (snap)
+    tween_set(&H.cwX, want);
+  else
+    tween_to(&H.cwX, want, 0.28f, GLIDE_EASE);
+}
+
 static HistCard *push_card(void) {
   if (H.n >= HIST_MAX_ITEMS)
     return NULL;
@@ -116,69 +164,105 @@ static HistCard *push_card(void) {
 }
 
 static void ensure_visible(int snap) {
-  if (H.n <= 0) {
-    tween_set(&H.gridY, 0);
-    return;
+  float cwOff = H.cw.n > 0 ? CW_SECTION_H : 0.0f;
+  float want = 0.0f;
+  if (H.zone == 2 && H.n > 0) {
+    int row = H.idx / HIST_COLS;
+    float rowH = 382.0f + 32.0f;
+    want = cwOff + (row > 0 ? row * rowH - 12.0f : 0.0f);
+    int totalRows = (H.n + HIST_COLS - 1) / HIST_COLS;
+    float visH = SB_H - 460.0f;
+    float maxY = cwOff + totalRows * rowH - visH + 56.0f;
+    if (maxY < 0.0f)
+      maxY = 0.0f;
+    if (want > maxY)
+      want = maxY;
   }
-  int row = H.idx / HIST_COLS;
-  float rowH = 382.0f + 32.0f;
-  float want = row > 0 ? row * rowH - 18.0f : 0.0f;
-  int totalRows = (H.n + HIST_COLS - 1) / HIST_COLS;
-  float visH = SB_H - 468.0f;
-  float maxY = totalRows * rowH - visH + 44.0f;
-  if (maxY < 0.0f)
-    maxY = 0.0f;
   if (want < 0.0f)
     want = 0.0f;
-  if (want > maxY)
-    want = maxY;
   if (snap)
     tween_set(&H.gridY, want);
   else
-    tween_to(&H.gridY, want, 0.26f, GLIDE_EASE);
+    tween_to(&H.gridY, want, 0.30f, GLIDE_EASE);
 }
 
-static void load_local_history(void) {
+static void load_local_fallback(void) {
   H.n = 0;
-  H.idx = 0;
-  H.page = 1;
   H.hasMore = 0;
   H.loading = 0;
   H.usingTrakt = 0;
-  tween_set(&H.gridY, 0);
-
-  const cJSON *lib = store_node("lib"), *entry;
-  if (!cJSON_IsObject(lib))
+  cJSON *all = lib_all();
+  if (!cJSON_IsObject(all))
     return;
-  cJSON_ArrayForEach(entry, lib) {
-    if (!cJSON_IsObject(entry))
+
+  typedef struct {
+    const cJSON *node;
+    double ts;
+  } LocRow;
+  int nLoc = 0, capLoc = 64;
+  LocRow *rows = malloc((size_t)capLoc * sizeof *rows);
+  if (!rows)
+    return;
+
+  const cJSON *it;
+  cJSON_ArrayForEach(it, all) {
+    const char *id = js_str(it, "_id", it->string ? it->string : "");
+    const char *type = js_str(it, "type", "");
+    if (!id || !*id || !strcmp(type, "tv") || !strcmp(type, "channel"))
       continue;
-    const cJSON *st = js_obj(entry, "state");
-    const char *lw = js_str(st, "lastWatched", "");
+    if (H.filter == HF_MOVIES && strcmp(type, "movie") != 0)
+      continue;
+    if (H.filter == HF_SHOWS && strcmp(type, "series") != 0)
+      continue;
+    const cJSON *st = js_obj(it, "state");
+    if (!st)
+      continue;
     int tw = (int)js_num(st, "timesWatched", 0);
-    double to = js_num(st, "timeOffset", 0);
-    if (!*lw && tw <= 0 && to <= 0)
+    int fw = (int)js_num(st, "flaggedWatched", 0);
+    const char *w = js_str(st, "watched", "");
+    double off = js_num(st, "timeOffset", 0);
+    if (tw <= 0 && fw <= 0 && !*w && off <= 0)
       continue;
-    const char *tp = js_str(entry, "type", "movie");
-    int isSer = !strcmp(tp, "series");
-    if (H.filter == HF_MOVIES && isSer)
-      continue;
-    if (H.filter == HF_SHOWS && !isSer)
-      continue;
-    const char *id = js_str(entry, "_id", entry->string ? entry->string : "");
-    if (!*id)
-      continue;
+    if (nLoc >= capLoc) {
+      capLoc *= 2;
+      LocRow *nr = realloc(rows, (size_t)capLoc * sizeof *nr);
+      if (!nr)
+        break;
+      rows = nr;
+    }
+    const char *mt = js_str(st, "lastWatched", js_str(it, "_mtime", ""));
+    double ts = 0;
+    int y = 0, mo = 0, d = 0, hh = 0, mm = 0;
+    if (sscanf(mt, "%d-%d-%dT%d:%d", &y, &mo, &d, &hh, &mm) >= 3)
+      ts = (double)y * 1e8 + (double)mo * 1e6 + (double)d * 1e4 + (double)hh * 100.0 + mm;
+    rows[nLoc++] = (LocRow){ it, ts };
+  }
+  for (int i = 0; i < nLoc; i++) {
+    for (int j = i + 1; j < nLoc; j++) {
+      if (rows[j].ts > rows[i].ts) {
+        LocRow tmp = rows[i];
+        rows[i] = rows[j];
+        rows[j] = tmp;
+      }
+    }
+  }
+  for (int i = 0; i < nLoc && H.n < HIST_MAX_ITEMS; i++) {
+    const cJSON *lit = rows[i].node;
+    const char *id = js_str(lit, "_id", lit->string ? lit->string : "");
+    const char *type = js_str(lit, "type", "movie");
+    const cJSON *st = js_obj(lit, "state");
     HistCard *c = push_card();
     if (!c)
       break;
     snprintf(c->imdb, sizeof c->imdb, "%s", id);
-    snprintf(c->type, sizeof c->type, "%s", isSer ? "series" : "movie");
-    snprintf(c->title, sizeof c->title, "%s", js_str(entry, "name", id));
-    snprintf(c->watchedAt, sizeof c->watchedAt, "%s", lw);
-    fmt_date_nice(lw, c->dateNice, sizeof c->dateNice);
-    const char *po = js_str(entry, "poster", "");
-    if (*po)
-      snprintf(c->poster, sizeof c->poster, "%s", po);
+    snprintf(c->type, sizeof c->type, "%s", type);
+    snprintf(c->title, sizeof c->title, "%s", js_str(lit, "name", id));
+    const char *mt = st ? js_str(st, "lastWatched", js_str(lit, "_mtime", "")) : js_str(lit, "_mtime", "");
+    snprintf(c->watchedAt, sizeof c->watchedAt, "%s", mt);
+    fmt_date_nice(mt, c->dateNice, sizeof c->dateNice);
+    const char *p = js_str(lit, "poster", "");
+    if (*p)
+      snprintf(c->poster, sizeof c->poster, "%s", p);
     else if (!strncmp(id, "tt", 2))
       snprintf(c->poster, sizeof c->poster, "https://images.metahub.space/poster/large/%s/img", id);
     if (!strncmp(id, "tt", 2)) {
@@ -186,22 +270,26 @@ static void load_local_history(void) {
       snprintf(c->logo, sizeof c->logo, "https://images.metahub.space/logo/medium/%s/img", id);
     }
   }
+  free(rows);
+  if (H.idx >= H.n)
+    H.idx = H.n > 0 ? H.n - 1 : 0;
 }
 
-static void load_page(int page);
-
-static void on_trakt_hist(TraktHistItem *items, int n, int hasMore, void *ud) {
+static void on_trakt_page(TraktHistItem *items, int n, int hasMore, void *ud) {
   unsigned gen = (unsigned)(uintptr_t)ud;
+  H.loading = 0;
   if (gen != H.reqGen) {
     free(items);
     return;
   }
-  H.loading = 0;
-  H.hasMore = hasMore;
+  if (!items && H.page == 1 && !traktrows_available()) {
+    load_local_fallback();
+    return;
+  }
+  H.usingTrakt = 1;
+  H.hasMore = hasMore && (H.n + n < HIST_MAX_ITEMS);
   for (int i = 0; i < n; i++) {
     const TraktHistItem *src = &items[i];
-    if (!src->imdb[0])
-      continue;
     HistCard *c = push_card();
     if (!c)
       break;
@@ -220,145 +308,201 @@ static void on_trakt_hist(TraktHistItem *items, int n, int hasMore, void *ud) {
     snprintf(c->logo, sizeof c->logo, "https://images.metahub.space/logo/medium/%s/img", src->imdb);
   }
   free(items);
+  if (H.idx >= H.n)
+    H.idx = H.n > 0 ? H.n - 1 : 0;
+  ensure_visible(0);
 }
 
 static void load_page(int page) {
-  if (!traktrows_available()) {
-    load_local_history();
-    return;
-  }
-  Uint32 now = SDL_GetTicks();
-  if (page > 1 && H.lastPageMs && now - H.lastPageMs < HIST_COOLDOWN_MS)
-    return;
-  H.lastPageMs = now | 1;
-  H.usingTrakt = 1;
   if (page <= 1) {
+    reload_cw();
+    ensure_cw_visible(1);
     H.reqGen++;
     H.n = 0;
     H.idx = 0;
     H.page = 1;
-    H.hasMore = 1;
+    H.hasMore = 0;
     tween_set(&H.gridY, 0);
   } else {
     H.page = page;
   }
-  H.loading = 1;
-  H.seenTraktVer = traktrows_watched_version();
-  const char *flt = H.filter == HF_MOVIES ? "movies" : H.filter == HF_SHOWS ? "shows" : "";
-  traktrows_fetch_history(flt, H.page, HIST_PAGE_SIZE, on_trakt_hist, (void *)(uintptr_t)H.reqGen);
-}
-
-static void open_detail_for(int idx) {
-  if (idx < 0 || idx >= H.n)
+  H.lastPageMs = SDL_GetTicks();
+  if (!traktrows_available()) {
+    load_local_fallback();
     return;
-  const HistCard *c = &H.items[idx];
-  DetailParams dp;
-  memset(&dp, 0, sizeof dp);
-  snprintf(dp.it.id, sizeof dp.it.id, "%s", c->imdb);
-  snprintf(dp.it.type, sizeof dp.it.type, "%s", c->type);
-  snprintf(dp.it.name, sizeof dp.it.name, "%s", c->title);
-  if (c->year > 0)
-    snprintf(dp.it.metaLine, sizeof dp.it.metaLine, "%d", c->year);
-  snprintf(dp.it.poster, sizeof dp.it.poster, "%s", c->poster);
-  snprintf(dp.it.background, sizeof dp.it.background, "%s", c->backdrop[0] ? c->backdrop : c->poster);
-  snprintf(dp.it.logo, sizeof dp.it.logo, "%s", c->logo);
-  if (!strcmp(c->type, "series") && c->season > 0 && c->episode > 0)
-    snprintf(dp.it.videoId, sizeof dp.it.videoId, "%s:%d:%d", c->imdb, c->season, c->episode);
-  app_go(SCR_DETAIL, &dp, 0);
+  }
+  H.loading = 1;
+  H.usingTrakt = 1;
+  const char *f = H.filter == HF_MOVIES ? "movies" : H.filter == HF_SHOWS ? "shows" : "all";
+  traktrows_fetch_history(f, H.page, HIST_PAGE_SIZE, on_trakt_page, (void *)(uintptr_t)H.reqGen);
 }
 
 static void on_edit_done(int ok, void *ud) {
   int kind = (int)(intptr_t)ud;
   if (ok) {
-    toast(kind == 1 ? T("Removed from watch history!") : T("Title reset as unwatched!"), 2400, NULL);
+    toast(kind == 1 ? T("Removed from watch history!")
+                    : kind == 3 ? T("Reset progress & removed from Continue Watching!")
+                                : T("Title reset as unwatched!"),
+          2600, NULL);
+    traktrows_sync_now();
     app_cw_stale();
+    app_refresh_boards();
     load_page(1);
   } else {
-    toast(T("Trakt request failed"), 2600, NULL);
+    toast(T("Could not update Trakt history"), 2600, NULL);
   }
+}
+
+static void open_detail_for_item(const Item *src) {
+  if (!src || !src->id[0])
+    return;
+  DetailParams dp;
+  memset(&dp, 0, sizeof dp);
+  dp.it = *src;
+  if (!dp.it.poster[0] && !strncmp(dp.it.id, "tt", 2))
+    snprintf(dp.it.poster, sizeof dp.it.poster, "https://images.metahub.space/poster/large/%s/img", dp.it.id);
+  if (!dp.it.background[0] && !strncmp(dp.it.id, "tt", 2))
+    snprintf(dp.it.background, sizeof dp.it.background, "https://images.metahub.space/background/medium/%s/img", dp.it.id);
+  if (!dp.it.logo[0] && !strncmp(dp.it.id, "tt", 2))
+    snprintf(dp.it.logo, sizeof dp.it.logo, "https://images.metahub.space/logo/medium/%s/img", dp.it.id);
+  app_go(SCR_DETAIL, &dp, 1);
+}
+
+static void open_detail_for_hist(int idx) {
+  if (idx < 0 || idx >= H.n)
+    return;
+  const HistCard *c = &H.items[idx];
+  Item it;
+  memset(&it, 0, sizeof it);
+  snprintf(it.id, sizeof it.id, "%s", c->imdb);
+  snprintf(it.type, sizeof it.type, "%s", c->type);
+  snprintf(it.name, sizeof it.name, "%s", c->title);
+  snprintf(it.poster, sizeof it.poster, "%s", c->poster);
+  snprintf(it.background, sizeof it.background, "%s", c->backdrop);
+  snprintf(it.logo, sizeof it.logo, "%s", c->logo);
+  open_detail_for_item(&it);
+}
+
+static void clear_local_progress_only(const char *id) {
+  cJSON *lit = lib_get(id);
+  if (lit) {
+    cJSON *st = cJSON_GetObjectItem(lit, "state");
+    if (st) {
+      cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
+      cJSON_DeleteItemFromObject(st, "video_id");
+    }
+    lib_save(lit);
+  }
+  lib_cw_remove(id);
+}
+
+static void clear_local_watched_full(const char *id) {
+  cJSON *lit = lib_get(id);
+  if (lit) {
+    lib_set_movie_watched(lit, 0);
+    cJSON *st = cJSON_GetObjectItem(lit, "state");
+    if (st) {
+      cJSON_DeleteItemFromObject(st, "watched");
+      cJSON_DeleteItemFromObject(st, "video_id");
+      cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
+      cJSON_ReplaceItemInObject(st, "timesWatched", cJSON_CreateNumber(0));
+      cJSON_ReplaceItemInObject(st, "flaggedWatched", cJSON_CreateNumber(0));
+    }
+    lib_save(lit);
+  }
+  lib_cw_remove(id);
 }
 
 static void execute_sheet_action(void) {
   int i = H.sheetItem;
+  int fromCw = H.sheetFromCw;
   H.sheetOpen = 0;
+
+  if (fromCw) {
+    if (i < 0 || i >= H.cw.n)
+      return;
+    Item it = H.cw.items[i];
+    if (H.sheetIdx == 0) {
+      /* Remove from Continue Watching / Reset current episode or movie progress to 00:00 */
+      if (traktrows_available())
+        traktrows_cw_remove(&it);
+      clear_local_progress_only(it.id);
+      sound_play(SND_TOGGLE);
+      on_edit_done(1, (void *)(intptr_t)3);
+    } else if (H.sheetIdx == 1) {
+      /* Full reset: Never watched (clears ALL Trakt history + playback + local state) */
+      sound_play(SND_TOGGLE);
+      if (traktrows_available() && !strncmp(it.id, "tt", 2)) {
+        traktrows_reset_title_history(it.type, it.id, NULL, on_edit_done, (void *)(intptr_t)2);
+      } else {
+        clear_local_watched_full(it.id);
+        on_edit_done(1, (void *)(intptr_t)2);
+      }
+    } else if (H.sheetIdx == 2) {
+      open_detail_for_item(&it);
+    }
+    return;
+  }
+
   if (i < 0 || i >= H.n)
     return;
   const HistCard *c = &H.items[i];
   if (H.sheetIdx == 0) {
-    /* Remove this specific watch play from history */
+    /* Remove this specific watch play from Trakt history */
     if (H.usingTrakt && c->histId > 0) {
       traktrows_remove_history_entry(c->histId, on_edit_done, (void *)(intptr_t)1);
-      /* Optimistic immediate removal from list */
       if (i + 1 < H.n)
         memmove(&H.items[i], &H.items[i + 1], (size_t)(H.n - i - 1) * sizeof(HistCard));
       H.n--;
       if (H.idx >= H.n && H.n > 0)
         H.idx = H.n - 1;
     } else {
-      cJSON *lit = lib_get(c->imdb);
-      if (lit) {
-        lib_set_movie_watched(lit, 0);
-        cJSON *st = cJSON_GetObjectItem(lit, "state");
-        if (st) {
-          cJSON_DeleteItemFromObject(st, "watched");
-          cJSON_DeleteItemFromObject(st, "video_id");
-          cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
-          cJSON_ReplaceItemInObject(st, "timesWatched", cJSON_CreateNumber(0));
-          cJSON_ReplaceItemInObject(st, "flaggedWatched", cJSON_CreateNumber(0));
-        }
-        lib_save(lit);
-      }
+      clear_local_watched_full(c->imdb);
       load_page(1);
       toast(T("Removed from watch history!"), 2400, NULL);
     }
     sound_play(SND_TOGGLE);
   } else if (H.sheetIdx == 1) {
     /* Full reset: Never Watched + clear playback & Continue Watching */
-    char vid[48] = "";
-    if (!strcmp(c->type, "series") && c->season > 0 && c->episode > 0)
-      snprintf(vid, sizeof vid, "%s:%d:%d", c->imdb, c->season, c->episode);
     if (H.usingTrakt) {
       traktrows_reset_title_history(c->type, c->imdb, NULL, on_edit_done, (void *)(intptr_t)2);
     } else {
-      cJSON *lit = lib_get(c->imdb);
-      if (lit) {
-        lib_set_movie_watched(lit, 0);
-        cJSON *st = cJSON_GetObjectItem(lit, "state");
-        if (st) {
-          cJSON_DeleteItemFromObject(st, "watched");
-          cJSON_DeleteItemFromObject(st, "video_id");
-          cJSON_ReplaceItemInObject(st, "timeOffset", cJSON_CreateNumber(0));
-          cJSON_ReplaceItemInObject(st, "timesWatched", cJSON_CreateNumber(0));
-          cJSON_ReplaceItemInObject(st, "flaggedWatched", cJSON_CreateNumber(0));
-        }
-        lib_save(lit);
-      }
-      lib_cw_remove(c->imdb);
+      clear_local_watched_full(c->imdb);
       app_cw_stale();
       load_page(1);
       toast(T("Title reset as unwatched!"), 2400, NULL);
     }
     sound_play(SND_TOGGLE);
   } else if (H.sheetIdx == 2) {
-    open_detail_for(i);
+    open_detail_for_hist(i);
   }
 }
 
-static void open_edit_sheet(int idx) {
-  if (idx < 0 || idx >= H.n)
+static void open_edit_sheet(int fromCw, int idx) {
+  if (fromCw && (idx < 0 || idx >= H.cw.n))
+    return;
+  if (!fromCw && (idx < 0 || idx >= H.n))
     return;
   H.sheetOpen = 1;
+  H.sheetFromCw = fromCw;
   H.sheetIdx = 0;
   H.sheetItem = idx;
-  sound_play(SND_TOGGLE);
+  sound_play(SND_HOLD);
 }
 
 static void enter(const void *params) {
   (void)params;
   H.sheetOpen = 0;
-  int hasT = traktrows_available();
-  if (H.n == 0 || hasT != H.usingTrakt || H.seenTraktVer != traktrows_watched_version())
+  H.editMode = 0;
+  H.zone = 0;
+  H.barIdx = H.filter;
+  unsigned tv = traktrows_watched_version();
+  if (H.n == 0 || H.seenTraktVer != tv || H.usingTrakt != traktrows_available()) {
+    H.seenTraktVer = tv;
     load_page(1);
+  } else {
+    reload_cw();
+  }
 }
 
 static void leave(void) {
@@ -389,16 +533,27 @@ static int key(int k) {
     return 1;
   }
 
-  if (H.zone == 0) { /* Control bar: All | Movies | Shows | Edit History | Refresh */
-    if (k == K_UP || k == K_BACK) {
-      topNav.idx = NAV_HISTORY;
+  /* Zone 0: Control bar [All | Movies | Shows] [Sync Trakt] [Edit history] [Refresh] */
+  if (H.zone == 0) {
+    if (k == K_UP) {
       topnav_focus();
       sound_focus();
       return 1;
     }
-    if (k == K_DOWN && H.n > 0) {
-      H.zone = 1;
-      sound_focus();
+    if (k == K_DOWN) {
+      if (H.cw.n > 0) {
+        H.zone = 1;
+        ensure_cw_visible(0);
+        ensure_visible(0);
+        sound_focus();
+        return 1;
+      }
+      if (H.n > 0) {
+        H.zone = 2;
+        ensure_visible(0);
+        sound_focus();
+        return 1;
+      }
       return 1;
     }
     if (k == K_LEFT && H.barIdx > 0) {
@@ -424,8 +579,10 @@ static int key(int k) {
         if (H.filter != H.barIdx) {
           H.filter = H.barIdx;
           load_page(1);
-        } else if (H.n > 0) {
+        } else if (H.cw.n > 0) {
           H.zone = 1;
+        } else if (H.n > 0) {
+          H.zone = 2;
         }
         sound_play(SND_TOGGLE);
       } else if (H.barIdx == 3) {
@@ -438,8 +595,12 @@ static int key(int k) {
         toast(H.editMode ? T("Edit mode on — press OK on any title to remove or reset")
                          : T("Edit mode off"),
               2600, NULL);
-        if (H.editMode && H.n > 0)
-          H.zone = 1;
+        if (H.editMode) {
+          if (H.cw.n > 0)
+            H.zone = 1;
+          else if (H.n > 0)
+            H.zone = 2;
+        }
       } else if (H.barIdx == 5) {
         sound_play(SND_TOGGLE);
         load_page(1);
@@ -449,31 +610,84 @@ static int key(int k) {
     return 0;
   }
 
-  /* Grid zone (H.zone == 1) */
+  /* Zone 1: Continue Watching horizontal carousel (Trakt movies & series) */
+  if (H.zone == 1) {
+    if (H.cw.n <= 0) {
+      H.zone = H.n > 0 ? 2 : 0;
+      return 1;
+    }
+    if (k == K_LEFT && H.cwIdx > 0) {
+      H.cwIdx--;
+      ensure_cw_visible(0);
+      sound_focus();
+      return 1;
+    }
+    if (k == K_RIGHT && H.cwIdx + 1 < H.cw.n) {
+      H.cwIdx++;
+      ensure_cw_visible(0);
+      sound_focus();
+      return 1;
+    }
+    if (k == K_UP) {
+      H.zone = 0;
+      H.barIdx = H.filter;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_DOWN && H.n > 0) {
+      H.zone = 2;
+      ensure_visible(0);
+      sound_focus();
+      return 1;
+    }
+    if (k == K_OK) {
+      if (H.editMode)
+        open_edit_sheet(1, H.cwIdx);
+      else
+        open_detail_for_item(&H.cw.items[H.cwIdx]);
+      return 1;
+    }
+    if (k == K_BACK) {
+      if (H.editMode) {
+        H.editMode = 0;
+        toast(T("Edit mode off"), 1800, NULL);
+        return 1;
+      }
+      H.zone = 0;
+      H.barIdx = H.filter;
+      sound_focus();
+      return 1;
+    }
+    return 0;
+  }
+
+  /* Zone 2: Full History 6-column poster grid */
   if (H.n <= 0) {
     H.zone = 0;
     return 1;
   }
-  int r = H.idx / HIST_COLS, c = H.idx % HIST_COLS;
-  if (k == K_LEFT && c > 0) {
+  int col = H.idx % HIST_COLS;
+  int row = H.idx / HIST_COLS;
+  if (k == K_LEFT && col > 0) {
     H.idx--;
-    orbs_push(&H.orbs, ORB_LEFT, 0.24f);
     sound_focus();
     return 1;
   }
-  if (k == K_RIGHT && c + 1 < HIST_COLS && H.idx + 1 < H.n) {
+  if (k == K_RIGHT && col + 1 < HIST_COLS && H.idx + 1 < H.n) {
     H.idx++;
-    orbs_push(&H.orbs, ORB_RIGHT, 0.24f);
     sound_focus();
     return 1;
   }
   if (k == K_UP) {
-    if (r == 0) {
-      H.zone = 0;
-      H.barIdx = H.filter;
-    } else {
+    if (row > 0) {
       H.idx -= HIST_COLS;
       ensure_visible(0);
+    } else if (H.cw.n > 0) {
+      H.zone = 1;
+      ensure_visible(0);
+    } else {
+      H.zone = 0;
+      H.barIdx = H.filter;
     }
     sound_focus();
     return 1;
@@ -483,31 +697,33 @@ static int key(int k) {
       H.idx += HIST_COLS;
       ensure_visible(0);
       sound_focus();
-    } else if (H.idx < H.n - 1) {
+    } else if ((row + 1) * HIST_COLS < H.n) {
       H.idx = H.n - 1;
       ensure_visible(0);
       sound_focus();
     }
-    int totalRows = (H.n + HIST_COLS - 1) / HIST_COLS;
-    if (H.usingTrakt && H.hasMore && !H.loading && H.n < HIST_MAX_ITEMS && (H.idx / HIST_COLS) >= totalRows - 2)
-      load_page(H.page + 1);
     return 1;
   }
   if (k == K_OK) {
     if (H.editMode)
-      open_edit_sheet(H.idx);
+      open_edit_sheet(0, H.idx);
     else
-      open_detail_for(H.idx);
+      open_detail_for_hist(H.idx);
     return 1;
   }
   if (k == K_BACK) {
     if (H.editMode) {
       H.editMode = 0;
-      sound_play(SND_TOGGLE);
+      toast(T("Edit mode off"), 1800, NULL);
       return 1;
     }
-    H.zone = 0;
-    H.barIdx = H.filter;
+    if (H.cw.n > 0) {
+      H.zone = 1;
+      ensure_visible(0);
+    } else {
+      H.zone = 0;
+      H.barIdx = H.filter;
+    }
     sound_focus();
     return 1;
   }
@@ -515,8 +731,14 @@ static int key(int k) {
 }
 
 static int menu(void) {
-  if (H.zone == 1 && H.idx >= 0 && H.idx < H.n && !H.sheetOpen) {
-    open_edit_sheet(H.idx);
+  if (H.sheetOpen)
+    return 0;
+  if (H.zone == 1 && H.cwIdx >= 0 && H.cwIdx < H.cw.n) {
+    open_edit_sheet(1, H.cwIdx);
+    return 1;
+  }
+  if (H.zone == 2 && H.idx >= 0 && H.idx < H.n) {
+    open_edit_sheet(0, H.idx);
     return 1;
   }
   return 0;
@@ -526,33 +748,46 @@ static void tick(float dt) {
   if (dt > 0.05f)
     dt = 0.05f;
   tween_tick(&H.gridY, dt);
+  tween_tick(&H.cwX, dt);
   pill_tick(&H.filtPill, dt);
   orbs_step(&H.orbs, dt, 0, 1.15f, 2.8f);
   if (H.usingTrakt && H.hasMore && !H.loading && H.n > 0 && H.n < HIST_MAX_ITEMS) {
     int totalRows = (H.n + HIST_COLS - 1) / HIST_COLS;
-    if ((H.idx / HIST_COLS) >= totalRows - 2 && SDL_GetTicks() - H.lastPageMs >= HIST_COOLDOWN_MS)
+    if (H.zone == 2 && (H.idx / HIST_COLS) >= totalRows - 2 && SDL_GetTicks() - H.lastPageMs >= HIST_COOLDOWN_MS)
       load_page(H.page + 1);
   }
 }
 
 static void h_bar_foc(int i, int b) { (void)b; topnav_leave(); H.zone = 0; H.barIdx = i; }
 static void h_bar_act(int i, int b) { (void)b; topnav_leave(); H.zone = 0; H.barIdx = i; key(K_OK); }
-static void h_card_foc(int i, int b) { (void)b; topnav_leave(); H.zone = 1; H.idx = i; ensure_visible(0); }
-static void h_card_act(int i, int b) { (void)b; topnav_leave(); H.zone = 1; H.idx = i; key(K_OK); }
+static void h_cw_foc(int i, int b) { (void)b; topnav_leave(); H.zone = 1; H.cwIdx = i; ensure_cw_visible(0); ensure_visible(0); }
+static void h_cw_act(int i, int b) { (void)b; topnav_leave(); H.zone = 1; H.cwIdx = i; key(K_OK); }
+static void h_card_foc(int i, int b) { (void)b; topnav_leave(); H.zone = 2; H.idx = i; ensure_visible(0); }
+static void h_card_act(int i, int b) { (void)b; topnav_leave(); H.zone = 2; H.idx = i; key(K_OK); }
 static void h_sheet_foc(int i, int b) { (void)b; H.sheetIdx = i; }
 static void h_sheet_act(int i, int b) { (void)b; H.sheetIdx = i; execute_sheet_action(); }
 
 static void draw(void) {
   gfx_rect(0, 0, SB_W, SB_H, RGB(8, 9, 13));
 
-  /* 1) Hero backdrop of focused history entry */
-  const HistCard *fc = (H.idx >= 0 && H.idx < H.n) ? &H.items[H.idx] : NULL;
-  if (fc && fc->backdrop[0] && strcmp(fc->backdrop, H.bgCur) != 0) {
+  /* 1) Hero backdrop of focused item (Continue Watching card OR History card) */
+  const Item *cwFc = (H.zone == 1 && H.cwIdx >= 0 && H.cwIdx < H.cw.n) ? &H.cw.items[H.cwIdx] : NULL;
+  const HistCard *fc = (!cwFc && H.idx >= 0 && H.idx < H.n) ? &H.items[H.idx] : NULL;
+  char wantBg[256] = "";
+  if (cwFc) {
+    if (cwFc->background[0])
+      snprintf(wantBg, sizeof wantBg, "%s", cwFc->background);
+    else if (!strncmp(cwFc->id, "tt", 2))
+      snprintf(wantBg, sizeof wantBg, "https://images.metahub.space/background/medium/%s/img", cwFc->id);
+  } else if (fc && fc->backdrop[0]) {
+    snprintf(wantBg, sizeof wantBg, "%s", fc->backdrop);
+  }
+  if (wantBg[0] && strcmp(wantBg, H.bgCur) != 0) {
     snprintf(H.bgPrev, sizeof H.bgPrev, "%s", H.bgCur);
-    snprintf(H.bgCur, sizeof H.bgCur, "%s", fc->backdrop);
+    snprintf(H.bgCur, sizeof H.bgCur, "%s", wantBg);
     H.bgSwitch = app_now();
   }
-  float heroH = 560.0f, boxAsp = SB_W / heroH;
+  float heroH = 520.0f, boxAsp = SB_W / heroH;
   float k = clampf((float)((app_now() - H.bgSwitch) / 0.45), 0.0f, 1.0f);
   float curAsp = 0.0f, prevAsp = 0.0f;
   GLuint curTex = H.bgCur[0] ? img_get(H.bgCur, 1280, 720, &curAsp) : 0;
@@ -577,19 +812,41 @@ static void draw(void) {
   }
   gfx_rrect_h(0, 0, SB_W * 0.68f, heroH, 0, RGBA(8, 9, 13, 242), RGBA(8, 9, 13, 0));
   gfx_rrect_v(0, 0, SB_W, 135.0f, 0, RGBA(8, 9, 13, 185), RGBA(8, 9, 13, 0));
-  gfx_rrect_v(0, 240.0f, SB_W, heroH - 240.0f + 4.0f, 0, RGBA(8, 9, 13, 0), RGB(8, 9, 13));
+  gfx_rrect_v(0, 220.0f, SB_W, heroH - 220.0f + 4.0f, 0, RGBA(8, 9, 13, 0), RGB(8, 9, 13));
 
   orbs_draw_col(&H.orbs, 0.22f, H.editMode ? RGB(220, 82, 82) : RGB(110, 146, 232),
                 H.editMode ? RGB(130, 42, 52) : RGB(70, 92, 168));
 
   const float padX = 96.0f;
   char eye[160];
-  snprintf(eye, sizeof eye, "%s  \xc2\xb7  %s", T("Watch History"),
+  snprintf(eye, sizeof eye, "%s  \xc2\xb7  %s", cwFc ? T("Continue Watching") : T("Watch History"),
            H.usingTrakt ? T("Synced with Trakt") : T("Local history"));
-  text_draw(eye, padX, 110.0f, 15, 600, WHITE_A(160), 2.0f, 640.0f, ALIGN_LEFT);
+  text_draw(eye, padX, 108.0f, 15, 600, WHITE_A(160), 2.0f, 640.0f, ALIGN_LEFT);
 
-  if (fc) {
-    text_draw(fc->title, padX, 146.0f, 44, 700, WHITE_A(255), -1.0f, 1120.0f, ALIGN_LEFT);
+  if (cwFc) {
+    text_draw(cwFc->name, padX, 142.0f, 44, 700, WHITE_A(255), -1.0f, 1120.0f, ALIGN_LEFT);
+    float pct = traktrows_playback_progress(cwFc->id, cwFc->videoId[0] ? cwFc->videoId : cwFc->id, NULL);
+    int se = 0, ep = 0;
+    const char *c1 = strchr(cwFc->videoId, ':');
+    if (c1)
+      sscanf(c1 + 1, "%d:%d", &se, &ep);
+    char meta[220];
+    if (se > 0 && ep > 0 && pct > 0.5f)
+      snprintf(meta, sizeof meta, "S%02dE%02d   \xc2\xb7   %.0f%%   \xc2\xb7   %s", se, ep, pct, T("Continue Watching"));
+    else if (se > 0 && ep > 0)
+      snprintf(meta, sizeof meta, "S%02dE%02d   \xc2\xb7   %s", se, ep, T("Up next on Trakt"));
+    else if (pct > 0.5f)
+      snprintf(meta, sizeof meta, "%s   \xc2\xb7   %.0f%%   \xc2\xb7   %s", T("Movie"), pct, T("Continue Watching"));
+    else
+      snprintf(meta, sizeof meta, "%s   \xc2\xb7   %s", T(!strcmp(cwFc->type, "series") ? "Series" : "Movie"),
+               T("Continue Watching"));
+    text_draw(meta, padX, 202.0f, 20, 500, WHITE_A(205), -0.1f, 1120.0f, ALIGN_LEFT);
+    const char *hint = H.editMode
+                           ? T("Edit mode active — press OK to reset to 00:00, remove from Continue Watching or reset as unwatched")
+                           : T("Press OK for details  ·  Hold OK or toggle Edit History to reset progress on Trakt");
+    text_draw(hint, padX, 240.0f, 18, 400, H.editMode ? RGB(255, 168, 168) : WHITE_A(148), 0, 1160.0f, ALIGN_LEFT);
+  } else if (fc) {
+    text_draw(fc->title, padX, 142.0f, 44, 700, WHITE_A(255), -1.0f, 1120.0f, ALIGN_LEFT);
     char meta[240];
     if (fc->season > 0 && fc->episode > 0)
       snprintf(meta, sizeof meta, "S%02dE%02d%s%s   \xc2\xb7   %s %s", fc->season, fc->episode,
@@ -602,18 +859,18 @@ static void draw(void) {
       snprintf(meta, sizeof meta, "%s   \xc2\xb7   %s %s",
                T(!strcmp(fc->type, "series") ? "Series" : "Movie"), T("Watched on"),
                fc->dateNice[0] ? fc->dateNice : "-");
-    text_draw(meta, padX, 206.0f, 20, 500, WHITE_A(205), -0.1f, 1120.0f, ALIGN_LEFT);
+    text_draw(meta, padX, 202.0f, 20, 500, WHITE_A(205), -0.1f, 1120.0f, ALIGN_LEFT);
     const char *hint = H.editMode ? T("Edit mode active — press OK on any title to remove or reset as unwatched")
                                   : T("Press OK for details  ·  Hold OK or toggle Edit History to remove from Trakt");
-    text_draw(hint, padX, 244.0f, 18, 400, H.editMode ? RGB(255, 168, 168) : WHITE_A(148), 0, 1080.0f, ALIGN_LEFT);
+    text_draw(hint, padX, 240.0f, 18, 400, H.editMode ? RGB(255, 168, 168) : WHITE_A(148), 0, 1080.0f, ALIGN_LEFT);
   } else {
-    text_draw(T("Watch History"), padX, 148.0f, 46, 700, WHITE_A(255), -1.0f, 800.0f, ALIGN_LEFT);
-    text_draw(H.loading ? T("Loading history\xe2\x80\xa6") : T("No watched titles in history yet"), padX, 212.0f, 21, 400,
+    text_draw(T("Watch History"), padX, 144.0f, 46, 700, WHITE_A(255), -1.0f, 800.0f, ALIGN_LEFT);
+    text_draw(H.loading ? T("Loading history\xe2\x80\xa6") : T("No watched titles in history yet"), padX, 208.0f, 21, 400,
               WHITE_A(155), 0, 760.0f, ALIGN_LEFT);
   }
 
-  /* 2) Control bar: [All | Movies | Shows] + [Edit history] + [Refresh] */
-  float barY = 344.0f, barH = 48.0f, pad = 5.0f, gap = 4.0f;
+  /* 2) Control bar: [All | Movies | Shows] + [Sync with Trakt history] + [Edit history] + [Refresh] */
+  float barY = 312.0f, barH = 48.0f, pad = 5.0f, gap = 4.0f;
   int bFoc = !topNav.active && H.zone == 0 && !H.sheetOpen;
   const char *fLbl[3] = { T("All"), T("Movies"), T("Shows") };
   float fw[3], fx[3], totW = pad * 2.0f;
@@ -648,7 +905,6 @@ static void draw(void) {
     hit_add(fx[i], barY, fw[i], barH, h_bar_foc, h_bar_act, i, 0);
   }
 
-  /* Right buttons: Sync with Trakt + Edit history + Refresh */
   const char *refLbl = T("Refresh");
   float refW = text_width(refLbl, 18, 600, 0) + 40.0f;
   float refX = SB_W - padX - refW;
@@ -688,110 +944,214 @@ static void draw(void) {
   hit_add(syX, barY, syW, barH, h_bar_foc, h_bar_act, 3, 0);
 
   /* Hairline divider */
-  float divY = 414.0f;
+  float divY = 378.0f;
   gfx_rrect_h(padX, divY, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(0), WHITE_A(36));
   gfx_rrect_h(SB_W * 0.5f, divY, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(36), WHITE_A(0));
 
-  /* 3) 6-Column History Poster Shelf */
-  float gridTop = 430.0f;
+  /* 3) Scrollable Content Viewport: Continue Watching Carousel + Full 6-Col History Grid */
+  float contentTop = 390.0f;
+  float scroll = H.gridY.v;
+  gfx_clip_push(0, contentTop, SB_W, SB_H - contentTop);
+
+  float curY = contentTop + 14.0f - scroll;
+
+  /* 3a) Continue Watching Carousel (Trakt Movies & Series) */
+  if (H.cw.n > 0) {
+    char cwHdr[128];
+    snprintf(cwHdr, sizeof cwHdr, "%s  \xc2\xb7  %d", T("Continue Watching"), H.cw.n);
+    text_draw(cwHdr, padX, curY, 20, 700, WHITE_A(225), -0.2f, 600.0f, ALIGN_LEFT);
+    float rowY = curY + 34.0f;
+    float step = CW_CARD_W + CW_CARD_GAP;
+    if (rowY + CW_CARD_H >= contentTop - 40.0f && rowY <= SB_H + 40.0f) {
+      for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < H.cw.n; i++) {
+          int foc = !topNav.active && H.zone == 1 && H.cwIdx == i && !H.sheetOpen;
+          if ((pass == 0 && foc) || (pass == 1 && !foc))
+            continue;
+          float x = padX + i * step - H.cwX.v;
+          if (x + CW_CARD_W < -40.0f || x > SB_W + 40.0f)
+            continue;
+          const Item *it = &H.cw.items[i];
+          unsigned long long lk = lift_key(&H.cw, i);
+          float lifted = lift_begin_z(lk, foc, 0.0f, x, rowY, CW_CARD_W, CW_CARD_H, 16.0f, 0.06f);
+          char bg[256];
+          if (it->background[0])
+            snprintf(bg, sizeof bg, "%s", it->background);
+          else if (!strncmp(it->id, "tt", 2))
+            snprintf(bg, sizeof bg, "https://images.metahub.space/background/medium/%s/img", it->id);
+          else
+            snprintf(bg, sizeof bg, "%s", it->poster);
+          GLuint tex = bg[0] ? img_get_shaped(bg, (int)CW_CARD_W, (int)CW_CARD_H, 16.0f, 1) : 0;
+          if (!tex && bg[0])
+            img_urgent_shaped(bg, (int)CW_CARD_W, (int)CW_CARD_H, 16.0f, 1);
+          if (tex)
+            gfx_image(tex, x, rowY, CW_CARD_W, CW_CARD_H, 0, WHITE_A(255), 0, 0, 1, 1);
+          else
+            ph_surface(x, rowY, CW_CARD_W, CW_CARD_H, 16.0f);
+
+          /* Scrim + Title + SxxExx badge + Trakt progress bar */
+          gfx_rrect_v(x, rowY + CW_CARD_H - 86.0f, CW_CARD_W, 86.0f, 16.0f, RGBA(6, 7, 11, 0), RGBA(6, 7, 11, 224));
+          int se = 0, ep = 0;
+          const char *c1 = strchr(it->videoId, ':');
+          if (c1)
+            sscanf(c1 + 1, "%d:%d", &se, &ep);
+          if (se > 0 && ep > 0) {
+            char eb[24];
+            snprintf(eb, sizeof eb, "S%02dE%02d", se, ep);
+            gfx_rrect(x + 12.0f, rowY + 12.0f, 82.0f, 26.0f, 13.0f, RGBA(12, 14, 22, 215));
+            text_draw(eb, x + 53.0f, rowY + 12.0f + (26.0f - text_line_height(14)) * 0.5f, 14, 700, WHITE_A(245), 0,
+                      74.0f, ALIGN_CENTER);
+          }
+          if (H.editMode) {
+            gfx_rrect(x + CW_CARD_W - 38.0f, rowY + 10.0f, 28.0f, 28.0f, 14.0f, RGBA(210, 52, 52, 230));
+            text_draw("\xc3\x97", x + CW_CARD_W - 24.0f, rowY + 10.0f + (28.0f - text_line_height(18)) * 0.5f, 18,
+                      700, WHITE_A(255), 0, 24.0f, ALIGN_CENTER);
+          }
+          text_draw(it->name, x + 14.0f, rowY + CW_CARD_H - 46.0f, 18, 700, WHITE_A(248), -0.2f, CW_CARD_W - 28.0f,
+                    ALIGN_LEFT);
+
+          float pct = traktrows_playback_progress(it->id, it->videoId[0] ? it->videoId : it->id, NULL);
+          if (pct > 0.5f) {
+            float bw = CW_CARD_W - 28.0f;
+            gfx_rrect(x + 14.0f, rowY + CW_CARD_H - 16.0f, bw, 4.0f, 2.0f, WHITE_A(56));
+            gfx_rrect(x + 14.0f, rowY + CW_CARD_H - 16.0f, fmaxf(6.0f, bw * clampf(pct / 100.0f, 0.0f, 1.0f)), 4.0f,
+                      2.0f, WHITE_A(245));
+          }
+
+          if (lifted > 0.04f) {
+            lglass_rim(x, rowY, CW_CARD_W, CW_CARD_H, 16.0f, 0.06f * lifted, 0.42f * lifted, 1);
+            gfx_ring(x, rowY, CW_CARD_W, CW_CARD_H, 16.0f, 2.0f,
+                     H.editMode ? RGBA(255, 110, 110, (int)(235 * lifted)) : WHITE_A((int)(232 * lifted)));
+          } else {
+            gfx_ring(x, rowY, CW_CARD_W, CW_CARD_H, 16.0f, 1.0f, H.editMode ? RGBA(230, 80, 80, 75) : WHITE_A(22));
+          }
+          lift_end(lk, x, rowY, CW_CARD_W, CW_CARD_H, 16.0f);
+          if (!H.sheetOpen)
+            hit_add(x, rowY, CW_CARD_W, CW_CARD_H, h_cw_foc, h_cw_act, i, 0);
+        }
+      }
+    }
+    curY += CW_SECTION_H;
+  }
+
+  /* 3b) Full 6-Column History Poster Shelf */
+  if (H.cw.n > 0) {
+    char hHdr[128];
+    snprintf(hHdr, sizeof hHdr, "%s  \xc2\xb7  %d%s", T("Watch History"), H.n, H.hasMore ? "+" : "");
+    text_draw(hHdr, padX, curY, 20, 700, WHITE_A(225), -0.2f, 600.0f, ALIGN_LEFT);
+    curY += 36.0f;
+  }
+
   float cw = 262.0f, ch = 382.0f, cgap = 30.0f, rgap = 32.0f;
   float gridW = HIST_COLS * cw + (HIST_COLS - 1) * cgap;
-  float gx0 = (SB_W - gridW) * 0.5f, gy0 = gridTop + 22.0f;
+  float gx0 = (SB_W - gridW) * 0.5f, gy0 = curY + 8.0f;
 
   if (H.n == 0) {
     text_draw(H.loading ? T("Loading history\xe2\x80\xa6") : T("No watched titles in history yet"), SB_W * 0.5f,
-              SB_H * 0.70f, 25, 500, WHITE_A(155), 0, 0, ALIGN_CENTER);
-    return;
-  }
+              gy0 + 120.0f, 25, 500, WHITE_A(155), 0, 0, ALIGN_CENTER);
+  } else {
+    float gridRelScroll = contentTop - gy0;
+    int firstRow = gridRelScroll > 0 ? (int)(gridRelScroll / (ch + rgap)) : 0;
+    int visFirst = firstRow > 0 ? firstRow - 1 : 0;
+    int lastRow = firstRow + 3;
+    int startI = visFirst * HIST_COLS;
+    int endI = (lastRow + 1) * HIST_COLS;
+    if (endI > H.n)
+      endI = H.n;
 
-  gfx_clip_push(0, gridTop, SB_W, SB_H - gridTop);
-  float scroll = H.gridY.v;
-  int firstRow = (int)(scroll / (ch + rgap));
-  if (firstRow < 0)
-    firstRow = 0;
-  int visFirst = firstRow > 0 ? firstRow - 1 : 0;
-  int lastRow = firstRow + 2;
-  int startI = visFirst * HIST_COLS;
-  int endI = (lastRow + 1) * HIST_COLS;
-  if (endI > H.n)
-    endI = H.n;
-
-  for (int pass = 0; pass < 2; pass++) {
-    for (int i = startI; i < endI; i++) {
-      int foc = !topNav.active && H.zone == 1 && H.idx == i && !H.sheetOpen;
-      if ((pass == 0 && foc) || (pass == 1 && !foc))
-        continue;
-      int r = i / HIST_COLS, c = i % HIST_COLS;
-      float x = gx0 + c * (cw + cgap);
-      float y = gy0 + r * (ch + rgap) - scroll;
-      if (y + ch < gridTop - 30.0f || y > SB_H + 60.0f)
-        continue;
-      const HistCard *it = &H.items[i];
-      unsigned long long lk = lift_key(&H.filter, i);
-      float lifted = lift_begin_z(lk, foc, 0.0f, x, y, cw, ch, 16.0f, 0.065f);
-      GLuint tex = it->poster[0] ? img_get_shaped(it->poster, (int)cw, (int)ch, 16.0f, 1) : 0;
-      if (!tex && it->poster[0] && r <= firstRow + 1)
-        img_urgent_shaped(it->poster, (int)cw, (int)ch, 16.0f, 1);
-      if (tex)
-        gfx_image(tex, x, y, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
-      else {
-        ph_surface(x, y, cw, ch, 16.0f);
-        text_draw_wrapped(it->title, x + 16.0f, y + ch * 0.38f, cw - 32.0f, 4, 19, 600, WHITE_A(195), 0, ALIGN_CENTER,
-                          25.0f);
+    for (int pass = 0; pass < 2; pass++) {
+      for (int i = startI; i < endI; i++) {
+        int foc = !topNav.active && H.zone == 2 && H.idx == i && !H.sheetOpen;
+        if ((pass == 0 && foc) || (pass == 1 && !foc))
+          continue;
+        int r = i / HIST_COLS, c = i % HIST_COLS;
+        float x = gx0 + c * (cw + cgap);
+        float y = gy0 + r * (ch + rgap);
+        if (y + ch < contentTop - 30.0f || y > SB_H + 60.0f)
+          continue;
+        const HistCard *it = &H.items[i];
+        unsigned long long lk = lift_key(&H.filter, i);
+        float lifted = lift_begin_z(lk, foc, 0.0f, x, y, cw, ch, 16.0f, 0.065f);
+        GLuint tex = it->poster[0] ? img_get_shaped(it->poster, (int)cw, (int)ch, 16.0f, 1) : 0;
+        if (!tex && it->poster[0] && r <= firstRow + 1)
+          img_urgent_shaped(it->poster, (int)cw, (int)ch, 16.0f, 1);
+        if (tex)
+          gfx_image(tex, x, y, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
+        else {
+          ph_surface(x, y, cw, ch, 16.0f);
+          text_draw_wrapped(it->title, x + 16.0f, y + ch * 0.38f, cw - 32.0f, 4, 19, 600, WHITE_A(195), 0,
+                            ALIGN_CENTER, 25.0f);
+        }
+        gfx_rrect_v(x, y + ch - 78.0f, cw, 78.0f, 16.0f, RGBA(6, 7, 11, 0), RGBA(6, 7, 11, 210));
+        if (it->season > 0 && it->episode > 0) {
+          char epB[24];
+          snprintf(epB, sizeof epB, "S%02dE%02d", it->season, it->episode);
+          gfx_rrect(x + 12.0f, y + 12.0f, 84.0f, 28.0f, 14.0f, RGBA(12, 14, 22, 210));
+          text_draw(epB, x + 54.0f, y + 12.0f + (28.0f - text_line_height(14)) * 0.5f, 14, 700, WHITE_A(245), 0, 76.0f,
+                    ALIGN_CENTER);
+        }
+        if (H.editMode) {
+          gfx_rrect(x + cw - 38.0f, y + 10.0f, 28.0f, 28.0f, 14.0f, RGBA(210, 52, 52, 230));
+          text_draw("\xc3\x97", x + cw - 24.0f, y + 10.0f + (28.0f - text_line_height(18)) * 0.5f, 18, 700,
+                    WHITE_A(255), 0, 24.0f, ALIGN_CENTER);
+        }
+        if (it->dateNice[0]) {
+          char shortDate[16];
+          snprintf(shortDate, sizeof shortDate, "%.10s", it->dateNice);
+          text_draw(shortDate, x + 14.0f, y + ch - 30.0f, 15, 600, WHITE_A(218), 0, cw - 28.0f, ALIGN_LEFT);
+        }
+        if (lifted > 0.04f) {
+          lglass_rim(x, y, cw, ch, 16.0f, 0.06f * lifted, 0.42f * lifted, 1);
+          gfx_ring(x, y, cw, ch, 16.0f, 2.0f,
+                   H.editMode ? RGBA(255, 110, 110, (int)(235 * lifted)) : WHITE_A((int)(228 * lifted)));
+        } else {
+          gfx_ring(x, y, cw, ch, 16.0f, 1.0f, H.editMode ? RGBA(230, 80, 80, 75) : WHITE_A(20));
+        }
+        lift_end(lk, x, y, cw, ch, 16.0f);
+        if (!H.sheetOpen)
+          hit_add(x, y, cw, ch, h_card_foc, h_card_act, i, 0);
       }
-      /* Bottom scrim with Episode badge + watched date */
-      gfx_rrect_v(x, y + ch - 78.0f, cw, 78.0f, 16.0f, RGBA(6, 7, 11, 0), RGBA(6, 7, 11, 210));
-      if (it->season > 0 && it->episode > 0) {
-        char epB[24];
-        snprintf(epB, sizeof epB, "S%02dE%02d", it->season, it->episode);
-        gfx_rrect(x + 12.0f, y + 12.0f, 84.0f, 28.0f, 14.0f, RGBA(12, 14, 22, 210));
-        text_draw(epB, x + 54.0f, y + 12.0f + (28.0f - text_line_height(14)) * 0.5f, 14, 700, WHITE_A(245), 0, 76.0f,
-                  ALIGN_CENTER);
-      }
-      if (H.editMode) {
-        gfx_rrect(x + cw - 38.0f, y + 10.0f, 28.0f, 28.0f, 14.0f, RGBA(210, 52, 52, 230));
-        text_draw("\xc3\x97", x + cw - 24.0f, y + 10.0f + (28.0f - text_line_height(18)) * 0.5f, 18, 700, WHITE_A(255),
-                  0, 24.0f, ALIGN_CENTER);
-      }
-      if (it->dateNice[0]) {
-        char shortDate[16];
-        snprintf(shortDate, sizeof shortDate, "%.10s", it->dateNice);
-        text_draw(shortDate, x + 14.0f, y + ch - 30.0f, 15, 600, WHITE_A(218), 0, cw - 28.0f, ALIGN_LEFT);
-      }
-      if (lifted > 0.04f) {
-        lglass_rim(x, y, cw, ch, 16.0f, 0.06f * lifted, 0.42f * lifted, 1);
-        gfx_ring(x, y, cw, ch, 16.0f, 2.0f,
-                 H.editMode ? RGBA(255, 110, 110, (int)(235 * lifted)) : WHITE_A((int)(228 * lifted)));
-      } else {
-        gfx_ring(x, y, cw, ch, 16.0f, 1.0f, H.editMode ? RGBA(230, 80, 80, 75) : WHITE_A(20));
-      }
-      lift_end(lk, x, y, cw, ch, 16.0f);
-      if (!H.sheetOpen)
-        hit_add(x, y, cw, ch, h_card_foc, h_card_act, i, 0);
     }
   }
   gfx_clip_pop();
 
-  /* 4) Edit Action Sheet (Liquid Glass modal) */
-  if (H.sheetOpen && H.sheetItem >= 0 && H.sheetItem < H.n) {
-    const HistCard *sc = &H.items[H.sheetItem];
+  /* 4) Edit Action Sheet (Liquid Glass modal — tailored for Continue Watching OR Watch History) */
+  if (H.sheetOpen) {
+    char sTitle[160] = "", sSub[160] = "";
+    const char *opts[4];
+    if (H.sheetFromCw && H.sheetItem >= 0 && H.sheetItem < H.cw.n) {
+      const Item *ci = &H.cw.items[H.sheetItem];
+      snprintf(sTitle, sizeof sTitle, "%s", ci->name);
+      float pct = traktrows_playback_progress(ci->id, ci->videoId[0] ? ci->videoId : ci->id, NULL);
+      if (pct > 0.5f)
+        snprintf(sSub, sizeof sSub, "%s  \xc2\xb7  %.0f%%", T("Continue Watching"), pct);
+      else
+        snprintf(sSub, sizeof sSub, "%s", T("Continue Watching"));
+      opts[0] = T("Reset to 00:00 & remove from Continue Watching");
+      opts[1] = T("Mark as never watched (clear ALL Trakt history)");
+      opts[2] = T("Open title details");
+      opts[3] = T("Cancel");
+    } else if (!H.sheetFromCw && H.sheetItem >= 0 && H.sheetItem < H.n) {
+      const HistCard *sc = &H.items[H.sheetItem];
+      snprintf(sTitle, sizeof sTitle, "%s", sc->title);
+      if (sc->season > 0 && sc->episode > 0)
+        snprintf(sSub, sizeof sSub, "S%02dE%02d  \xc2\xb7  %s", sc->season, sc->episode, sc->dateNice);
+      else
+        snprintf(sSub, sizeof sSub, "%s", sc->dateNice[0] ? sc->dateNice : T("Watched"));
+      opts[0] = T("Remove this watch from history");
+      opts[1] = T("Mark as never watched (clear progress & Continue Watching)");
+      opts[2] = T("Open title details");
+      opts[3] = T("Cancel");
+    } else {
+      H.sheetOpen = 0;
+      return;
+    }
     gfx_rect(0, 0, SB_W, SB_H, BLACK_A(170));
-    float sw = 680.0f, sh = 420.0f, sx = (SB_W - sw) * 0.5f, sy = (SB_H - sh) * 0.5f;
+    float sw = 720.0f, sh = 420.0f, sx = (SB_W - sw) * 0.5f, sy = (SB_H - sh) * 0.5f;
     lglass_shell(sx, sy, sw, sh, 28.0f, RGBA(15, 16, 24, 240), 1.0f);
-    text_draw(sc->title, sx + 36.0f, sy + 32.0f, 28, 700, WHITE_A(252), -0.4f, sw - 72.0f, ALIGN_LEFT);
-    char sub[128];
-    if (sc->season > 0 && sc->episode > 0)
-      snprintf(sub, sizeof sub, "S%02dE%02d  \xc2\xb7  %s", sc->season, sc->episode, sc->dateNice);
-    else
-      snprintf(sub, sizeof sub, "%s", sc->dateNice[0] ? sc->dateNice : T("Watched"));
-    text_draw(sub, sx + 36.0f, sy + 72.0f, 17, 500, WHITE_A(155), 0, sw - 72.0f, ALIGN_LEFT);
+    text_draw(sTitle, sx + 36.0f, sy + 32.0f, 28, 700, WHITE_A(252), -0.4f, sw - 72.0f, ALIGN_LEFT);
+    text_draw(sSub, sx + 36.0f, sy + 72.0f, 17, 500, WHITE_A(155), 0, sw - 72.0f, ALIGN_LEFT);
 
-    const char *opts[4] = {
-      T("Remove this watch from history"),
-      T("Mark as never watched (clear progress & Continue Watching)"),
-      T("Open title details"),
-      T("Cancel")
-    };
     float ry = sy + 126.0f;
     for (int i = 0; i < 4; i++) {
       int f = (H.sheetIdx == i);
@@ -814,4 +1174,11 @@ void history_tab_from_bar(void) {
   H.barIdx = H.filter;
 }
 
-Screen historyTabScreen = { enter, leave, key, tick, draw, NULL, NULL, NULL, NULL, NULL, menu, NULL };
+Screen historyTabScreen = {
+  .enter = enter,
+  .leave = leave,
+  .key = key,
+  .menu = menu,
+  .tick = tick,
+  .draw = draw,
+};

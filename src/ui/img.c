@@ -114,6 +114,39 @@ static unsigned char *resample(const unsigned char *src, int w, int h, float cx,
   }
   return out;
 }
+/* CUSTOM_FORK: Detect circular PNG avatars (transparent corners + opaque cardinal edges & center) */
+static int detect_circular_rgba(const unsigned char *px, int w, int h) {
+  if (!px || w < 24 || h < 24)
+    return 0;
+  int d = w < h ? w : h;
+  int m1 = 2, m2 = (int)(d * 0.07f);
+  if (m2 < 3)
+    m2 = 3;
+  int corners[8][2] = {
+    { m1, m1 }, { w - 1 - m1, m1 }, { m1, h - 1 - m1 }, { w - 1 - m1, h - 1 - m1 },
+    { m2, m2 }, { w - 1 - m2, m2 }, { m2, h - 1 - m2 }, { w - 1 - m2, h - 1 - m2 },
+  };
+  for (int i = 0; i < 8; i++) {
+    int x = corners[i][0], y = corners[i][1];
+    if (px[((size_t)y * w + x) * 4 + 3] > 38)
+      return 0;
+  }
+  int card[5][2] = {
+    { w / 2, h / 2 },
+    { w / 2, (int)(h * 0.14f) },
+    { w / 2, (int)(h * 0.86f) },
+    { (int)(w * 0.14f), h / 2 },
+    { (int)(w * 0.86f), h / 2 },
+  };
+  int opaque = 0;
+  for (int i = 0; i < 5; i++) {
+    int x = card[i][0], y = card[i][1];
+    if (px[((size_t)y * w + x) * 4 + 3] > 175)
+      opaque++;
+  }
+  return opaque >= 4;
+}
+
 static unsigned char *downscale(const unsigned char *src, int w, int h, int nw, int nh) {
   return resample(src, w, h, 0, 0, (float)w, (float)h, nw, nh);
 }
@@ -249,6 +282,7 @@ typedef struct Img {
   int wantPal, palAlpha, palReady;
   Palette pal; /* the colours of the picture, asked for by the accent */
   LogoLook look; /* and, of a logo, what it needs behind it (made with them) */
+  int circular; /* CUSTOM_FORK: 1 when original RGBA has transparent corners + opaque round body */
   int wantTex; /* someone draws it (a picture only asked for its colours is never uploaded) */
   unsigned lastUse;
   int row;       /* the Home row that asked for it last (-1: none): eviction goes by distance from the focus */
@@ -480,6 +514,7 @@ static int small_load(Img *im) {
   if (im->wantPal && !im->palReady) {
     pal_make(im, px, w, h);
   }
+  im->circular = detect_circular_rgba(px, w, h);
   if (im->fit >= 0) {
     round_corners(px, w, h, im->radius);
     im->aspect = (float)im->w / im->h;
@@ -895,6 +930,7 @@ static void decode_part(Img *im, unsigned char *data, size_t len, int fromNet, c
       return;
     }
     im->saveLater = 1; /* its small copy (before the corners: they are put back on load) is made out of the decode slot */
+    im->circular = detect_circular_rgba(out, im->w, im->h);
     im->px = out;
     im->pw = im->w;
     im->ph = im->h;
@@ -920,6 +956,7 @@ static void decode_part(Img *im, unsigned char *data, size_t len, int fromNet, c
     }
   }
   im->saveLater = 1;
+  im->circular = detect_circular_rgba(px, w, h);
   im->px = px;
   im->pw = w;
   im->ph = h;
@@ -1462,6 +1499,22 @@ int img_failed(const char *url) {
 int img_loaded(const char *url) {
   Img *im = find(url, fnv(url));
   return im && im->tex;
+}
+int img_is_circular(const char *url) {
+  if (!url || !*url)
+    return 0;
+  int res = 0;
+  pthread_mutex_lock(&mu);
+  for (int i = 0; i < BUCKETS && !res; i++) {
+    for (const Img *im = table[i]; im; im = im->next) {
+      if (im->circular && !strcmp(im->src, url)) {
+        res = 1;
+        break;
+      }
+    }
+  }
+  pthread_mutex_unlock(&mu);
+  return res;
 }
 
 /* uploads a few finished decodes per frame (each upload is a copy into GPU memory) */

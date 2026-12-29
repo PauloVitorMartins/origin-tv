@@ -40,6 +40,7 @@ void img_drop_shaped(const char *url, int w, int h, float radius, int fit); /* i
 int img_palette(const char *url, int w, int h, int alpha, Palette *out); /* 1 ready, 0 loading, -1 failed */
 int img_failed(const char *url); /* 1 when the picture could not be loaded */
 int img_loaded(const char *url); /* 1 when ready */
+int img_is_circular(const char *url); /* CUSTOM_FORK: 1 when decoded PNG has transparent corners + opaque circular body */
 const char *img_src_of(GLuint tex); /* the address a plain picture was loaded from, or NULL */
 void img_urgent_shaped(const char *url, int w, int h, float radius,
                        int fit); /* the picture the screen waits on, ahead of the queue */

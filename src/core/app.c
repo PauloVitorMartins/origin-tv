@@ -1298,8 +1298,9 @@ void app_profile_pic(float x, float y, float D, float r) {
     NvProfile p;
     for (int i = 0; i < prof_count(); i++)
       if (prof_get(i, &p) && p.index == prof_current()) {
-        /* CUSTOM_FORK: Draw avatar directly over transparent background so circular PNG avatars blend cleanly (ZERO green/colored square bleed!) */
-        if (profile_avatar_draw_r(p.avatar, x, y, D, r))
+        /* CUSTOM_FORK: Auto-detect circular PNG avatars -> use perfect circular radius with zero colored backing */
+        float ar = (p.avatar[0] && img_is_circular(p.avatar)) ? (D * 0.5f) : r;
+        if (profile_avatar_draw_r(p.avatar, x, y, D, ar))
           return;
         gfx_rrect(x, y, D, D, r, RGB((p.color >> 16) & 255, (p.color >> 8) & 255, p.color & 255));
         initial_draw(p.name, x + D / 2, y + D / 2, D);

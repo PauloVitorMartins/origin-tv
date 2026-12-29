@@ -53,9 +53,9 @@ Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/or
 export ANDROID_HOME=/home/paulo/Android/Sdk ANDROID_SDK=/home/paulo/Android/Sdk
 NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n1)
 # Build para TV real (arm64 + armv7 + universal):
-NDK="$NDK" SB_VERSION=4.2.0 ABIS="arm64-v8a armeabi-v7a" bash tools/android/build-apk.sh
+NDK="$NDK" SB_VERSION=4.3.0 ABIS="arm64-v8a armeabi-v7a" bash tools/android/build-apk.sh
 # Build para Emulador Android TV (x86_64):
-NDK="$NDK" SB_VERSION=4.2.0 ABIS=x86_64 bash tools/android/build-apk.sh
+NDK="$NDK" SB_VERSION=4.3.0 ABIS=x86_64 bash tools/android/build-apk.sh
 # Rodar todas as 5 suítes de testes:
 python3 tools/i18n-check.py && bash tests/stprof/run.sh && bash tests/addons/run.sh && bash tests/reviews/run.sh && bash tests/history/run.sh
 ```

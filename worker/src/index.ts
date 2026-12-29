@@ -1469,18 +1469,17 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           prev = {};
         }
       }
-      // Protect newer Web Panel Trakt connect/disconnect & preserve traktUser display name
+      // Protect Web Panel Trakt tokens: a TV push with missing/null watchHistoryGrant must NEVER wipe
+      // an existing Trakt token on the server! Disconnect happens exclusively via DELETE /api/admin/trakt/:id.
       const prevTraktTs = typeof prev.traktUpdatedAt === "number" ? prev.traktUpdatedAt : 0;
-      if (prevTraktTs > inTs) {
+      const prevGrant = prev.watchHistoryGrant as { token?: string; service?: string } | null | undefined;
+      const inGrant = incoming.watchHistoryGrant as { token?: string; service?: string } | null | undefined;
+      if (prevTraktTs > inTs || (prevGrant?.token && !inGrant?.token)) {
         incoming.watchHistoryGrant = prev.watchHistoryGrant ?? null;
         if (prev.traktUser) incoming.traktUser = prev.traktUser;
-        incoming.traktUpdatedAt = prevTraktTs;
-      } else {
-        const prevGrant = prev.watchHistoryGrant as { token?: string } | null | undefined;
-        const inGrant = incoming.watchHistoryGrant as { token?: string } | null | undefined;
-        if (prev.traktUser && inGrant?.token && prevGrant?.token === inGrant.token) {
-          incoming.traktUser = prev.traktUser;
-        }
+        if (prevTraktTs) incoming.traktUpdatedAt = prevTraktTs;
+      } else if (prev.traktUser && inGrant?.token && prevGrant?.token === inGrant.token) {
+        incoming.traktUser = prev.traktUser;
       }
       // Protect newer Web Panel history reset from a stale TV push
       const prevResetTs = typeof prev.historyResetAt === "number" ? prev.historyResetAt : 0;

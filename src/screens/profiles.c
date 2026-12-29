@@ -1506,7 +1506,9 @@ static void disc(float x, float y, float D, unsigned color, const char *name, co
      - Specular Liquid Glass top catchlight (lglass_rim) + razor-delicate luminous edge (NO clunky 4px outline!) */
   int ph = form_touch();
   float liftY = ph ? 0.0f : -14.0f * foc;
-  float s = 1.0f + 0.095f * foc, cx = x + D / 2, cy = y + liftY + D / 2, r = D * 0.21f;
+  int isCirc = (av && *av && img_is_circular(av));
+  float s = 1.0f + 0.095f * foc, cx = x + D / 2, cy = y + liftY + D / 2;
+  float r = isCirc ? (D * 0.5f) : (D * 0.21f);
   gfx_scale_push(s, s, cx, cy);
   /* Soft grounded elevation shadow shifting down as the card floats toward the viewer */
   gfx_shadow(x, y + liftY + 16.0f + 18.0f * foc, D, D, r, 22.0f + 34.0f * foc, BLACK_A((int)(105 + 100 * foc)));
@@ -1516,7 +1518,9 @@ static void disc(float x, float y, float D, unsigned color, const char *name, co
   int reqD = (int)(D + 0.5f);
   GLuint tex = av && *av && reqD > 0 ? img_get_shaped(av, reqD, reqD, r, 1) : 0;
   if (tex) {
-    gfx_rrect(x, y + liftY, D, D, r, RGB(15, 16, 22));
+    /* CUSTOM_FORK: Zero backing plate behind circular transparent PNG avatars — 100% seamless circular fit! */
+    if (!isCirc)
+      gfx_rrect(x, y + liftY, D, D, r, RGB(15, 16, 22));
     gfx_image(tex, x, y + liftY, D, D, 0, WHITE_A(255), 0, 0, 1, 1);
   } else {
     gfx_rrect(x, y + liftY, D, D, r, RGB((color >> 16) & 255, (color >> 8) & 255, color & 255));

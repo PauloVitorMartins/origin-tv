@@ -547,5 +547,11 @@
   "Checking Web Panel for Trakt connection…": "Verificando conexão Trakt no Painel Web…",
   "Open Trakt & Cloud Sync to pair your 6-digit code": "Abra Trakt e Cloud Sync para parear seu código de 6 dígitos",
   "Configure Trakt Client ID in Web Panel or Settings first": "Configure o Client ID do Trakt no Painel Web ou nas Configurações primeiro",
-  "Still waiting for Trakt — connect on your phone and press Check again": "Aguardando Trakt — conecte no celular e aperte Verificar novamente"
+  "Still waiting for Trakt — connect on your phone and press Check again": "Aguardando Trakt — conecte no celular e aperte Verificar novamente",
+  "Reset to 00:00 & remove from Continue Watching": "Zerar para 00:00 e remover de Continuar Assistindo",
+  "Mark as never watched (clear ALL Trakt history)": "Marcar como nunca assistido (apagar TODO histórico Trakt)",
+  "Reset progress & removed from Continue Watching!": "Progresso zerado e removido de Continuar Assistindo!",
+  "Up next on Trakt": "Próximo episódio no Trakt",
+  "Edit mode active — press OK to reset to 00:00, remove from Continue Watching or reset as unwatched": "Modo edição ativo — aperte OK para zerar para 00:00, remover de Continuar Assistindo ou marcar como não visto",
+  "Press OK for details  ·  Hold OK or toggle Edit History to reset progress on Trakt": "Aperte OK para detalhes  ·  Segure OK ou ative Editar histórico para zerar no Trakt"
 }
