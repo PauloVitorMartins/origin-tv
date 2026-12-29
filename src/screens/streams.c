@@ -25,6 +25,8 @@
 #include "core/hit.h"
 #include "core/stremio.h"
 #include "core/streamid.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: sync Streams sheet Watched pill with Trakt */
+#include "screens/detail.h"
 #include "core/json.h"
 
 #define MAXG (ADDONS_MAX + 1) /* "Last used", then one group per addon */
@@ -786,9 +788,27 @@ static Item ep_item(void) {
 }
 static void ep_toggle(void) {
   Item it = ep_item();
+  int was = lib_is_marked_watched(&it) || traktrows_item_ep_watched(&it);
+  int next = !was;
   sound_play(SND_TOGGLE);
-  lib_toggle_watched(&it, js_arr(sb_meta_cached(S.type, S.id), "videos"));
+  cJSON *l = lib_get(it.id);
+  if (!l)
+    l = lib_new_item(&it);
+  const cJSON *videos = js_arr(sb_meta_cached(S.type, S.id), "videos");
+  if (!strcmp(it.type, "series") && strchr(it.videoId, ':')) {
+    const char *ids[1] = { it.videoId };
+    if (l && videos)
+      lib_set_eps_watched(l, videos, ids, 1, next);
+  } else {
+    if (l)
+      lib_set_movie_watched(l, next);
+  }
+  /* CUSTOM_FORK: sync episode watched/unwatched from Sources sheet directly to Trakt */
+  if (traktrows_available() && sb_is_imdb(it.id))
+    traktrows_set_watched(S.type, S.id, it.videoId, next);
   app_refresh_boards();
+  if (SCR == SCR_DETAIL)
+    detail_refresh_watched();
 }
 static void ep_act(int a, int b) {
   (void)a;
@@ -1355,7 +1375,7 @@ static void draw(void) {
     float ew = text_draw(S.ep, lx, y, 24, 500, WHITE_A(199), 0, LW - 300, al);
     if (is_ep_list()) {
       Item it = ep_item();
-      int on = lib_is_marked_watched(&it), f = S.zone == 2;
+      int on = lib_is_marked_watched(&it) || traktrows_item_ep_watched(&it), f = S.zone == 2;
       const char *lb = T(on ? "Watched" : "Mark as watched"); /* its Watched pill */
       float th = text_line_height(24), h = 40, w = 36 + 10 + text_width(lb, 21, 600, 0) + 22,
             px = rtl ? lx - ew - 20 - w : lx + ew + 20, py = y + th / 2 - h / 2, nx = f ? nudge_x(&S.nudge) : 0;

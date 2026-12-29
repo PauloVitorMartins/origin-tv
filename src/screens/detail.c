@@ -1433,10 +1433,12 @@ static void trakt_submit_rate(void) {
           const char *vid = js_str(v, "id", "");
           if (*vid) {
             Item eit = meta_item();
-            snprintf(eit.videoId, sizeof eit.videoId, "%s", vid);
-            eit.ep = 1;
-            if (!lib_is_marked_watched(&eit)) {
-              lib_toggle_watched(&eit, js_arr(D.meta, "videos"));
+            cJSON *l = lib_get(ID());
+            if (!l)
+              l = lib_new_item(&eit);
+            const char *ids[1] = { vid };
+            if (l) {
+              lib_set_eps_watched(l, js_arr(D.meta, "videos"), ids, 1, 1);
               app_refresh_boards();
               detail_refresh_watched();
             }

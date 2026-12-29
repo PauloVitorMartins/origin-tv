@@ -43,6 +43,7 @@
 #include "ui/subwrap.h"
 #include "ui/subfont.h"
 #include "ui/img.h"
+#include "ui/sound.h" /* CUSTOM_FORK: UI focus/toggle sound for in-player Trakt star rating */
 #include "ui/icon.h"
 #include "ui/widgets.h"
 #include "core/touch.h"
@@ -369,6 +370,7 @@ typedef struct {
   float x, y, w, h;
 } PicRect;
 static float fill_ease(double t);
+#define NEXT_EP_ADUR 25.0 /* CUSTOM_FORK: comfortable 25s next-episode countdown */
 typedef struct {
   int k; /* 0 none 1 intro 2 recap 3 outro 4 skip credits */
   int big, nbtn, idx, autoN;
@@ -378,7 +380,7 @@ typedef struct {
     char lb[48];
     double to;
     int main;
-  } b[2];
+  } b[5];
 } PPrompt;
 static struct {
   int open, closing, live, failed, started;
@@ -419,6 +421,7 @@ static struct {
     char vid[80], se[32], title[256], thumb[512], ov[600];
   } next;
   int sim;
+  int seasonFinale; /* CUSTOM_FORK: 1 when playing the last aired episode of its season */
   double startAt;
   int mode; /* 0 video 1 osd 2 tray 3 prompt */
   int row; /* 0 btns 1 bar */
@@ -4792,6 +4795,352 @@ static void dismiss_prompt(void) {
     P.mode = 0;
   paint_prompt();
 }
+/* CUSTOM_FORK: Pure-white Disney-spring Trakt Half-Star Rating Modal inside Player (end of episode / season / movie) */
+typedef struct {
+  float v, vel, to;
+} PRSpring;
+typedef struct {
+  float x, y, vx, vy, life, maxLife, sz;
+} PRSpark;
+#define PR_MAX_SPARKS 24
+static struct {
+  int open, scope, season, episode, rating, busy;
+  PRSpring openSp, ratingSp, starSc[5], starY[5];
+  float verdictA;
+  PRSpark sparks[PR_MAX_SPARKS];
+} PR;
+
+static void pr_sp_set(PRSpring *s, float v) {
+  s->v = s->to = v;
+  s->vel = 0;
+}
+static void pr_sp_step(PRSpring *s, float dt, float k, float c) {
+  if (dt > 0.033f)
+    dt = 0.033f;
+  float h = dt * 0.5f;
+  for (int sub = 0; sub < 2; sub++) {
+    float a = k * (s->to - s->v) - c * s->vel;
+    s->vel += a * h;
+    s->v += s->vel * h;
+  }
+}
+static void pr_spawn_sparks(int idx, int count) {
+  if (idx < 0 || idx >= 5)
+    return;
+  static unsigned seed = 4242;
+  for (int k = 0; k < count; k++) {
+    int slot = -1;
+    for (int j = 0; j < PR_MAX_SPARKS; j++)
+      if (PR.sparks[j].life <= 0) {
+        slot = j;
+        break;
+      }
+    if (slot < 0)
+      break;
+    seed = seed * 1664525u + 1013904223u;
+    float ang = ((float)(seed & 0xffff) / 65535.0f) * 6.2831853f;
+    seed = seed * 1664525u + 1013904223u;
+    float spd = 55.0f + ((float)(seed & 0xffff) / 65535.0f) * 85.0f;
+    seed = seed * 1664525u + 1013904223u;
+    float sz = 4.0f + ((float)(seed & 0xffff) / 65535.0f) * 5.0f;
+    PR.sparks[slot].x = (float)idx;
+    PR.sparks[slot].y = 0;
+    PR.sparks[slot].vx = cosf(ang) * spd;
+    PR.sparks[slot].vy = sinf(ang) * spd - 22.0f;
+    PR.sparks[slot].maxLife = 0.42f + (k % 3) * 0.08f;
+    PR.sparks[slot].life = PR.sparks[slot].maxLife;
+    PR.sparks[slot].sz = sz;
+  }
+}
+static const char *pr_verdict(int rt) {
+  switch (rt) {
+  case 1:
+    return T("Terrible");
+  case 2:
+    return T("Awful");
+  case 3:
+    return T("Very poor");
+  case 4:
+    return T("Poor");
+  case 5:
+    return T("Average");
+  case 6:
+    return T("Good");
+  case 7:
+    return T("Very good");
+  case 8:
+    return T("Great");
+  case 9:
+    return T("Superb");
+  case 10:
+    return T("Masterpiece");
+  default:
+    return T("Remove rating");
+  }
+}
+static void pr_fmt_rate_btn(const char *id, char *out, size_t cap) {
+  int rt = 0;
+  if (!strcmp(id, "rate_ep")) {
+    rt = traktrows_rating_of(P.id, TRAKT_SCOPE_EPISODE, P.season, P.episode);
+    if (rt > 0) {
+      if (rt % 2 == 0)
+        snprintf(out, cap, "%s %d/5", T("Episode"), rt / 2);
+      else
+        snprintf(out, cap, "%s %.1f/5", T("Episode"), (float)rt * 0.5f);
+    } else
+      snprintf(out, cap, "%s", T("Rate episode"));
+  } else if (!strcmp(id, "rate_season")) {
+    rt = traktrows_rating_of(P.id, TRAKT_SCOPE_SEASON, P.season, 0);
+    if (rt > 0) {
+      char sn[12];
+      snprintf(sn, sizeof sn, "%d", P.season);
+      if (rt % 2 == 0)
+        snprintf(out, cap, "%s %d/5", T1("Season {n}", "n", sn), rt / 2);
+      else
+        snprintf(out, cap, "%s %.1f/5", T1("Season {n}", "n", sn), (float)rt * 0.5f);
+    } else
+      snprintf(out, cap, "%s", T("Rate season"));
+  } else if (!strcmp(id, "rate_movie")) {
+    rt = traktrows_rating_of(P.id, TRAKT_SCOPE_MOVIE, 0, 0);
+    if (rt > 0) {
+      if (rt % 2 == 0)
+        snprintf(out, cap, "%s %d/5", T("Rated"), rt / 2);
+      else
+        snprintf(out, cap, "%s %.1f/5", T("Rated"), (float)rt * 0.5f);
+    } else
+      snprintf(out, cap, "%s", T("Rate movie"));
+  }
+}
+static void prate_refresh_labels(void) {
+  for (int i = 0; i < P.prompt.nbtn; i++)
+    if (!strncmp(P.prompt.b[i].id, "rate_", 5))
+      pr_fmt_rate_btn(P.prompt.b[i].id, P.prompt.b[i].lb, sizeof P.prompt.b[i].lb);
+  paint_prompt();
+}
+static void prate_set_rating(int nextRt) {
+  int prevRt = PR.rating;
+  if (nextRt == prevRt)
+    return;
+  PR.rating = nextRt;
+  PR.ratingSp.to = (float)nextRt;
+  PR.verdictA = 0.25f;
+  if (nextRt > prevRt) {
+    int idx = (nextRt - 1) / 2;
+    if (idx >= 0 && idx < 5) {
+      int full = (nextRt % 2) == 0;
+      PR.starSc[idx].vel += full ? 4.4f : 3.2f;
+      PR.starY[idx].vel -= full ? 165.0f : 115.0f;
+      if (idx > 0) {
+        PR.starSc[idx - 1].vel += 1.15f;
+        PR.starY[idx - 1].vel -= 42.0f;
+      }
+      if (idx < 4) {
+        PR.starSc[idx + 1].vel += 0.95f;
+        PR.starY[idx + 1].vel -= 34.0f;
+      }
+      pr_spawn_sparks(idx, full ? 5 : 3);
+    }
+    if (nextRt == 10) {
+      for (int i = 0; i < 5; i++) {
+        PR.starSc[i].vel += 1.6f + i * 0.45f;
+        PR.starY[i].vel -= 75.0f + i * 22.0f;
+        pr_spawn_sparks(i, 2);
+      }
+    }
+  } else if (nextRt > 0) {
+    int idx = (prevRt - 1) / 2;
+    if (idx >= 0 && idx < 5) {
+      PR.starSc[idx].vel -= 1.6f;
+      PR.starY[idx].vel += 48.0f;
+    }
+  } else {
+    for (int i = 0; i < 5; i++) {
+      PR.starSc[i].vel -= 1.2f;
+      PR.starY[i].vel += 36.0f;
+    }
+  }
+}
+static void prate_open(int scope) {
+  if (!traktrows_available() || !sb_is_imdb(P.id))
+    return;
+  /* Immediately pause next-episode autoplay so it never jumps while user is rating */
+  P.prompt.autoN = 0;
+  paint_prompt();
+  memset(&PR, 0, sizeof PR);
+  PR.open = 1;
+  PR.scope = scope;
+  PR.season = (scope == TRAKT_SCOPE_SEASON || scope == TRAKT_SCOPE_EPISODE) ? P.season : 0;
+  PR.episode = (scope == TRAKT_SCOPE_EPISODE) ? P.episode : 0;
+  int cur = traktrows_rating_of(P.id, PR.scope, PR.season, PR.episode);
+  PR.rating = (cur >= 1 && cur <= 10) ? cur : 8;
+  pr_sp_set(&PR.openSp, 0.0f);
+  PR.openSp.to = 1.0f;
+  pr_sp_set(&PR.ratingSp, (float)PR.rating);
+  PR.verdictA = 1.0f;
+  for (int i = 0; i < 5; i++) {
+    pr_sp_set(&PR.starSc[i], 0.88f);
+    PR.starSc[i].to = 1.0f;
+    pr_sp_set(&PR.starY[i], 10.0f + i * 3.0f);
+    PR.starY[i].to = 0.0f;
+  }
+}
+static void on_prate_done(int ok, void *ud) {
+  int kind = (int)(intptr_t)ud;
+  PR.busy = 0;
+  if (!ok) {
+    toast(T("Trakt request failed"), 2800, NULL);
+    return;
+  }
+  if (kind == 1)
+    toast(T("Rated & marked as watched on Trakt!"), 2600, NULL);
+  else if (kind == 2)
+    toast(T("Trakt rating saved!"), 2400, NULL);
+  else
+    toast(T("Trakt rating removed"), 2400, NULL);
+}
+static void prate_submit(void) {
+  if (PR.busy)
+    return;
+  PR.busy = 1;
+  sound_play(SND_TOGGLE);
+  int rt = PR.rating, sc = PR.scope, se = PR.season, ep = PR.episode;
+  PR.open = 0;
+  if (rt >= 1 && rt <= 10) {
+    int marksWatched = (sc == TRAKT_SCOPE_EPISODE || sc == TRAKT_SCOPE_MOVIE);
+    traktrows_rate_scoped(P.id, sc, se, ep, rt, on_prate_done, (void *)(intptr_t)(marksWatched ? 1 : 2));
+    if (marksWatched)
+      mark_watched(0);
+  } else {
+    traktrows_rate_scoped(P.id, sc, se, ep, 0, on_prate_done, (void *)(intptr_t)3);
+  }
+  prate_refresh_labels();
+}
+static void prate_key(int k) {
+  if (!PR.open)
+    return;
+  if (k == K_BACK) {
+    PR.open = 0;
+    return;
+  }
+  if (k == K_LEFT) {
+    prate_set_rating(PR.rating > 0 ? PR.rating - 1 : 10);
+    sound_focus();
+  } else if (k == K_RIGHT) {
+    prate_set_rating(PR.rating < 10 ? PR.rating + 1 : 0);
+    sound_focus();
+  } else if (k == K_OK) {
+    prate_submit();
+  }
+}
+static void prate_tick(float dt) {
+  if (!PR.open)
+    return;
+  pr_sp_step(&PR.openSp, dt, 260.0f, 24.0f);
+  pr_sp_step(&PR.ratingSp, dt, 260.0f, 24.0f);
+  for (int i = 0; i < 5; i++) {
+    pr_sp_step(&PR.starSc[i], dt, 340.0f, 15.0f);
+    pr_sp_step(&PR.starY[i], dt, 300.0f, 16.0f);
+  }
+  if (PR.verdictA < 1.0f) {
+    PR.verdictA += dt * 4.5f;
+    if (PR.verdictA > 1.0f)
+      PR.verdictA = 1.0f;
+  }
+  for (int j = 0; j < PR_MAX_SPARKS; j++)
+    if (PR.sparks[j].life > 0)
+      PR.sparks[j].life -= dt;
+}
+static void prate_draw(float W, float H) {
+  if (!PR.open)
+    return;
+  float oa = PR.openSp.v < 0.01f ? 0.01f : PR.openSp.v > 1.0f ? 1.0f : PR.openSp.v;
+  float msc = 0.94f + 0.06f * PR.openSp.v;
+  float mw = 560.0f, mh = 312.0f, pad = 34.0f;
+  float mx = W * 0.5f - mw * 0.5f, my = H * 0.5f - mh * 0.5f;
+  gfx_rect(0, 0, W, H, BLACK_A((int)(185 * oa)));
+  gfx_opacity_push(oa);
+  gfx_scale_push(msc, msc, W * 0.5f, H * 0.5f);
+  gfx_shadow(mx, my + 24, mw, mh, 28, 72, BLACK_A(225));
+  gfx_rrect(mx, my, mw, mh, 28, RGBA(11, 12, 17, 246));
+  gfx_rrect_v(mx, my, mw, 96, 28, WHITE_A(10), WHITE_A(0));
+  gfx_ring(mx, my, mw, mh, 28, 1.0f, WHITE_A(26));
+
+  char eye[96], ttl[256];
+  if (PR.scope == TRAKT_SCOPE_EPISODE) {
+    snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s S%d E%d", T("Episode"), PR.season, PR.episode);
+    snprintf(ttl, sizeof ttl, "%s", P.epTitle[0] ? P.epTitle : P.name);
+  } else if (PR.scope == TRAKT_SCOPE_SEASON) {
+    char sn[12];
+    snprintf(sn, sizeof sn, "%d", PR.season);
+    snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s", T1("Season {n}", "n", sn));
+    snprintf(ttl, sizeof ttl, "%s", P.name);
+  } else {
+    snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s", T("Movie"));
+    snprintf(ttl, sizeof ttl, "%s", P.name);
+  }
+  text_draw(eye, W * 0.5f, my + 26.0f, 13, 700, WHITE_A(115), 1.6f, mw - 64.0f, ALIGN_CENTER);
+  text_draw(ttl, W * 0.5f, my + 48.0f, 25, 700, WHITE_A(248), -0.4f, mw - 68.0f, ALIGN_CENTER);
+
+  float starSz = 56.0f, starGap = 24.0f;
+  float starsW = 5 * starSz + 4 * starGap;
+  float stx0 = W * 0.5f - starsW * 0.5f;
+  float sty0 = my + 112.0f;
+  float ar = PR.ratingSp.v;
+
+  for (int j = 0; j < PR_MAX_SPARKS; j++) {
+    PRSpark *sp = &PR.sparks[j];
+    if (sp->life <= 0)
+      continue;
+    float k = sp->life / sp->maxLife;
+    float t = 1.0f - k;
+    float ease = 1.0f - (1.0f - t) * (1.0f - t);
+    float px = stx0 + sp->x * (starSz + starGap) + starSz * 0.5f + sp->vx * ease * 0.42f;
+    float py = sty0 + starSz * 0.5f + sp->vy * ease * 0.42f;
+    float s = sp->sz * (0.4f + 0.6f * k);
+    int alpha = (int)(225.0f * k * k);
+    if (alpha > 2) {
+      uint32_t col = WHITE_A(alpha);
+      gfx_rrect(px - s * 0.5f, py - 0.9f, s, 1.8f, 0.9f, col);
+      gfx_rrect(px - 0.9f, py - s * 0.5f, 1.8f, s, 0.9f, col);
+    }
+  }
+  for (int i = 0; i < 5; i++) {
+    float cx = stx0 + i * (starSz + starGap);
+    float cy = sty0 + PR.starY[i].v;
+    float sc = PR.starSc[i].v < 0.72f ? 0.72f : PR.starSc[i].v > 1.45f ? 1.45f : PR.starSc[i].v;
+    gfx_scale_push(sc, sc, cx + starSz * 0.5f, cy + starSz * 0.5f);
+    icon_draw("g_star", cx, cy, starSz, WHITE_A(40));
+    float fill = (ar - (float)i * 2.0f) * 0.5f;
+    if (fill < 0.0f)
+      fill = 0.0f;
+    if (fill > 1.0f)
+      fill = 1.0f;
+    if (fill >= 0.992f) {
+      icon_draw("lt_star", cx, cy, starSz, WHITE_A(255));
+    } else if (fill > 0.008f) {
+      gfx_clip_push(cx, cy - 8.0f, starSz * fill, starSz + 16.0f);
+      icon_draw("lt_star", cx, cy, starSz, WHITE_A(255));
+      gfx_clip_pop();
+    }
+    gfx_scale_pop();
+  }
+  gfx_opacity_push(PR.verdictA);
+  char vline[128];
+  if (PR.rating > 0)
+    snprintf(vline, sizeof vline, "%.1f / 5   \xc2\xb7   %s", (float)PR.rating * 0.5f, pr_verdict(PR.rating));
+  else
+    snprintf(vline, sizeof vline, "%s", pr_verdict(0));
+  text_draw(vline, W * 0.5f, sty0 + starSz + 28.0f, 22, 600, PR.rating > 0 ? WHITE_A(245) : WHITE_A(160), 0.1f,
+            mw - pad * 2, ALIGN_CENTER);
+  gfx_opacity_pop();
+  const char *hint = (PR.scope == TRAKT_SCOPE_SEASON)
+                         ? T("Left / Right in half-star steps  \xc2\xb7  OK saves rating only")
+                         : T("Left / Right in half-star steps  \xc2\xb7  OK rates & marks as watched");
+  text_draw(hint, W * 0.5f, my + mh - 36.0f, 14, 500, WHITE_A(96), 0.1f, mw - 40.0f, ALIGN_CENTER);
+  gfx_scale_pop();
+  gfx_opacity_pop();
+}
+
 static void prompt_go(int i) {
   if (!P.prompt.k || i >= P.prompt.nbtn)
     return;
@@ -4813,6 +5162,12 @@ static void prompt_go(int i) {
     }
   } else if (!strcmp(id, "credits"))
     dismiss_prompt();
+  else if (!strcmp(id, "rate_ep"))
+    prate_open(TRAKT_SCOPE_EPISODE);
+  else if (!strcmp(id, "rate_season"))
+    prate_open(TRAKT_SCOPE_SEASON);
+  else if (!strcmp(id, "rate_movie"))
+    prate_open(TRAKT_SCOPE_MOVIE);
   else
     go_next();
 }
@@ -4821,12 +5176,13 @@ static void check_prompt(void) {
   if (d <= 0 || P.seekT >= 0 || !r81_place_sure())
     return; /* (#81: the credits card and its autoplay wait for the stream's own clock) */
   double t = video_time();
+  int canRate = traktrows_available() && sb_is_imdb(P.id) && !P.isTrailer && !live_channel();
   int want = 0, big = 0;
   if (in_seg(P.intro.has, P.intro.s, P.intro.e, t, 2) && !P.dismissed[1])
     want = 1;
   else if (in_seg(P.recap.has, P.recap.s, P.recap.e, t, 2) && !P.dismissed[2])
     want = 2;
-  else if (!P.dismissed[3] && (P.next.has || P.sim) && !live_channel()) {
+  else if (!P.dismissed[3] && (P.next.has || P.sim || canRate) && !live_channel()) {
     int credits = credit_prompt_due(d, t, P.next.has, P.outro.has, P.outro.s);
     if (credits) {
       want = 3;
@@ -4872,19 +5228,48 @@ static void check_prompt(void) {
     P.prompt.b[0].main = 0;
     P.prompt.nbtn = 1;
   } else if (want == 3) {
-    P.prompt.b[0].id = "credits";
-    snprintf(P.prompt.b[0].lb, 48, "%s", T("Watch credits"));
-    P.prompt.b[0].main = 0;
-    P.prompt.b[1].id = P.next.has ? "next" : "sim";
-    snprintf(P.prompt.b[1].lb, 48, "%s", T(P.next.has ? "Next episode" : "Something similar"));
-    P.prompt.b[1].main = 1;
-    P.prompt.nbtn = 2;
-    /* credits + autoplay on: "Next episode" fills up and plays by itself unless you pick something */
+    int nb = 0;
+    P.prompt.b[nb].id = "credits";
+    snprintf(P.prompt.b[nb].lb, 48, "%s", T("Watch credits"));
+    P.prompt.b[nb].main = 0;
+    nb++;
+    if (canRate) {
+      if (!strcmp(P.type, "series") && P.season > 0 && P.episode > 0) {
+        if (P.seasonFinale) {
+          P.prompt.b[nb].id = "rate_season";
+          pr_fmt_rate_btn("rate_season", P.prompt.b[nb].lb, sizeof P.prompt.b[nb].lb);
+          P.prompt.b[nb].main = 0;
+          nb++;
+        }
+        P.prompt.b[nb].id = "rate_ep";
+        pr_fmt_rate_btn("rate_ep", P.prompt.b[nb].lb, sizeof P.prompt.b[nb].lb);
+        P.prompt.b[nb].main = 0;
+        nb++;
+      } else if (strcmp(P.type, "series") != 0) {
+        P.prompt.b[nb].id = "rate_movie";
+        pr_fmt_rate_btn("rate_movie", P.prompt.b[nb].lb, sizeof P.prompt.b[nb].lb);
+        P.prompt.b[nb].main = !P.sim;
+        nb++;
+      }
+    }
+    if (P.next.has) {
+      P.prompt.b[nb].id = "next";
+      snprintf(P.prompt.b[nb].lb, 48, "%s", T("Next episode"));
+      P.prompt.b[nb].main = 1;
+      nb++;
+    } else if (P.sim) {
+      P.prompt.b[nb].id = "sim";
+      snprintf(P.prompt.b[nb].lb, 48, "%s", T("Something similar"));
+      P.prompt.b[nb].main = 1;
+      nb++;
+    }
+    P.prompt.nbtn = nb;
+    /* credits + autoplay on: "Next episode" fills up over 25s and plays by itself unless you pick something */
     if (P.next.has && sleepT.mode != SLEEP_EPISODE && strcmp(store_get("bingeWatch", "true"), "false") &&
         strcmp(store_get("enableNextVideo", "true"), "false")) {
       P.prompt.autoN = 1;
       P.prompt.t0 = P.prompt.tick = now_();
-      P.prompt.adur = 10;
+      P.prompt.adur = NEXT_EP_ADUR;
     }
   }
   P.prompt.idx = P.prompt.nbtn ? P.prompt.nbtn - 1 : 0;
@@ -6868,6 +7253,10 @@ static void act(const char *id) {
 static void back(void) {
   if (P.closing)
     return;
+  if (PR.open) { /* CUSTOM_FORK: Back closes in-player Trakt rating modal cleanly */
+    PR.open = 0;
+    return;
+  }
   if (P.locked) {
     ph_chip_show();
     return;
@@ -7030,6 +7419,10 @@ void player_key(int k, int down) {
     }
     return;
   }
+  if (PR.open) { /* CUSTOM_FORK: route all remote keys to in-player Trakt star rating modal */
+    prate_key(k);
+    return;
+  }
   if (P.mode == 2) {
     tray_key(k);
     return;
@@ -7039,19 +7432,43 @@ void player_key(int k, int down) {
     return;
   }
   if (P.mode == 3) {
-    if (P.prompt.k == 3 && P.next.has && (k == K_LEFT || k == K_RIGHT)) {
-      nudge_start(&P.nudge, k);
-      return;
-    } /* the card: OK or BACK */
     if ((k == K_LEFT && P.prompt.idx == 0) || (k == K_RIGHT && P.prompt.idx >= P.prompt.nbtn - 1))
       nudge_start(&P.nudge, k);
-    else if (k == K_LEFT)
+    else if (k == K_LEFT) {
       P.prompt.idx--;
-    else if (k == K_RIGHT)
+      if (P.prompt.autoN) {
+        P.prompt.autoN = 0;
+        paint_prompt();
+      }
+      sound_focus();
+    } else if (k == K_RIGHT) {
       P.prompt.idx++;
-    else if (k == K_OK)
+      if (P.prompt.autoN) {
+        P.prompt.autoN = 0;
+        paint_prompt();
+      }
+      sound_focus();
+    } else if (k == K_OK)
       prompt_go(P.prompt.idx);
-    else if (k == K_UP || k == K_DOWN) {
+    else if (k == K_DOWN && P.prompt.k == 3 && P.next.has && P.prompt.nbtn > 2 &&
+             strncmp(P.prompt.b[P.prompt.idx].id, "rate_", 5) != 0) {
+      /* Jump cleanly from Row 1 (Watch credits / Next episode) down to Row 2 (★ Rate) */
+      for (int i = P.prompt.nbtn - 1; i >= 0; i--)
+        if (!strncmp(P.prompt.b[i].id, "rate_", 5)) {
+          P.prompt.idx = i;
+          if (P.prompt.autoN) {
+            P.prompt.autoN = 0;
+            paint_prompt();
+          }
+          sound_focus();
+          break;
+        }
+    } else if (k == K_UP && P.prompt.k == 3 && P.next.has && P.prompt.nbtn > 2 &&
+               !strncmp(P.prompt.b[P.prompt.idx].id, "rate_", 5)) {
+      /* Jump cleanly from Row 2 (★ Rate) back up to Next episode */
+      P.prompt.idx = P.prompt.nbtn - 1;
+      sound_focus();
+    } else if (k == K_UP || k == K_DOWN) {
       P.mode = 0;
       show_osd(0);
     }
@@ -7183,15 +7600,32 @@ static void fill_from_addon_meta(void) {
         }
     }
     const cJSON *cur = NULL, *nxt = NULL, *first = NULL, *v;
+    int moreInSeason = 0;
+    time_t nowSec = time(NULL);
     cJSON_ArrayForEach(v, P.videos) {
       if (!strcmp(js_str(v, "id", ""), P.vid))
         cur = v;
       int s = (int)js_num(v, "season", -1), e = (int)js_num(v, "episode", -1);
       if (s == P.season && e == P.episode + 1)
         nxt = v;
+      if (P.season > 0 && P.episode > 0 && s == P.season && e > P.episode) {
+        int aired = 1;
+        const char *rel = js_str(v, "released", "");
+        struct tm tm;
+        memset(&tm, 0, sizeof tm);
+        if (strlen(rel) >= 10 && sscanf(rel, "%d-%d-%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday) == 3) {
+          tm.tm_year -= 1900;
+          tm.tm_mon--;
+          if (timegm(&tm) > nowSec)
+            aired = 0;
+        }
+        if (aired)
+          moreInSeason = 1;
+      }
       if (P.season >= 0 && s == P.season + 1 && (!first || e < (int)js_num(first, "episode", 0)))
         first = v;
     }
+    P.seasonFinale = (P.season > 0 && P.episode > 0 && !moreInSeason) ? 1 : 0;
     if (!nxt && first)
       nxt = first; /* last episode of a season -> first of the next one */
     if (cur && !nxt &&
@@ -7984,6 +8418,7 @@ static void on_yt(const Trailer *t, const char *err, void *ud) {
   start_video();
 }
 static void play_stream(const Stream *s, const char *vid, double startAt) {
+  PR.open = 0;
   if (!kids_playable(P.type, P.id, vid)) {
     close_player(0, 0);
     return;
@@ -9517,9 +9952,12 @@ void player_tick(float dt) {
   src_tick(dt);
   if (!P.prompt.k && P.prA.v <= 0.001f)
     P.shown.k = 0;
+  prate_tick(dt); /* CUSTOM_FORK: step Disney springs for in-player Trakt star rating modal */
   close_step();
-  if (P.closing)
+  if (P.closing) {
+    PR.open = 0;
     return;
+  }
   if (P.resolving)
     usenet_pump();
   if (P.resolving) {
@@ -9872,17 +10310,19 @@ void player_tick(float dt) {
       }
       save_progress(1);
       mark_watched(1);
-      if (strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false") &&
-          P.next.has && sleepT.mode != SLEEP_EPISODE)
-        P.endGoAt = now_() + 0.6;
-      else
-        close_player(0, 0);
+      if (!PR.open) { /* CUSTOM_FORK: don't jump/close while user is actively rating in the star modal */
+        if (strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false") &&
+            P.next.has && sleepT.mode != SLEEP_EPISODE)
+          P.endGoAt = now_() + 0.6;
+        else if (!P.prompt.k)
+          close_player(0, 0);
+      }
     }
     if (P.endGoAt && !r81_place_sure()) { /* (#81: a seek after the end: the film goes on from there) */
       P.endGoAt = 0;
       P.ended = 0;
     }
-    if (P.endGoAt && now_() >= P.endGoAt) {
+    if (P.endGoAt && !PR.open && now_() >= P.endGoAt) {
       P.endGoAt = 0;
       go_next();
       if (!P.open || P.closing)
@@ -9900,7 +10340,8 @@ void player_tick(float dt) {
       P.prompt.autoN = 0; /* (a notice clip is not skipped through, and no credits start the next episode) */
     if (P.prompt.autoN && (P.prompt.k == 1 || P.prompt.k == 2) && now_() - P.prompt.t0 >= P.prompt.adur && !paused())
       prompt_go(0);
-    else if (P.prompt.autoN && P.prompt.k == 3 && now_() - P.prompt.t0 >= 10) {
+    else if (P.prompt.autoN && P.prompt.k == 3 && !PR.open &&
+             now_() - P.prompt.t0 >= (P.prompt.adur > 0 ? P.prompt.adur : NEXT_EP_ADUR)) {
       P.prompt.autoN = 0;
       /* the credits ran out and the next episode starts by itself: this one counts as watched, so it goes to Trakt or
          Simkl once (mark_watched keeps P.marked, so the 95% rule does not send it twice). The Next Episode button and
@@ -9976,7 +10417,7 @@ static struct {
   int nit[4];
   float itY[4][300], itH[4][300];
   int prompt, card, npr;
-  float prX[2], prY[2], prW[2], prH[2];
+  float prX[5], prY[5], prW[5], prH[5];
   int src;
   float srcX, srcTop;
 } PG;
@@ -11114,24 +11555,23 @@ static void draw_osd(void) {
     PG.card = 0;
     PG.npr = 0;
     if (pr->k == 3 && P.next.has) {
-      float cw = 540, cx = W - rm - cw;
+      double ad = pr->adur > 0 ? pr->adur : NEXT_EP_ADUR;
+      int hasRate = pr->nbtn > 2;
+      float cw = 590, cx = W - rm - cw;
       float artH = 286, lh2 = text_line_height(21);
       static TMemo ovW;
       float ovn = P.next.ov[0] ? tm_wrap(&ovW, P.next.ov, cw - 44, 2, 24, 400, 0) : 0;
-      float ch = 16 + artH + 18 + lh2 + 6 + text_line_height(30) + (ovn ? 6 + ovn * 33 : 0) + 18 + 36 + 18;
+      float btnRowsH = hasRate ? (48 + 10 + 48) : 48;
+      float ch = 16 + artH + 18 + lh2 + 6 + text_line_height(30) + (ovn ? 6 + ovn * 33 : 0) + 18 + btnRowsH + 18;
       float cy = H - pb - ch;
-      PG.card = 1;
-      PG.prX[0] = cx;
-      PG.prY[0] = cy;
-      PG.prW[0] = cw;
-      PG.prH[0] = ch;
-      lglass_shell(cx, cy, cw, ch, 28, RGBA(14, 12, 22, 220), 1);
+      PG.card = 0; /* individual interactive pill hits recorded in PG.prX[0..nbtn-1] */
+      lglass_shell(cx, cy, cw, ch, 28, RGBA(14, 12, 22, 226), 1);
       float ax = cx + 16, ay = cy + 16;
       const char *th = P.next.thumb[0] ? P.next.thumb : P.bg;
       GLuint t = th[0] ? img_get_shaped(th, (int)(cw - 32), (int)artH, 18, 1) : 0;
       ph_picture(t, ax, ay, cw - 32, artH, 18, WHITE_A(255));
       if (pr->autoN) {
-        float k = fill_ease((now_() - pr->t0) / 10);
+        float k = fill_ease((now_() - pr->t0) / ad);
         gfx_clip_push(ax, ay + artH - 6, (cw - 32) * k, 6);
         gfx_rrect(ax, ay + artH - 24, cw - 32, 24, 18, ACC2);
         gfx_clip_pop();
@@ -11141,13 +11581,13 @@ static void draw_osd(void) {
       const char *up = um_upper(&upU, T("Next episode"));
       float w = text_draw(up, ax + 6, y, 21, 800, ACC2, 2.0f, 0, ALIGN_LEFT);
       if (pr->autoN) {
-        int left = (int)(10 - (now_() - pr->t0) + 0.999);
+        int left = (int)(ad - (now_() - pr->t0) + 0.999);
         if (left < 0)
           left = 0;
         char n[8];
         snprintf(n, sizeof n, "%d", left);
         char s[64];
-        snprintf(s, sizeof s, " · %s", T1("Starts in {n} s", "n", n));
+        snprintf(s, sizeof s, " \xc2\xb7 %s", T1("Starts in {n} s", "n", n));
         text_draw(s, ax + 6 + w, y, 21, 600, WHITE_A(204), 0.4f, 0, ALIGN_LEFT);
       }
       y += lh2 + 6;
@@ -11155,8 +11595,8 @@ static void draw_osd(void) {
         float sw = text_draw(P.next.se, ax + 6, y, 30, 800, WHITE_A(255), -0.3f, 0, ALIGN_LEFT);
         if (P.next.title[0]) {
           static TMemo mdW;
-          float dw = tm_width(&mdW, "·", 30, 800, 0);
-          text_draw("·", ax + 6 + sw + 12, y, 30, 800, WHITE_A(102), 0, 0, ALIGN_LEFT);
+          float dw = tm_width(&mdW, "\xc2\xb7", 30, 800, 0);
+          text_draw("\xc2\xb7", ax + 6 + sw + 12, y, 30, 800, WHITE_A(102), 0, 0, ALIGN_LEFT);
           text_draw(P.next.title, ax + 6 + sw + 12 + dw + 12, y, 30, 800, WHITE_A(255), -0.3f, cw - 44 - sw - 24 - dw,
                     ALIGN_LEFT);
         }
@@ -11168,51 +11608,137 @@ static void draw_osd(void) {
         y += 6 + ovn * 33;
       }
       y += 18;
+      /* CUSTOM_FORK: Interactive monochrome pill rows on the Up-Next card:
+         Row 1: [ Watch credits ]  [ Next episode ]
+         Row 2 (when Trakt connected): [ ★ Rate episode ]  (and [ ★ Rate season ] on season finale!) */
       {
-        float hx = ax + 6, cy2 = y + 18;
-        hx += key_hint(hx, cy2, K_OK, T("Next episode"), WHITE_A(230), 0) + 28;
-        key_hint(hx, cy2, K_BACK, T("Watch credits"), WHITE_A(230), 0);
+        float innerW = cw - 32, bgap = 10, bh = 48;
+        int focus = P.mode == 3;
+        int nRate = 0, rateIdx[2] = { -1, -1 };
+        int credI = -1, nextI = -1;
+        for (int i = 0; i < pr->nbtn && i < 5; i++) {
+          if (!strcmp(pr->b[i].id, "credits"))
+            credI = i;
+          else if (!strcmp(pr->b[i].id, "next"))
+            nextI = i;
+          else if (!strncmp(pr->b[i].id, "rate_", 5) && nRate < 2)
+            rateIdx[nRate++] = i;
+        }
+        /* Draw Row 1: Watch credits (left) + Next episode (right) */
+        int r1[2] = { credI, nextI }, nr1 = 0;
+        if (credI >= 0)
+          r1[nr1++] = credI;
+        if (nextI >= 0)
+          r1[nr1++] = nextI;
+        float bx = ax;
+        for (int j = 0; j < nr1; j++) {
+          int i = r1[j];
+          float bw = (nr1 == 2) ? (j == 1 ? (innerW - bgap) * 0.56f : (innerW - bgap) * 0.44f) : innerW;
+          int f = focus && i == pr->idx;
+          if (f)
+            gfx_rrect(bx, y, bw, bh, 24, WHITE_A(248));
+          else
+            gfx_rrect(bx, y, bw, bh, 24, WHITE_A(18));
+          if (!f)
+            gfx_ring(bx, y, bw, bh, 24, 1.0f, WHITE_A(34));
+          if (pr->autoN && i == nextI) {
+            float k = fill_ease((now_() - pr->t0) / ad);
+            if (k > 0.01f) {
+              gfx_clip_push(bx, y, bw * k, bh);
+              gfx_rrect(bx, y, bw, bh, 24, f ? col_alpha(ACC, 0.25f) : WHITE_A(48));
+              gfx_clip_pop();
+            }
+          }
+          uint32_t fg = f ? RGB(12, 13, 19) : WHITE_A(242);
+          const char *ic = (i == nextI) ? "p_next" : NULL;
+          float tw2 = text_width(pr->b[i].lb, 19, 700, 0);
+          float tot = tw2 + (ic ? 26.0f : 0.0f);
+          float tx2 = bx + (bw - tot) * 0.5f;
+          if (ic) {
+            icon_draw(ic, tx2, y + (bh - 20.0f) * 0.5f, 20.0f, fg);
+            tx2 += 26.0f;
+          }
+          text_draw(pr->b[i].lb, tx2, y + (bh - text_line_height(19)) * 0.5f, 19, 700, fg, 0, bw - 20, ALIGN_LEFT);
+          PG.prX[i] = bx;
+          PG.prY[i] = y;
+          PG.prW[i] = bw;
+          PG.prH[i] = bh;
+          if (PG.npr < i + 1)
+            PG.npr = i + 1;
+          bx += bw + bgap;
+        }
+        /* Draw Row 2: Trakt Rating pill(s) (Rate episode, plus Rate season on season finales) */
+        if (nRate > 0) {
+          float ry2 = y + bh + 10.0f;
+          float bx2 = ax;
+          float bw = (nRate == 2) ? (innerW - bgap) * 0.5f : innerW;
+          for (int j = 0; j < nRate; j++) {
+            int i = rateIdx[j];
+            int f = focus && i == pr->idx;
+            gfx_rrect(bx2, ry2, bw, bh, 24, f ? WHITE_A(248) : WHITE_A(16));
+            if (!f)
+              gfx_ring(bx2, ry2, bw, bh, 24, 1.0f, WHITE_A(34));
+            uint32_t fg = f ? RGB(12, 13, 19) : WHITE_A(242);
+            float tw2 = text_width(pr->b[i].lb, 18, 700, 0);
+            float tot = 24.0f + tw2;
+            float tx2 = bx2 + (bw - tot) * 0.5f;
+            icon_draw("lt_star", tx2, ry2 + (bh - 18.0f) * 0.5f, 18.0f, fg);
+            text_draw(pr->b[i].lb, tx2 + 24.0f, ry2 + (bh - text_line_height(18)) * 0.5f, 18, 700, fg, 0, bw - 34,
+                      ALIGN_LEFT);
+            PG.prX[i] = bx2;
+            PG.prY[i] = ry2;
+            PG.prW[i] = bw;
+            PG.prH[i] = bh;
+            if (PG.npr < i + 1)
+              PG.npr = i + 1;
+            bx2 += bw + bgap;
+          }
+        }
       }
     } /* the remote's keys, as everywhere */
 
     else {
+      double ad = pr->adur > 0 ? pr->adur : NEXT_EP_ADUR;
       float x = W - rm;
       int focus = P.mode == 3 || (P.mode == 0 && !pr->big);
       for (int i = pr->nbtn - 1; i >= 0; i--) {
-        const char *ic = !strcmp(pr->b[i].id, "next") ? "p_next" : !strcmp(pr->b[i].id, "skip") ? "p_skip" : NULL;
-        static TMemo prW[2];
-        float tw2 = tm_width(&prW[i & 1], pr->b[i].lb, 26, 700, 0), w = 2 + 64 + tw2 + (ic ? 42 : 0), h = 74;
+        const char *ic = !strcmp(pr->b[i].id, "next")        ? "p_next"
+                         : !strcmp(pr->b[i].id, "skip")      ? "p_skip"
+                         : !strncmp(pr->b[i].id, "rate_", 5) ? "lt_star"
+                                                             : NULL;
+        static TMemo prW[5];
+        float tw2 = tm_width(&prW[i % 5], pr->b[i].lb, 24, 700, 0), w = 2 + 56 + tw2 + (ic ? 38 : 0), h = 70;
         x -= w;
         float y = H - pb - h;
         int f = focus && i == pr->idx;
         int cnt = (pr->k == 1 || pr->k == 2) && pr->autoN; /* skip intro / recap counting down: the accent fills it from
                                                               the left behind the words, then it skips */
         if (f && !cnt)
-          lglass_accent(x, y, w, h, 37, 1);
+          lglass_accent(x, y, w, h, 35, 1);
         else
-          lglass_shell(x, y, w, h, 37, RGBA(18, 16, 28, 200), 1); /* glass: lit in the accent when focused */
+          lglass_shell(x, y, w, h, 35, RGBA(18, 16, 28, 200), 1); /* glass: lit in the accent when focused */
         if (cnt) {
           float k = fill_ease((now_() - pr->t0) / pr->adur);
           if (k > 0) {
             float fw = h + (w - h) * k;
             gfx_opacity_push(fminf(1, k * 6));
             gfx_clip_push(x, y, fw, h);
-            lglass_accent(x, y, w, h, 37, 1);
+            lglass_accent(x, y, w, h, 35, 1);
             gfx_clip_pop();
             gfx_opacity_pop();
           }
         } /* a pill growing out of its left end, eased */
         if (f)
-          gfx_ring_out(x, y, w, h, 37, 4, acc_a(0.38f));
+          gfx_ring_out(x, y, w, h, 35, 4, acc_a(0.38f));
         if (pr->autoN && !strcmp(pr->b[i].id, "next")) {
-          float k = fill_ease((now_() - pr->t0) / 10);
+          float k = fill_ease((now_() - pr->t0) / ad);
           if (k > 0) {
             gfx_opacity_push(fminf(1, k * 6));
-            gfx_rrect(x, y, h + (w - h) * k, h, 37, WHITE_A(71));
+            gfx_rrect(x, y, h + (w - h) * k, h, 35, WHITE_A(71));
             gfx_opacity_pop();
           }
         }
-        if (i < 2) {
+        if (i < 5) {
           PG.prX[i] = x;
           PG.prY[i] = y;
           PG.prW[i] = w;
@@ -11220,20 +11746,21 @@ static void draw_osd(void) {
           if (PG.npr < i + 1)
             PG.npr = i + 1;
         }
-        float tx2 = x + 33;
+        float tx2 = x + 29;
         if (ic) {
-          icon_draw(ic, tx2, y + 22, 30, f && !cnt ? ACC_FG : WHITE_A(255));
-          tx2 += 42;
+          icon_draw(ic, tx2, y + 21, 28, f && !cnt ? ACC_FG : WHITE_A(255));
+          tx2 += 38;
         }
-        text_draw(pr->b[i].lb, tx2, y + (h - text_line_height(26)) / 2, 26, 700, f && !cnt ? ACC_FG : WHITE_A(255), 0,
+        text_draw(pr->b[i].lb, tx2, y + (h - text_line_height(24)) / 2, 24, 700, f && !cnt ? ACC_FG : WHITE_A(255), 0,
                   0, ALIGN_LEFT);
-        x -= 16;
+        x -= 14;
       }
     }
     gfx_offset_pop();
     gfx_opacity_pop();
   }
   dly_draw();
+  prate_draw(W, H); /* CUSTOM_FORK: pure-white Disney-spring Trakt star modal over video */
   lglass_light(0);
 }
 /* a countdown's fill: eases in and out (sine), so it starts and lands softly */
@@ -12419,7 +12946,10 @@ void player_ptr(int type, float x, float y) {
     }
     return;
   }
-  if (P.prompt.k && PG.prompt) { /* skip intro / recap, the next-up card (all of it) */
+  if (PR.open) {
+    return;
+  }
+  if (P.prompt.k && PG.prompt) { /* skip intro / recap, the next-up card buttons */
     int pi = -1;
     if (PG.card) {
       if (in_box(x, y, PG.prX[0], PG.prY[0], PG.prW[0], PG.prH[0]))

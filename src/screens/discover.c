@@ -481,7 +481,7 @@ static void surprise_me(void) {
   }
   int cand[D_MAX_ITEMS], nc = 0;
   for (int i = 0; i < D.items.n && nc < D_MAX_ITEMS; i++) {
-    if (!lib_is_marked_watched(&D.items.items[i]))
+    if (!lib_is_marked_watched(&D.items.items[i]) && !traktrows_item_watched(&D.items.items[i]))
       cand[nc++] = i;
   }
   int pick = nc > 0 ? cand[rand() % nc] : (rand() % D.items.n);

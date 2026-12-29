@@ -16,6 +16,7 @@
 #include "core/tmdb.h"
 #include "core/downloads.h"
 #include "core/stremio.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: sync watched toggle with Trakt */
 #include "core/upnext.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
@@ -407,7 +408,7 @@ static void watched_act(int a, int b) {
   if (is_series()) { /* the whole series: every aired episode, as the TV's title page does */
     cJSON *l = lib_get(ID());
     const cJSON *vs = js_arr(D.meta, "videos");
-    int on = !lib_series_watched(l, vs);
+    int on = !(lib_series_watched(l, vs) || traktrows_item_watched(&D.it));
     if (!l) {
       Item it = D.it;
       snprintf(it.id, sizeof it.id, "%s", ID());
@@ -417,9 +418,20 @@ static void watched_act(int a, int b) {
     }
     if (l)
       lib_set_series_aired(l, vs, on);
+    if (traktrows_available() && sb_is_imdb(ID()))
+      traktrows_set_watched("series", ID(), NULL, on);
     app_refresh_boards();
-  } else
-    lib_toggle_watched(&D.it, js_arr(D.meta, "videos"));
+  } else {
+    int on = !(lib_is_marked_watched(&D.it) || traktrows_item_watched(&D.it));
+    cJSON *l = lib_get(ID());
+    if (!l)
+      l = lib_new_item(&D.it);
+    if (l)
+      lib_set_movie_watched(l, on);
+    if (traktrows_available() && sb_is_imdb(ID()))
+      traktrows_set_watched("movie", ID(), NULL, on);
+    app_refresh_boards();
+  }
   D.watchedVer = 0;
 }
 static void back_act(int a, int b) {
