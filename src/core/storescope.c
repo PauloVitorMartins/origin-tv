@@ -376,19 +376,23 @@ int store_disconnect_scoped_key(const char *key) {
 #define SEEN "seen"
 static const char *const SEEN_KEYS[] = {
   "adOn_*",                  "hrow_*",         "heroSource",    "liveAddon",        "showsTab",
-  "moviesTab",               "animeTab",       "catalogueTab",  "liveTab",          "discoverTab",      "mcuTab",          "homeCollections",
+  "moviesTab",               "animeTab",       "catalogueTab",  "collectionsTab",   "liveTab",
+  "discoverTab",             "mcuTab",         "homeCollections",
   "homeMyList",              "recsNoAnime",    "recsOn",        "seOn_*",           "sugLang",
-  "addonMeta",               "videosTab",      "cwUpcoming",
+  "addonMeta",               "videosTab",      "cwUpcoming",    "uiLang",           "seasonalTheme",
   /* CUSTOM_FORK: full per-profile isolation for preferences, subtitles, audio, playback, recommendations & accent */
-  "recsPaused",              "recsHideCinema", "recsRegion",    "accent",           "posterCards",
-  "cwCards",                 "subsLang",       "subsLang2",     "subtitleSize",     "subsPos",
-  "subsColor",               "subsBgStyle",    "subsFont",      "subsEdge",         "subsOutlineColor",
-  "subsOpacity",             "subsHdrOpacity", "subsAssStyle",  "subsAutoSync",     "subsFileFirst",
-  "subsForced",              "subsProvider",   "subsShown",     "subsOpenSubtitles",
-  "defaultAudioTrack",       "enableDefaultAudioTrack",         "forceOrigAudio",   "bingeWatch",
-  "enableNextVideo",         "autoSkipIntro",  "seekStep",      "instantSeek",      "seekPreview",
-  "aspectMode",              "bufferAhead",    "prefRes",       "prefQuality",      "prefStreamType",
-  "streamOnly",              "autoBest",       "autoBestMode",  "preserveAddonOrder"
+  "recsPaused",              "recsHideCinema", "recsRegion",    "recsLangs",        "accent",
+  "posterCards",             "cwCards",        "subsLang",      "subsLang2",        "subtitleSize",
+  "subsPos",                 "subsColor",      "subsBgStyle",   "subsFont",         "subsFontName",
+  "subsFontPath",            "subsEdge",       "subsOutlineColor", "subsOpacity",   "subsHdrOpacity",
+  "subsAssStyle",            "subsAutoSync",   "subsFileFirst", "subsForced",       "subsProvider",
+  "subsShown",               "subsOpenSubtitles",
+  "defaultAudioTrack",       "enableDefaultAudioTrack",         "forceOrigAudio",   "origLangs",
+  "audioDelay",              "bingeWatch",     "enableNextVideo", "autoSkipIntro",  "seekStep",
+  "instantSeek",             "seekPreview",    "aspectMode",    "bufferAhead",      "prefRes",
+  "prefQuality",             "prefStreamType", "streamOnly",    "streamOnlyLangs",  "autoBest",
+  "autoBestMode",            "autoBestRank",   "preserveAddonOrder", "bgPreview",   "libSort",
+  "playerVol",               "savedCollections"
 };
 static int seen_key(const char *k) {
   for (unsigned i = 0; k && i < sizeof SEEN_KEYS / sizeof *SEEN_KEYS; i++) {

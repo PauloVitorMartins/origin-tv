@@ -224,7 +224,7 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
   int usesTrakt = wh ? grant_is_trakt(wh) : grant_is_trakt(store_node("watchHistoryGrant"));
   const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows",      "catalogueRows",
                              "recsDismissed", "recsDismissedTT", "trackMem",      "recentSearches",
-                             "profileAddons" };
+                             "profileAddons", "savedCollections" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     /* CUSTOM_FORK: When Trakt is connected, Trakt is the Master for history & Continue Watching (skip lib/cwDismissed) */
     if (usesTrakt && (i == 0 || i == 1))
@@ -372,7 +372,7 @@ static void push_profile(int profileId, int force) {
   int usesTrakt = grant_is_trakt(wh);
   const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows",      "catalogueRows",
                              "recsDismissed", "recsDismissedTT", "trackMem",      "recentSearches",
-                             "profileAddons" };
+                             "profileAddons", "savedCollections" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     /* CUSTOM_FORK: Trakt-connected profiles do NOT upload lib/cwDismissed to Cloudflare D1 (Trakt is Master!) */
     if (usesTrakt && (i == 0 || i == 1))
@@ -391,26 +391,29 @@ static void push_profile(int profileId, int force) {
     cJSON_AddNullToObject(payload, "watchHistoryGrant");
   const char *prefKeys[] = {
     /* Recommendations & language */
-    "recsOn", "recsPaused", "recsHideCinema", "recsNoAnime", "recsRegion",
+    "recsOn", "recsPaused", "recsHideCinema", "recsNoAnime", "recsRegion", "recsLangs",
     "recsLang1", "recsLang2", "recsLang3", "recsLang4", "recsLang5", "recsLang6", "recsLang7", "recsLang8",
     /* Subtitles (complete set matching settings.c!) */
     "subsLang", "subsLang2", "subtitleSize", "subsPos", "subsColor", "subsBgStyle", "subsEdge", "subsFont",
-    "subsOpacity", "subsOutlineColor", "subsHdrOpacity", "subsAssStyle", "subsAutoSync", "subsFileFirst",
-    "subsForced", "subsOpenSubtitles", "subsProvider", "subsShown",
+    "subsFontName", "subsFontPath", "subsOpacity", "subsOutlineColor", "subsHdrOpacity", "subsAssStyle",
+    "subsAutoSync", "subsFileFirst", "subsForced", "subsOpenSubtitles", "subsProvider", "subsShown",
     /* Audio */
-    "defaultAudioTrack", "enableDefaultAudioTrack", "forceOrigAudio", "audioStereo", "dtsMode", "truehdMode",
+    "defaultAudioTrack", "enableDefaultAudioTrack", "forceOrigAudio", "origLangs", "audioStereo", "audioDelay",
+    "dtsMode", "truehdMode", "playerVol",
     /* Player & playback */
     "seekStep", "instantSeek", "seekPreview", "bingeWatch", "enableNextVideo", "autoSkipIntro", "bufferAhead",
     "aspectMode", "matchFrameRate", "dvPrefer", "dv5Convert", "dv7Convert", "holdToBoost", "sleepTimer",
     "externalPlayer", "pictureInPicture", "pipAuto", "autoBest", "autoBestMode", "autoBestNoLang",
-    "autoBestOrder", "autoBestWait", "preserveAddonOrder", "prefRes", "prefQuality", "prefStreamType",
-    "streamOnly", "ownConnectionFirst",
+    "autoBestOrder", "autoBestRank", "autoBestWait", "autoAddonOrder", "preserveAddonOrder", "prefRes",
+    "prefQuality", "prefStreamType", "streamOnly", "streamOnlyLangs", "ownConnectionFirst", "lanStream",
+    "downloadsWifi", "nerdStats", "partyOn", "discordStatus",
     /* Interface, Home & Tabs */
-    "uiLang", "uiScale", "uiSound", "uiSoundVol", "screenFit", "accent", "highQualityArt", "seasonalTheme",
-    "homeLayout", "homeMyList", "homeCollections", "heroSource", "posterCards", "posterShine", "cwCards",
-    "cwUpcoming", "cardDelay", "cardGrow", "bgTrailer", "bgTrailerVol", "bgAudio", "trailerLang",
-    "reduceMotion", "ssDelay", "iconTitle", "titleHide", "watchNextRow", "askProfile", "updAuto",
-    "discoverTab", "mcuTab", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab",
+    "uiLang", "tvUiLocale", "uiScale", "uiSound", "uiSoundVol", "screenFit", "accent", "highQualityArt",
+    "seasonalTheme", "homeLayout", "homeMyList", "homeCollections", "heroSource", "posterCards", "posterShine",
+    "cwCards", "cwUpcoming", "cardDelay", "cardGrow", "bgTrailer", "bgTrailerVol", "bgAudio", "bgPreview",
+    "trailerLang", "reduceMotion", "ssDelay", "iconTitle", "titleHide", "watchNextRow", "askProfile", "updAuto",
+    "libSort", "eggUnaired", "tmdbNoNuvio",
+    "discoverTab", "collectionsTab", "mcuTab", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab",
     "inheritStremioAddons", "addonMeta", "liveAddon", "liveOpen", "searchFrom", "sugLang"
   };
   cJSON *prefs = cJSON_CreateObject();

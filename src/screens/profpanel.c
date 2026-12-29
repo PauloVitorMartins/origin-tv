@@ -201,9 +201,10 @@ static void h_out(int a, int b) {
 } /* a click beside the card closes it */
 
 static void pic(const NvProfile *p, float x, float y) {
-  gfx_rrect(x, y, PIC_D, PIC_D, 8, RGB((p->color >> 16) & 255, (p->color >> 8) & 255, p->color & 255));
+  /* CUSTOM_FORK: Never paint colored square behind circular/transparent PNG avatars */
   if (profile_avatar_draw_r(p->avatar, x, y, PIC_D, 8))
     return;
+  gfx_rrect(x, y, PIC_D, PIC_D, 8, RGB((p->color >> 16) & 255, (p->color >> 8) & 255, p->color & 255));
   char ini[8] = { 0 };
   const unsigned char *u = (const unsigned char *)p->name;
   int len = !*u ? 0 : (*u & 0x80) ? ((*u & 0xe0) == 0xc0 ? 2 : (*u & 0xf0) == 0xe0 ? 3 : 4) : 1;

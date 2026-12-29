@@ -202,7 +202,8 @@ static int film_load(void) {
     seek_preview_note("range", "preview skipped: no memory for the range reader");
     return 0;
   }
-  net_range_strict(S.net, 1);
+  /* CUSTOM_FORK: Allow CDNs/Debrid servers that cap per-request 206 chunk sizes instead of failing with NR_NORANGE */
+  net_range_strict(S.net, 0);
   return 1;
 }
 /* the film of this request, open: the one kept from the last picture, or read now */
@@ -336,6 +337,10 @@ void seek_preview_warm(const char *url) {
   launch(url, -1);
 }
 
+unsigned seek_preview_last_tex(void) {
+  return texture;
+}
+
 unsigned seek_preview(const char *url, double seconds) {
   if (!url || !isfinite(seconds) || seconds < 0 || seconds > 86400 || !seek_preview_available())
     return 0;
@@ -369,7 +374,7 @@ unsigned seek_preview(const char *url, double seconds) {
     free(done);
     return shown == target ? texture : 0;
   }
-  if (waiting || attempted == target || now - changed < 140 || (launched && now - launched < 500))
+  if (waiting || attempted == target || now - changed < 90 || (launched && now - launched < 300))
     return 0;
   attempted = target;
   launched = now;

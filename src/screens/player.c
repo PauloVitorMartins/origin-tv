@@ -9771,7 +9771,7 @@ static void preview_announce(void) {
 }
 /* Once the film has run for a while without a wait, its index is read for the previews: on a TV the first picture would
    otherwise come after the seek (1.2 s after the last press) */
-#define PREVIEW_WARM_S 8
+#define PREVIEW_WARM_S 2 /* CUSTOM_FORK: warm container index early so first seek shows thumbnail quickly */
 static void preview_warm(void) {
   if (P.pvWarm || !P.open || !P.started || P.closing || P.failed)
     return;
@@ -9792,14 +9792,31 @@ static void preview_draw(float x, float bottom, float width) {
   if (t < 0)
     return;
   unsigned tex = seek_preview(P.url, t);
-  if (!tex)
+  unsigned prevTex = tex ? 0 : seek_preview_last_tex();
+  /* CUSTOM_FORK: Apple TV+ Liquid Glass seek preview thumbnail card (288x162):
+     Shows live decoded frame immediately when ready, or smoothly holds last frame / shimmer with target timestamp
+     so scrubbing forward/backward ALWAYS gives crisp visual feedback instead of blinking out! */
+  float reqW = fmaxf(width, 288.0f);
+  float w = fminf(reqW, fminf(SB_W - 36.0f, (bottom - 18.0f) * 16.0f / 9.0f)), h = w * 9.0f / 16.0f;
+  if (w < 64.0f)
     return;
-  float w = fminf(width, fminf(SB_W - 24, (bottom - 12) * 16 / 9)), h = w * 9 / 16;
-  if (w < 48)
-    return;
-  x = fmaxf(12, fminf(x - w / 2, SB_W - 12 - w));
-  gfx_rrect(x - 2, bottom - h - 2, w + 4, h + 4, 10, RGBA(12, 12, 18, 230));
-  gfx_image(tex, x, bottom - h, w, h, 8, WHITE_A(255), 0, 0, 1, 1);
+  x = fmaxf(18.0f, fminf(x - w * 0.5f, SB_W - 18.0f - w));
+  float y = bottom - h;
+  gfx_shadow(x, y + 10.0f, w, h, 14.0f, 28.0f, BLACK_A(170));
+  gfx_rrect(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 15.0f, RGBA(12, 13, 19, 236));
+  if (tex) {
+    gfx_image(tex, x, y, w, h, 12.0f, WHITE_A(255), 0, 0, 1, 1);
+  } else if (prevTex) {
+    gfx_image(prevTex, x, y, w, h, 12.0f, WHITE_A(148), 0, 0, 1, 1);
+  } else {
+    ph_box(x, y, w, h, 12.0f);
+  }
+  /* Subtle bottom gradient + target scene timestamp pill */
+  gfx_rrect_v(x, y + h - 42.0f, w, 42.0f, 12.0f, RGBA(0, 0, 0, 0), RGBA(0, 0, 0, 192));
+  char ts[24];
+  fmt_time(t, ts, sizeof ts);
+  text_draw(ts, x + w * 0.5f, y + h - 28.0f, 18, 700, WHITE_A(248), 0.2f, w - 16.0f, ALIGN_CENTER);
+  gfx_ring(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 15.0f, 1.4f, WHITE_A(tex ? 140 : 68));
 }
 #if SB_ROUTE_PICKER
 static void route_picker_tick(void);

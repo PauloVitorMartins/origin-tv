@@ -14,19 +14,19 @@ typedef int (*SpFrame)(SpFile *f, double seconds, unsigned char *rgb);
 typedef void (*SpClose)(SpFile *f);
 typedef const char *(*SpWhy)(void);
 
-/* What reading a film's head and index, and then each picture, may spend. The reasons are named in the log. */
-#define SP_OPEN_MS 8000
-#define SP_OPEN_READS 24
-#define SP_OPEN_BYTES (8 << 20)
-#define SP_BUDGET_MS 2500
-#define SP_BUDGET_READS 16
-#define SP_BUDGET_BYTES (6 << 20)
+/* CUSTOM_FORK: Expanded budgets for modern 1080p/4K Debrid MKV/MP4 keyframes */
+#define SP_OPEN_MS 12000
+#define SP_OPEN_READS 32
+#define SP_OPEN_BYTES (16 << 20)
+#define SP_BUDGET_MS 4500
+#define SP_BUDGET_READS 28
+#define SP_BUDGET_BYTES (14 << 20)
 /* The free memory (MB) a picture must leave, and what reading the index wants to find */
 #define SP_LEAVE_MB 50
 #define SP_OPEN_MB 60
 /* A queued seek waits for its picture at most this long (s) past its moment, and leaves it on screen this long (ms) */
-#define SP_WAIT_S 2.5
-#define SP_SHOW_MS 700
+#define SP_WAIT_S 3.5
+#define SP_SHOW_MS 900
 enum { SP_LIM_NONE, SP_LIM_TIME, SP_LIM_READS, SP_LIM_BYTES };
 /* The limit the read about to be made (the calls-th of this attempt, after `bytes` bytes) would break, in the order
    the reader checks them; SP_LIM_NONE when it may go ahead */
@@ -51,6 +51,7 @@ static inline int sp_memory_ok(int freeMb, int needMb) {
 #if SB_SEEK_PREVIEW
 int seek_preview_available(void);
 unsigned seek_preview(const char *url, double seconds);
+unsigned seek_preview_last_tex(void); /* CUSTOM_FORK: keep last decoded frame visible while decoding next second */
 void seek_preview_clear(void);
 /* Whether the seek queued to `seconds`, `late` seconds past its moment, is to wait: its picture is being made or is
    next, or has only just come. */
@@ -70,6 +71,9 @@ static inline int seek_preview_available(void) {
 static inline unsigned seek_preview(const char *url, double seconds) {
   (void)url;
   (void)seconds;
+  return 0;
+}
+static inline unsigned seek_preview_last_tex(void) {
   return 0;
 }
 static inline void seek_preview_clear(void) {}

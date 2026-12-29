@@ -262,11 +262,16 @@ function encodeRepoPath(p: string): string {
     .join("/");
 }
 
-function normalizeKalibradoUrl(raw: string): string {
+function normalizeKalibradoUrl(raw: string, useBackup = false): string {
   let u = raw.replace("/kalibrado/js-avatars-images/", "/kalibrado/jf-avatars-images/");
   u = u.replace(/\?raw=true$/i, "");
   const m = u.match(/^(https:\/\/raw\.githubusercontent\.com\/kalibrado\/jf-avatars-images\/main\/)(.+)$/);
-  if (m) return m[1] + encodeRepoPath(decodeURIComponent(m[2]));
+  if (m) {
+    const rel = encodeRepoPath(decodeURIComponent(m[2]));
+    return useBackup
+      ? `https://raw.githubusercontent.com/PauloVitorMartins/cinepaulo-avatars-community-backup/main/jf-avatars-images/${rel}`
+      : m[1] + rel;
+  }
   return encodeURI(u);
 }
 
@@ -337,12 +342,19 @@ async function getCommunityAvatars(env: Env, force = false): Promise<CommunityAv
   for (const d of COMMUNITY_CAT_DEFS) cats[d.id] = [];
 
   await Promise.all([
-    // 1) kalibrado/jf-avatars-images (2,699 crisp 256x256 PNGs across Netflix, Disney+, Prime, Xbox, PS, etc.)
+    // 1) kalibrado/jf-avatars-images with automatic fallback to PauloVitorMartins/cinepaulo-avatars-community-backup
     (async () => {
       try {
-        const r = await fetch("https://raw.githubusercontent.com/kalibrado/jf-avatars-images/main/images_metadata.json", {
+        let useBackup = false;
+        let r = await fetch("https://raw.githubusercontent.com/kalibrado/jf-avatars-images/main/images_metadata.json", {
           headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
         });
+        if (!r.ok) {
+          useBackup = true;
+          r = await fetch("https://raw.githubusercontent.com/PauloVitorMartins/cinepaulo-avatars-community-backup/main/jf-avatars-images/images_metadata.json", {
+            headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
+          });
+        }
         if (!r.ok) return;
         const arr = (await r.json()) as Array<{ name?: string; folder?: string; url?: string }>;
         if (!Array.isArray(arr)) return;
@@ -352,30 +364,41 @@ async function getCommunityAvatars(env: Env, force = false): Promise<CommunityAv
           if (!catId || !cats[catId]) continue;
           cats[catId].push({
             name: (item.name || "Avatar").slice(0, 48),
-            url: normalizeKalibradoUrl(item.url),
+            url: normalizeKalibradoUrl(item.url, useBackup),
           });
         }
       } catch {
         // best effort
       }
     })(),
-    // 2) eueueue292/Fusion-Profile-Avatars (Stranger Things, Harry Potter, The Boys, Invincible, Fallout, Squid Game, etc.)
+    // 2) eueueue292/Fusion-Profile-Avatars with automatic fallback to PauloVitorMartins/cinepaulo-avatars-community-backup
     (async () => {
       try {
-        const r = await fetch("https://api.github.com/repos/eueueue292/Fusion-Profile-Avatars/git/trees/main?recursive=1", {
+        let useBackup = false;
+        let r = await fetch("https://api.github.com/repos/eueueue292/Fusion-Profile-Avatars/git/trees/main?recursive=1", {
           headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
         });
+        if (!r.ok) {
+          useBackup = true;
+          r = await fetch("https://api.github.com/repos/PauloVitorMartins/cinepaulo-avatars-community-backup/git/trees/main?recursive=1", {
+            headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
+          });
+        }
         if (!r.ok) return;
         const j = (await r.json()) as { tree?: Array<{ path?: string; type?: string; size?: number }> };
         for (const x of j.tree || []) {
           if (x.type !== "blob" || !x.path || !/\.(png|jpe?g|webp)$/i.test(x.path)) continue;
+          if (useBackup && !x.path.startsWith("Fusion-Profile-Avatars/")) continue;
           if (x.size && x.size > 3_500_000) continue; // skip huge >3.5MB files on TV
-          const parts = x.path.split("/");
+          const relPath = useBackup ? x.path.slice("Fusion-Profile-Avatars/".length) : x.path;
+          const parts = relPath.split("/");
           const folder = parts.length > 1 ? parts[0] : "Séries";
           const file = (parts[parts.length - 1] || "").replace(/\.(png|jpe?g|webp)$/i, "");
           cats["Series"].push({
             name: `${folder} · ${file}`.slice(0, 56),
-            url: `https://raw.githubusercontent.com/eueueue292/Fusion-Profile-Avatars/main/${encodeRepoPath(x.path)}`,
+            url: useBackup
+              ? `https://raw.githubusercontent.com/PauloVitorMartins/cinepaulo-avatars-community-backup/main/${encodeRepoPath(x.path)}`
+              : `https://raw.githubusercontent.com/eueueue292/Fusion-Profile-Avatars/main/${encodeRepoPath(x.path)}`,
           });
         }
       } catch {

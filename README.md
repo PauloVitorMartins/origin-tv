@@ -4,30 +4,54 @@
 
 > *Feito com amor para Bruna e família.*
 
-Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/origin) focado em **Android TV / Google TV** (instalável lado a lado com o Origin oficial — package `io.github.paulovitormartins.origin`), com:
-- **Identidade Visual CinePaulo (Preto & Branco)** — monograma geométrico **CP**, animação de entrada fluida em 60 fps e tela de perfis personalizada.
-- **Imagens em Alta Qualidade (RGBA 32-bit sem compressão)** por padrão (pôsteres, prévias e avatares sem artefatos ETC1/ETC2).
-- **Tela inicial de Perfis estilo Netflix** + **Editor de Perfis & Galeria com 3.300+ Avatares direto na TV** (`★ Meus Avatares` do seu GitHub + packs da comunidade Netflix, Disney+, Prime Video, Séries & Filmes, Crunchyroll, Xbox, PlayStation e Pop Culture) com sincronia bidirecional **TV ↔ Cloudflare D1** entre todas as TVs.
+Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/origin) focado em **Android TV / Google TV** (instalável lado a lado com o Origin oficial — package `io.github.paulovitormartins.origin`), com design inspirado no **Apple tvOS Liquid Glass** e no motor visual nativo do Origin:
+- **Identidade Visual CinePaulo (Preto & Branco)** — monograma geométrico **CP**, animação de entrada fluida em 60 fps, tela inicial de perfis com `Orbs` reativos, elevação Apple TV Focus Engine e dock unificado em Liquid Glass (*"feito com amor para Bruna e família"*).
+- **Imagens em Alta Qualidade (RGBA 32-bit sem compressão)** por padrão (pôsteres, prévias e avatares sem artefatos ETC1/ETC2 e sem vazamento de cor em avatares circulares PNG).
+- **Perfis Isolados + Editor Visual & Galeria com 3.360+ Avatares na TV** — `★ Meus Avatares` do seu GitHub + packs da comunidade (Netflix, Disney+, Prime Video, Séries & Filmes, Paramount+, Crunchyroll, Xbox, PlayStation, Steam e Pop Culture), PINs, reordenação local na TV e sincronia bidirecional **TV ↔ Cloudflare D1** de perfis, avatares, idioma, legendas, player, aparência, abas e chaves TMDB/Trakt.
 - **Aba Descobrir (`Discover`)** no estilo Stremio Origin (filtros dinâmicos de **Tipo**, **Catálogo** e **Gênero** em todos os addons + grade 6 colunas com paginação infinita).
-- **Coleção Prime: MCU & Multiverso (`MCU`)** — aba dedicada com motor visual de Multiverso em 60 fps (Linha do Tempo Sagrada + ramificações animadas, sem efeitos sazonais), 96 títulos Marvel pós-2000 auditados em ordem cronológica, filtros duplos (*Linha Multiversal Completa* / *Universo Principal 616* / *Navegando o Multiverso* × *Filmes e Séries* / *Só Filmes* / *Só Séries*) e barra de progresso da maratona integrada ao Trakt.
+- **Aba Coleções (`Collections`)** — 35 sagas icônicas auditadas (231 títulos verificados no Cinemeta, sem anime e sem MCU): *Terra-Média (Senhor dos Anéis & Hobbit, sem Anéis de Poder)*, *Harry Potter*, *Jogos Vorazes*, *Barbie*, *Scooby-Doo (filmes & séries)*, *DC Snyderverse*, *DCU (James Gunn)*, *Batman & Gotham*, *Animações DC*, *Star Wars*, *Breaking Bad & Better Call Saul*, *Westeros*, *Duna*, *Piratas do Caribe*, *Jurassic*, *Velozes e Furiosos*, *Missão: Impossível*, *John Wick*, *Matrix*, *De Volta para o Futuro*, *Indiana Jones*, *007 Craig*, *Planeta dos Macacos*, *Avatar*, *Shrek*, *Dragões*, *Pixar*, *Era do Gelo*, *Minions*, *Avatar Aang/Korra*, *Invocação do Mal*, *Máfia*, *Crepúsculo*, *Nárnia* e *Kung Fu Panda* — além de **pesquisa ao vivo** local + **TMDB `/search/collection`** em layout Apple TV+!
+- **Coleção Prime: MCU & Multiverso (`MCU`)** — aba dedicada ao final da barra (após *Minha Lista*) no padrão Apple TV+ Liquid Glass: Hero Stage full-bleed sem distorção com logo oficial transparente, efeitos ópticos sutis do Multiverso (`Orbs` reativos + filamento prismático anamórfico, sem temas sazonais), 96 títulos Marvel pós-2000 auditados em ordem cronológica, filtros duplos (*Linha Completa* / *Universo 616* / *Multiverso* × *Filmes & Séries* / *Só Filmes* / *Só Séries*) e progresso da maratona integrado ao Trakt.
+- **Player com Prévia Visual ao Avançar/Voltar (`Seek Previews`)** — miniatura 16:9 em estilo Apple TV+ com decodificador nativo `libseekpreview.so` (orçamentos ampliados para 4K/Debrid e suporte a CDNs com ranges parciais), mantendo o último quadro + timestamp visíveis durante o scrub.
 - **Trakt como Mestre por perfil em tempo real** (`/sync/last_activities` ultraleve a cada 75s + Continuar Assistindo unificado na Home/Séries/Filmes, Watch Next, Recomendações, *Porque você assistiu*, Histórico, Avaliações em meia estrela por episódio/temporada/série/filme e Listas Pessoais na aba Minha Lista) + desconexão automática do Trakt legado da conta Stremio para evitar conflitos.
 - **Temas sazonais vetoriais em 60 fps** (*Ano Novo*, *Natal*, *Halloween* e *Automático por data*).
-- **100% traduzido para Português (Brasil)** + auto-atualização direta pelas [Releases do CinePaulo](https://github.com/PauloVitorMartins/origin-tv/releases) e monitor de novas versões do [Origin original](https://github.com/betterstremio/origin/releases).
+- **100% traduzido para Português (Brasil)** + auto-atualização multi-ABI (`arm64`, `armv7`, `x86_64`, universal) direta pelas [Releases do CinePaulo](https://github.com/PauloVitorMartins/origin-tv/releases) e monitor de novas versões do [Origin original](https://github.com/betterstremio/origin/releases).
 
 ---
 
-## Links Rápidos & Guias de Configuração
+## Links Rápidos, Repositórios de Backup & Guias
 
 | Recurso | Link direto / Código | Para que serve |
 | :--- | :--- | :--- |
 | **Código Downloader (Android TV)** | **`6848700`** | Digite no app **Downloader** na TV para baixar **sempre a última versão Universal** (`arm64` + `armv7`, funciona em todas as TVs TCL/Android/Fire TV) |
 | **Link direto permanente (Universal)** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev/tv | Sempre redireciona para o APK universal (`arm64` + `armv7`) mais recente |
-| **Downloads (GitHub Releases)** | https://github.com/PauloVitorMartins/origin-tv/releases/latest | Baixar manualmente `_android-arm64.apk`, `_android-armv7.apk` ou `_android.apk` |
+| **Downloads (GitHub Releases)** | https://github.com/PauloVitorMartins/origin-tv/releases/latest | Baixar manualmente `_android-arm64.apk`, `_android-armv7.apk`, `_android-x86_64.apk` ou `_android.apk` |
 | **Painel Web Cloud Sync** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev | Gerenciar perfis, avatares, temas, conectar Trakt por perfil e gerar código de 6 dígitos |
-| **Galeria de Avatares (GitHub)** | https://github.com/PauloVitorMartins/avatares-streaming | Suba PNG/JPG/WebP aqui e eles aparecem automaticamente na galeria do Painel Web |
+| **Galeria Pessoal de Avatares** | https://github.com/PauloVitorMartins/avatares-streaming | Suba PNG/JPG/WebP aqui e eles aparecem automaticamente em `★ Meus Avatares` |
+| **Backup Standalone do App (GitHub)** | https://github.com/PauloVitorMartins/cinepaulo-standalone-backup | Cópia completa e independente (não-fork) com todo o código-fonte, Worker Cloudflare, scripts de build e GitHub Actions — funciona 100% mesmo se o upstream sair do ar |
+| **Backup Avatares da Comunidade** | https://github.com/PauloVitorMartins/cinepaulo-avatars-community-backup | Espelho de segurança completo dos packs de avatares da comunidade (usado como fallback automático pelo Worker Cloudflare) |
 | **Criar App da API do Trakt** | https://trakt.tv/oauth/applications | Gerar `Client ID` (PKCE, 1 única vez para todos os perfis) |
 | **Ativar Código do Trakt** | https://trakt.tv/activate | Página opcional de ativação por código |
-| **Chave gratuita do TMDB (v3)** | https://www.themoviedb.org/settings/api | Opcional — libera recomendações *For You* e títulos/sinopses em português |
+| **Chave gratuita do TMDB (v3)** | https://www.themoviedb.org/settings/api | Libera recomendações *For You*, títulos/sinopses em português e pesquisa ao vivo de coleções TMDB |
+
+---
+
+### Arquitetura de Sincronização (Cloudflare D1 + Trakt Master)
+- **Cloudflare D1 (`cinepaulo-sync-db`):** sincroniza automaticamente entre todas as TVs:
+  - Perfis (nome, cor, avatar, PIN), addons por perfil (`profileAddons` + toggles `adOn_*`), coleções salvas (`savedCollections`), chaves TMDB/Trakt e **todas as configurações personalizadas** (idioma da interface `uiLang`, legendas completas — idioma, tamanho, cor, fonte, opacidade, contorno, posição, `autoSync` — áudio, player/seek previews/autoBest/Dolby Vision/DTS, aparência, temas e visibilidade de abas).
+  - Escrita inteligente com hash FNV-1a (só envia para a nuvem quando algo realmente muda, mantendo o uso dentro do plano gratuito do Cloudflare).
+- **Trakt Master (por perfil via OAuth PKCE):** histórico de assistidos, progresso de episódios, Continuar Assistindo, listas pessoais (Minha Lista), Watchlist e avaliações em meia estrela ficam centralizados no Trakt de cada perfil com sincronia leve via `/sync/last_activities` a cada 75s.
+
+### Compilação Local (Android TV / Emulador)
+```bash
+export ANDROID_HOME=/home/paulo/Android/Sdk ANDROID_SDK=/home/paulo/Android/Sdk
+NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n1)
+# Build para TV real (arm64 + armv7 + universal):
+NDK="$NDK" SB_VERSION=3.10.0 ABIS="arm64-v8a armeabi-v7a" bash tools/android/build-apk.sh
+# Build para Emulador Android TV (x86_64):
+NDK="$NDK" SB_VERSION=3.10.0 ABIS=x86_64 bash tools/android/build-apk.sh
+# Rodar todas as 5 suítes de testes:
+python3 tools/i18n-check.py && bash tests/stprof/run.sh && bash tests/addons/run.sh && bash tests/reviews/run.sh && bash tests/history/run.sh
+```
 
 ---
 

@@ -3,6 +3,7 @@
 #include "core/cloudsync.h" /* CUSTOM_FORK */
 #include "core/traktrows.h" /* CUSTOM_FORK */
 #include "screens/discover.h" /* CUSTOM_FORK */
+#include "screens/collections_tab.h" /* CUSTOM_FORK: Curated Iconic Sagas + TMDB Collection Search */
 #include "screens/mcu_prime.h" /* CUSTOM_FORK: Prime Collection #1 — MCU & Multiverse */
 #include "core/app.h"
 #include "platform/plat.h"
@@ -190,7 +191,8 @@ int app_mirror_key(int k) {
   return k == K_LEFT ? K_RIGHT : k == K_RIGHT ? K_LEFT : k;
 }
 int app_is_board(Scr s) {
-  return s == SCR_HOME || s == SCR_DISC || s == SCR_LIB || s == SCR_VIDS || s == SCR_DISCOVER || s == SCR_MCU; /* CUSTOM_FORK */
+  return s == SCR_HOME || s == SCR_DISC || s == SCR_LIB || s == SCR_VIDS || s == SCR_DISCOVER ||
+         s == SCR_COLLECTIONS || s == SCR_MCU; /* CUSTOM_FORK */
 }
 static int xinLib; /* the Library's entrance runs 0.42 s on the page's main curve; the others 0.3 s ease-out */
 float app_screen_alpha(void) {
@@ -826,17 +828,18 @@ static float lg_drift_at(float ph) {
 TopNav topNav = { .idx = NAV_HOME };
 static int tabPx = 28; /* the words' size (24 when a language's words would crowd the bar) */
 static const char *chipLabel(int i) {
-  return i == NAV_HOME        ? T("Home")
-         : i == NAV_DISCOVER  ? T("Discover") /* CUSTOM_FORK */
-         : i == NAV_MCU       ? "MCU" /* CUSTOM_FORK: Prime Collection #1 */
-         : i == NAV_SHOWS     ? T("Shows")
-         : i == NAV_MOVIES    ? T("Movies")
-         : i == NAV_ANIME     ? T("Anime")
-         : i == NAV_CATALOGUE ? T("Catalogue")
-         : i == NAV_LIVE      ? T("Live TV")
-         : i == NAV_VIDEOS    ? T("Videos")
-         : i == NAV_TRAKT     ? "Trakt" /* CUSTOM_FORK */
-                              : T("My List");
+  return i == NAV_HOME          ? T("Home")
+         : i == NAV_DISCOVER    ? T("Discover") /* CUSTOM_FORK */
+         : i == NAV_SHOWS       ? T("Shows")
+         : i == NAV_MOVIES      ? T("Movies")
+         : i == NAV_ANIME       ? T("Anime")
+         : i == NAV_CATALOGUE   ? T("Catalogue")
+         : i == NAV_COLLECTIONS ? T("Collections") /* CUSTOM_FORK */
+         : i == NAV_LIVE        ? T("Live TV")
+         : i == NAV_VIDEOS      ? T("Videos")
+         : i == NAV_TRAKT       ? "Trakt" /* CUSTOM_FORK */
+         : i == NAV_LIB         ? T("My List")
+                                : "MCU"; /* CUSTOM_FORK: Prime Collection #1 — ALWAYS LAST after My List */
 }
 int app_catalogue_on(void) {
   return strcmp(store_get("catalogueTab", "true"), "false") != 0;
@@ -845,32 +848,34 @@ int app_anime_on(void) {
   return strcmp(store_get("animeTab", "false"), "true") == 0;
 }
 int app_disc_tab_on(int t) {
-  return t == 1   ? strcmp(store_get("showsTab", "true"), "false") != 0
-         : t == 2 ? strcmp(store_get("moviesTab", "true"), "false") != 0
-         : t == 3 ? app_catalogue_on()
-         : t == 4 ? app_anime_on()
-         : t == 5 ? !strcmp(store_get("liveTab", "false"), "true") && sb_live_available()
-         : t == 6 ? sb_videos_tab() && sb_videos_available()
-         : t == 7 ? traktrows_available() /* CUSTOM_FORK */
-         : t == 8 ? strcmp(store_get("discoverTab", "true"), "false") != 0 /* CUSTOM_FORK */
-         : t == 9 ? strcmp(store_get("mcuTab", "true"), "false") != 0 /* CUSTOM_FORK */
-                  : 0;
+  return t == 1    ? strcmp(store_get("showsTab", "true"), "false") != 0
+         : t == 2  ? strcmp(store_get("moviesTab", "true"), "false") != 0
+         : t == 3  ? app_catalogue_on()
+         : t == 4  ? app_anime_on()
+         : t == 5  ? !strcmp(store_get("liveTab", "false"), "true") && sb_live_available()
+         : t == 6  ? sb_videos_tab() && sb_videos_available()
+         : t == 7  ? traktrows_available() /* CUSTOM_FORK */
+         : t == 8  ? strcmp(store_get("discoverTab", "true"), "false") != 0 /* CUSTOM_FORK */
+         : t == 9  ? strcmp(store_get("mcuTab", "true"), "false") != 0 /* CUSTOM_FORK */
+         : t == 10 ? strcmp(store_get("collectionsTab", "true"), "false") != 0 /* CUSTOM_FORK */
+                   : 0;
 }
 static int comesGoes(void) { /* the tabs an addon or Trakt coming or going shows or hides: Live TV, Videos, Trakt */
   return app_disc_tab_on(5) | app_disc_tab_on(6) << 1 | app_disc_tab_on(7) << 2; /* CUSTOM_FORK */
 }
 static int liveVis; /* which of them were on the bar at its last layout */
 static int chipOn(int i) {
-  int t = i == NAV_SHOWS       ? 1
-          : i == NAV_MOVIES    ? 2
-          : i == NAV_CATALOGUE ? 3
-          : i == NAV_ANIME     ? 4
-          : i == NAV_LIVE      ? 5
-          : i == NAV_VIDEOS    ? 6
-          : i == NAV_TRAKT     ? 7 /* CUSTOM_FORK */
-          : i == NAV_DISCOVER  ? 8 /* CUSTOM_FORK */
-          : i == NAV_MCU       ? 9 /* CUSTOM_FORK */
-                               : 0;
+  int t = i == NAV_SHOWS         ? 1
+          : i == NAV_MOVIES      ? 2
+          : i == NAV_CATALOGUE   ? 3
+          : i == NAV_ANIME       ? 4
+          : i == NAV_LIVE        ? 5
+          : i == NAV_VIDEOS      ? 6
+          : i == NAV_TRAKT       ? 7 /* CUSTOM_FORK */
+          : i == NAV_DISCOVER    ? 8 /* CUSTOM_FORK */
+          : i == NAV_MCU         ? 9 /* CUSTOM_FORK */
+          : i == NAV_COLLECTIONS ? 10 /* CUSTOM_FORK */
+                                 : 0;
   return !t || app_disc_tab_on(t);
 }
 /* the tab a page belongs to: a collection tile's page is the Catalogue's, the other pages under a tab are counted as
@@ -881,21 +886,22 @@ static Scr tab_scr(void) {
   return SCR == SCR_DETAIL || SCR == SCR_SIM || SCR == SCR_CAT ? SCR_HOME : SCR;
 }
 static int tab_of(Scr s) { /* the bar's item for a page, -1 none */
-  return s == SCR_SEARCH     ? NAV_SEARCH
-         : s == SCR_HOME     ? NAV_HOME
-         : s == SCR_DISCOVER ? NAV_DISCOVER /* CUSTOM_FORK */
-         : s == SCR_MCU      ? NAV_MCU /* CUSTOM_FORK */
-         : s == SCR_DISC     ? (board_disc_type() == 2   ? NAV_MOVIES
-                                : board_disc_type() == 3 ? NAV_CATALOGUE
-                                : board_disc_type() == 4 ? NAV_ANIME
-                                : board_disc_type() == 7 ? NAV_TRAKT /* CUSTOM_FORK */
-                                : board_is_live()        ? NAV_LIVE
-                                                         : NAV_SHOWS)
-         : s == SCR_COL      ? NAV_CATALOGUE
-         : s == SCR_LIB      ? NAV_LIB
-         : s == SCR_VIDS     ? NAV_VIDEOS
-         : s == SCR_SET      ? NAV_SET
-                             : -1;
+  return s == SCR_SEARCH        ? NAV_SEARCH
+         : s == SCR_HOME        ? NAV_HOME
+         : s == SCR_DISCOVER    ? NAV_DISCOVER /* CUSTOM_FORK */
+         : s == SCR_COLLECTIONS ? NAV_COLLECTIONS /* CUSTOM_FORK */
+         : s == SCR_MCU         ? NAV_MCU /* CUSTOM_FORK */
+         : s == SCR_DISC        ? (board_disc_type() == 2   ? NAV_MOVIES
+                                   : board_disc_type() == 3 ? NAV_CATALOGUE
+                                   : board_disc_type() == 4 ? NAV_ANIME
+                                   : board_disc_type() == 7 ? NAV_TRAKT /* CUSTOM_FORK */
+                                   : board_is_live()        ? NAV_LIVE
+                                                            : NAV_SHOWS)
+         : s == SCR_COL         ? NAV_CATALOGUE
+         : s == SCR_LIB         ? NAV_LIB
+         : s == SCR_VIDS        ? NAV_VIDEOS
+         : s == SCR_SET         ? NAV_SET
+                                : -1;
 }
 static int tab_now(void) { /* the bar's item for the page on screen (a channel's page: Live TV's) */
   extern int detail_is_channel(void);
@@ -905,6 +911,7 @@ static Scr chipScr(int i) {
   return i == NAV_SEARCH                                                                                                ? SCR_SEARCH
          : i == NAV_HOME                                                                                                ? SCR_HOME
          : i == NAV_DISCOVER                                                                                            ? SCR_DISCOVER /* CUSTOM_FORK */
+         : i == NAV_COLLECTIONS                                                                                         ? SCR_COLLECTIONS /* CUSTOM_FORK */
          : i == NAV_MCU                                                                                                 ? SCR_MCU /* CUSTOM_FORK */
          : i == NAV_SHOWS || i == NAV_MOVIES || i == NAV_ANIME || i == NAV_CATALOGUE || i == NAV_LIVE || i == NAV_TRAKT ? SCR_DISC
          : i == NAV_VIDEOS                                                                                              ? SCR_VIDS
@@ -920,37 +927,42 @@ static int chipFocused(int i) {
 } /* the notice holds the highlight while it has it */
 #endif
 static void topnav_layout(void) {
-  float pad = 36, w[NAV_N] = { 0 }, tot = 0;
+  float pad = 34, w[NAV_N] = { 0 }, tot = 0;
+  tabPx = 28;
   liveVis = comesGoes();
   /* the update notice out of the picture: the tabs keep clear of it (a long language, a larger Text size) */
   topNav.noticeW = update_pill_w();
   float side = topNav.noticeW > 0 ? PIC_X - 14 + topNav.noticeW + 16 : 200;
   if (side < 200)
     side = 200;
-  for (int pass = 0; pass < 3; pass++) {
+  for (int pass = 0; pass < 5; pass++) {
     tot = BAR_H;
     w[NAV_SEARCH] = BAR_H;
-    for (int i = NAV_HOME; i <= NAV_LIB; i++) {
+    for (int i = NAV_HOME; i <= NAV_LAST; i++) {
       if (!chipOn(i))
         continue; /* (no word, no gap) */
       w[i] = text_width(chipLabel(i), tabPx, 500, 0) + 2 * pad;
       tot += 8 + w[i];
     }
-    if (tot <= SB_W - 200 - side)
+    if (tot <= SB_W - 150 - side)
       break;
-    if (pad > 24)
-      pad = 24;
+    if (pad > 22)
+      pad = 22;
     else if (tabPx > 24)
       tabPx = 24;
-  } /* a long language: less room round the words first, then smaller words */
+    else if (pad > 16)
+      pad = 16;
+    else if (tabPx > 21)
+      tabPx = 21;
+  } /* a long language or many tabs: gracefully tighten padding/font without crowding edges */
   int rtl = app_rtl();
   float x = SB_W / 2 - tot / 2;
   if (!rtl && x < side)
     x = side;
   else if (rtl && x + tot > SB_W - side)
     x = SB_W - side - tot;
-  for (int k = 0; k <= NAV_LIB; k++) {
-    int i = rtl ? NAV_LIB - k : k; /* mirrored: Search at the right end */
+  for (int k = 0; k <= NAV_LAST; k++) {
+    int i = rtl ? NAV_LAST - k : k; /* mirrored: Search at the right end */
     topNav.chipX[i] = x;
     topNav.chipW[i] = w[i];
     if (chipOn(i))
@@ -965,7 +977,7 @@ void topnav_relayout(void) {
 }
 static void topnav_paint(void) {
   topnav_layout();
-  int fc = topNav.active && topNav.idx >= 0 && topNav.idx <= NAV_LIB && !update_pill_focused() && !profpanel_is_open()
+  int fc = topNav.active && topNav.idx >= 0 && topNav.idx <= NAV_LAST && !update_pill_focused() && !profpanel_is_open()
                ? topNav.idx
                : -1; /* (the profile menu out: its own pill is the focus) */
   if (fc >= 0) {
@@ -1004,7 +1016,7 @@ void topnav_focus(void) {
 #endif
   body_seen();
   topNav.active = 1;
-  if (topNav.idx < 0 || topNav.idx > NAV_LIB || !chipOn(topNav.idx))
+  if (topNav.idx < 0 || topNav.idx > NAV_LAST || !chipOn(topNav.idx))
     topNav.idx = NAV_HOME; /* Settings has no item: up from it lands on Home */
   topnav_paint();
 }
@@ -1067,6 +1079,8 @@ static void topnav_enter_content(void) {
     board_from_bar(); /* a board: its first row (its spotlight) */
   else if (SCR == SCR_DISCOVER)
     discover_from_bar(); /* CUSTOM_FORK */
+  else if (SCR == SCR_COLLECTIONS)
+    collections_tab_from_bar(); /* CUSTOM_FORK */
   else if (SCR == SCR_MCU)
     mcu_prime_from_bar(); /* CUSTOM_FORK */
   else if (SCR == SCR_LIB)
@@ -1096,12 +1110,12 @@ static int topnav_key(int k) {
   } /* past Search: the profiles and the app's own items, out of the left edge */
   if (k == K_LEFT || k == K_RIGHT) {
     int i = topNav.idx + (k == K_RIGHT ? 1 : -1);
-    while (i >= NAV_SEARCH && i <= NAV_LIB && !chipOn(i))
+    while (i >= NAV_SEARCH && i <= NAV_LAST && !chipOn(i))
       i += k == K_RIGHT ? 1 : -1;
     if (i < 0)
       i = 0;
-    if (i > NAV_LIB)
-      i = NAV_LIB;
+    if (i > NAV_LAST)
+      i = NAV_LAST;
     if (i == topNav.idx) {
       nudge_start(&topNav.nudge, k);
       return 1;
@@ -1130,7 +1144,7 @@ static int topnav_key(int k) {
         return 1;
       }
       int c = tab_now(); /* Down from Search: into the page you are on */
-      if (c >= 0 && c <= NAV_LIB)
+      if (c >= 0 && c <= NAV_LAST)
         topNav.idx = c;
     }
     topnav_enter_content();
@@ -1203,9 +1217,11 @@ void app_profile_pic(float x, float y, float D, float r) {
     NvProfile p;
     for (int i = 0; i < prof_count(); i++)
       if (prof_get(i, &p) && p.index == prof_current()) {
+        /* CUSTOM_FORK: Draw avatar directly over transparent background so circular PNG avatars blend cleanly (ZERO green/colored square bleed!) */
+        if (profile_avatar_draw_r(p.avatar, x, y, D, r))
+          return;
         gfx_rrect(x, y, D, D, r, RGB((p.color >> 16) & 255, (p.color >> 8) & 255, p.color & 255));
-        if (!profile_avatar_draw_r(p.avatar, x, y, D, r))
-          initial_draw(p.name, x + D / 2, y + D / 2, D);
+        initial_draw(p.name, x + D / 2, y + D / 2, D);
         return;
       }
   }
@@ -1228,7 +1244,7 @@ void topnav_draw(void) {
     return;
   int rtl = app_rtl();
   if (!signin && pg < 0.3f) {
-    for (int i = 0; i <= NAV_LIB; i++)
+    for (int i = 0; i <= NAV_LAST; i++)
       if (chipOn(i))
         hit_add_nav(topNav.chipX[i], BAR_Y - BAR_H / 2, topNav.chipW[i], BAR_H, chip_focus, chip_act, i, 0);
     hit_add_nav(rtl ? topNav.chipX[NAV_SET] - 34 : topNav.chipX[NAV_SET], BAR_Y - 30, PIC_D + 34, BAR_H, chip_focus,
@@ -1250,11 +1266,11 @@ void topnav_draw(void) {
   float nx = nudge_x(&topNav.nudge), ny = nudge_y(&topNav.nudge);
   if (!signin) {
     /* the page you are on: a dark grey pill */
-    static Tween mk[NAV_LIB + 1];
+    static Tween mk[NAV_LAST + 1];
 #if !SB_PRECISE_POINTER_NAV
-    static Tween em[NAV_LIB + 1];
+    static Tween em[NAV_LAST + 1];
 #endif
-    for (int i = 0; i <= NAV_LIB; i++) {
+    for (int i = 0; i <= NAV_LAST; i++) {
       if (!chipOn(i))
         continue;
 #if SB_PRECISE_POINTER_NAV
@@ -1277,7 +1293,7 @@ void topnav_draw(void) {
 #endif
       gfx_offset_pop();
     }
-    for (int i = 0; i <= NAV_LIB; i++) {
+    for (int i = 0; i <= NAV_LAST; i++) {
       if (!chipOn(i))
         continue;
       float x = topNav.chipX[i], w = topNav.chipW[i];
@@ -1814,7 +1830,7 @@ static void color_back(int t) {
   navf.kind = NAV_BACKZ;
   navf.x = topNav.chipX[t] + topNav.chipW[t] / 2;
   navf.y = BAR_Y;
-  topNav.idx = ci >= 0 && ci <= NAV_LIB && chipOn(ci) ? ci : NAV_HOME;
+  topNav.idx = ci >= 0 && ci <= NAV_LAST && chipOn(ci) ? ci : NAV_HOME;
   app_go(p, NULL, 1);
   topNav.active = 0;
   topnav_paint();
@@ -2198,7 +2214,7 @@ static void ptr_nav_back(void) {
   if (topNav.want >= 0)
     return;
   int c = tab_now();
-  if (c >= NAV_HOME && c <= NAV_LIB && topNav.idx != c) {
+  if (c >= NAV_HOME && c <= NAV_LAST && topNav.idx != c) {
     topNav.idx = c;
     topnav_paint();
   }
@@ -3104,6 +3120,8 @@ static void tick_regular_input_and_page(float dt) {
     app_go(SCR_VIDS, NULL, 1);
   if (SCR == SCR_DISCOVER && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(8))
     app_go(SCR_DISCOVER, NULL, 1); /* CUSTOM_FORK */
+  if (SCR == SCR_COLLECTIONS && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(10))
+    app_go(SCR_COLLECTIONS, NULL, 1); /* CUSTOM_FORK */
   if (SCR == SCR_MCU && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(9))
     app_go(SCR_MCU, NULL, 1); /* CUSTOM_FORK */
   bg_tick(dt);

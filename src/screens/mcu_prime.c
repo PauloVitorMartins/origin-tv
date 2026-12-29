@@ -212,7 +212,7 @@ static void draw_hero_atmosphere(void) {
   /* 1) Pure deep studio cinema canvas */
   gfx_rect(0, 0, SB_W, SB_H, RGB(8, 9, 13));
 
-  /* 2) Full-bleed crossfading Hero Backdrop of the currently focused Marvel title */
+  /* 2) Full-bleed crossfading Hero Backdrop with EXACT 1:1 natural aspect ratio (img_cover_uv, ZERO stretching!) */
   if (M.idx >= 0 && M.idx < M.n) {
     const char *wantBg = M.items[M.idx].background;
     if (wantBg && *wantBg && strcmp(wantBg, M.bgCur) != 0) {
@@ -222,22 +222,29 @@ static void draw_hero_atmosphere(void) {
     }
   }
   float heroH = 620.0f;
+  float boxAsp = SB_W / heroH;
   float k = clampf((float)((app_now() - M.bgSwitch) / 0.48), 0.0f, 1.0f);
-  GLuint curTex = M.bgCur[0] ? img_get_shaped(M.bgCur, 1280, 620, 0, 2) : 0;
+  float curAsp = 0.0f, prevAsp = 0.0f;
+  GLuint curTex = M.bgCur[0] ? img_get(M.bgCur, 1280, 720, &curAsp) : 0;
   if (!curTex)
     k = 0.0f;
   if (k < 1.0f && M.bgPrev[0]) {
-    GLuint prevTex = img_get_shaped(M.bgPrev, 1280, 620, 0, 2);
-    if (prevTex)
-      gfx_image(prevTex, 0, 0, SB_W, heroH, 0, WHITE_A(220), 0, 0, 1, 1);
+    GLuint prevTex = img_get(M.bgPrev, 1280, 720, &prevAsp);
+    if (prevTex && prevAsp > 0.1f) {
+      float u0, v0, u1, v1;
+      img_cover_uv(prevAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
+      gfx_image(prevTex, 0, 0, SB_W, heroH, 0, WHITE_A(222), u0, v0, u1, v1);
+    }
   }
-  if (curTex) {
+  if (curTex && curAsp > 0.1f) {
+    float u0, v0, u1, v1;
+    img_cover_uv(curAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
     float ka = k < 1.0f ? ease_apply(EASE_CSS_EASE, k) : 1.0f;
-    gfx_image(curTex, 0, 0, SB_W, heroH, 0, WHITE_A((int)(220.0f * ka)), 0, 0, 1, 1);
+    gfx_image(curTex, 0, 0, SB_W, heroH, 0, WHITE_A((int)(222.0f * ka)), u0, v0, u1, v1);
   }
   /* Preload next title backdrop softly so browsing feels instantaneous */
   if (curTex && k >= 1.0f && M.idx + 1 < M.n && M.items[M.idx + 1].background[0])
-    img_ahead_shaped(M.items[M.idx + 1].background, 1280, 620, 0, 2);
+    img_prefetch(M.items[M.idx + 1].background, 1280, 720);
 
   /* 3) Apple TV+ / Origin editorial scrim: clear photography on right, effortless legibility on left & bottom */
   gfx_rrect_h(0, 0, SB_W * 0.62f, heroH, 0, RGBA(8, 9, 13, 238), RGBA(8, 9, 13, 0));
