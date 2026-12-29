@@ -127,6 +127,8 @@ static struct {
                      quickly); an episode held: its streams; the film page's Reviews hint */
   Item focusedEp;
   unsigned gen;
+  unsigned seenTraktVer; /* CUSTOM_FORK: auto-refresh watched/next episode when Trakt progress arrives */
+  int traktAutoJumped;
   TmdbWait tw;
   int locDone;
   unsigned tgen;
@@ -234,6 +236,12 @@ static void load_watched(void) {
         cJSON_ArrayForEach(v, videos) {
           int se = (int)js_num(v, "season", 0);
           int ep = (int)js_num(v, "episode", js_num(v, "number", 0));
+          if (se <= 0 || ep <= 0) {
+            const char *vid = js_str(v, "id", "");
+            const char *c1 = strchr(vid, ':');
+            if (c1)
+              sscanf(c1 + 1, "%d:%d", &se, &ep);
+          }
           if (se > 0 && ep > 0 && traktrows_ep_watched(im, se, ep))
             D.watched[i] = 1;
           i++;
@@ -273,11 +281,35 @@ static int ep_watched(const cJSON *v) {
   }
   return 0;
 }
+static int unreleased(const cJSON *v);
 static int watched_now(void) {
   cJSON *it = lib_get(ID());
-  if (!it)
+  if (is_series()) {
+    if (it && lib_series_watched(it, js_arr(D.meta, "videos")))
+      return 1;
+    /* CUSTOM_FORK: reflect Trakt watched state even when local library has no entry */
+    if (D.watched && D.nseasons > 0) {
+      int aired = 0, w = 0;
+      for (int s = 0; s < D.nseasons; s++) {
+        if (D.seasons[s].n <= 0)
+          continue;
+        for (int e = 0; e < D.seasons[s].neps; e++) {
+          if (unreleased(D.seasons[s].eps[e]))
+            continue;
+          aired++;
+          if (ep_watched(D.seasons[s].eps[e]))
+            w++;
+        }
+      }
+      if (aired > 0 && w >= aired)
+        return 1;
+    }
     return 0;
-  return is_series() ? lib_series_watched(it, js_arr(D.meta, "videos")) : lib_movie_watched(it);
+  }
+  if (it && lib_movie_watched(it))
+    return 1;
+  char im[32];
+  return traktrows_available() && imdb_of(im, sizeof im)[0] && traktrows_movie_watched(im);
 }
 static const char *first_unwatched(void) {
   for (int s = 0; s < D.nseasons; s++) {
@@ -364,6 +396,28 @@ static int select_episode(const char *vid, int focus) {
           D.zone = 2;
         return 1;
       }
+  /* CUSTOM_FORK: fallback match by season:episode so Trakt's "tt...:S:E" matches TMDB/Kitsu/other addon episode IDs */
+  int wantSe = 0, wantEp = 0;
+  const char *c1 = vid ? strchr(vid, ':') : NULL;
+  if (c1 && sscanf(c1 + 1, "%d:%d", &wantSe, &wantEp) == 2 && wantSe > 0 && wantEp > 0) {
+    for (int s = 0; s < D.nseasons; s++) {
+      if (D.seasons[s].n != wantSe)
+        continue;
+      for (int e = 0; e < D.seasons[s].neps; e++) {
+        int en = (int)js_num(D.seasons[s].eps[e], "episode", js_num(D.seasons[s].eps[e], "number", 0));
+        if (en == wantEp) {
+          if (s != D.seasonIdx || D.eps != D.seasons[s].eps) {
+            D.seasonIdx = s;
+            build_eps();
+          }
+          D.epIdx = e;
+          if (focus)
+            D.zone = 2;
+          return 1;
+        }
+      }
+    }
+  }
   return 0;
 }
 static int unreleased(const cJSON *v) {
@@ -752,17 +806,36 @@ static int eye_ep(const char **lbl, const char **icon, float *w) {
   return 1;
 }
 /* CUSTOM_FORK: Native glass Trakt modals:
-   - Mode 0 (B_TRAKT): 5-Star Rating (0..5 fillable stars, auto-marks watched on Trakt + locally)
+   - Mode 0 (B_TRAKT): Fluid Half-Star Rating (0.5..5.0 = Trakt 1..10, auto-marks watched on Trakt + locally)
    - Mode 1 (B_LIB):   Trakt Watchlist & Personal Lists + "+ New Trakt list" (creates & adds immediately) */
 enum { TK_MODE_RATE = 0, TK_MODE_LISTS = 1 };
 static struct {
-  int open, mode, idx, stars, busy, listRemove;
+  int open, mode, idx, rating, busy, listRemove; /* rating: 0..10 (half-star steps: 1=0.5 .. 10=5.0) */
   int creating;
   char newName[64];
   Osk osk;
   char imdb[32];
   char type[16];
+  Tween openA, animRating;
+  Tween starPop[5], starGlow[5];
 } TK;
+
+static void tk_sync_star_tweens(int snap) {
+  int activeStar = TK.rating > 0 ? (TK.rating - 1) / 2 : -1;
+  if (snap) {
+    tween_set(&TK.animRating, (float)TK.rating);
+    for (int i = 0; i < 5; i++) {
+      tween_set(&TK.starPop[i], i == activeStar ? 1.16f : 1.0f);
+      tween_set(&TK.starGlow[i], i == activeStar ? 1.0f : 0.0f);
+    }
+  } else {
+    tween_to(&TK.animRating, (float)TK.rating, 0.18f, EASE_OUT);
+    for (int i = 0; i < 5; i++) {
+      tween_to(&TK.starPop[i], i == activeStar ? 1.16f : 1.0f, 0.20f, EASE_OUT);
+      tween_to(&TK.starGlow[i], i == activeStar ? 1.0f : 0.0f, 0.22f, EASE_OUT);
+    }
+  }
+}
 
 static void tk_text(const char *utf8) {
   if (!TK.open || !TK.creating || TK.busy || !utf8 || !*utf8)
@@ -878,8 +951,11 @@ static void trakt_menu_open_mode(int mode) {
   TK.idx = 0;
   TK.busy = 0;
   TK.listRemove = 0;
-  if (TK.stars <= 0 || TK.stars > 5)
-    TK.stars = 4;
+  if (TK.rating <= 0 || TK.rating > 10)
+    TK.rating = 8; /* default 4.0 / 5 */
+  tween_set(&TK.openA, 0.0f);
+  tween_to(&TK.openA, 1.0f, 0.20f, EASE_OUT);
+  tk_sync_star_tweens(1);
   snprintf(TK.imdb, sizeof TK.imdb, "%s", im);
   snprintf(TK.type, sizeof TK.type, "%s", is_series() ? "series" : "movie");
   if (mode == TK_MODE_LISTS)
@@ -899,9 +975,9 @@ static void trakt_submit_rate(void) {
     return;
   TK.busy = 1;
   sound_play(SND_TOGGLE);
-  int st = TK.stars;
+  int rt = TK.rating;
   TK.open = 0;
-  if (st >= 1 && st <= 5) {
+  if (rt >= 1 && rt <= 10) {
     if (!is_series() && !watched_now()) {
       Item it = meta_item();
       cJSON *l = lib_get(ID());
@@ -913,7 +989,7 @@ static void trakt_submit_rate(void) {
         detail_refresh_watched();
       }
     }
-    traktrows_rate(TK.type, TK.imdb, st * 2, on_tk_done, (void *)(intptr_t)3);
+    traktrows_rate(TK.type, TK.imdb, rt, on_tk_done, (void *)(intptr_t)3);
   } else {
     traktrows_rate(TK.type, TK.imdb, 0, on_tk_done, (void *)(intptr_t)4);
   }
@@ -948,15 +1024,18 @@ static void trakt_submit_list_row(int rowIdx) {
   }
 }
 
-static void h_tk_star_foc(int st, int b) {
+static void h_tk_star_foc(int rt, int b) {
   (void)b;
-  if (TK.open && TK.mode == TK_MODE_RATE)
-    TK.stars = st;
+  if (TK.open && TK.mode == TK_MODE_RATE && TK.rating != rt) {
+    TK.rating = rt;
+    tk_sync_star_tweens(0);
+  }
 }
-static void h_tk_star_act(int st, int b) {
+static void h_tk_star_act(int rt, int b) {
   (void)b;
   if (TK.open && TK.mode == TK_MODE_RATE) {
-    TK.stars = st;
+    TK.rating = rt;
+    tk_sync_star_tweens(0);
     trakt_submit_rate();
   }
 }
@@ -1013,10 +1092,12 @@ static int trakt_menu_key(int k) {
   }
   if (TK.mode == TK_MODE_RATE) {
     if (k == K_LEFT) {
-      TK.stars = TK.stars > 0 ? TK.stars - 1 : 5;
+      TK.rating = TK.rating > 0 ? TK.rating - 1 : 10;
+      tk_sync_star_tweens(0);
       sound_focus();
     } else if (k == K_RIGHT) {
-      TK.stars = TK.stars < 5 ? TK.stars + 1 : 0;
+      TK.rating = TK.rating < 10 ? TK.rating + 1 : 0;
+      tk_sync_star_tweens(0);
       sound_focus();
     } else if (k == K_OK) {
       trakt_submit_rate();
@@ -1044,17 +1125,27 @@ static int trakt_menu_key(int k) {
   return 1;
 }
 
-static const char *star_verdict(int st) {
-  switch (st) {
+static const char *star_verdict(int rt) {
+  switch (rt) {
   case 1:
-    return T("Poor");
+    return T("Terrible");
   case 2:
-    return T("Fair");
+    return T("Awful");
   case 3:
-    return T("Good");
+    return T("Very poor");
   case 4:
-    return T("Great");
+    return T("Poor");
   case 5:
+    return T("Average");
+  case 6:
+    return T("Good");
+  case 7:
+    return T("Very good");
+  case 8:
+    return T("Great");
+  case 9:
+    return T("Superb");
+  case 10:
     return T("Masterpiece");
   default:
     return T("Remove rating");
@@ -1098,72 +1189,104 @@ static void trakt_menu_draw(void) {
   }
 
   /* Shared frosted-obsidian glass header for both Rating and Lists modals */
-  float mw = 680, pad = 34, hdrH = 92;
+  float oa = TK.openA.v > 0.01f ? TK.openA.v : 0.01f;
+  float mw = TK.mode == TK_MODE_RATE ? 600.0f : 680.0f;
+  float pad = 32.0f, hdrH = 82.0f;
   float mh;
   int rows = trakt_lists_rows();
   int visRows = rows > 7 ? 7 : rows;
-  float starBoxH = 186, rh = 60, rgap = 10;
+  float rh = 60, rgap = 10;
   if (TK.mode == TK_MODE_RATE) {
-    mh = pad + hdrH + 22 + starBoxH + 34;
+    mh = 352.0f;
   } else {
-    mh = pad + hdrH + 22 + visRows * (rh + rgap) + 50;
+    mh = pad + hdrH + 26 + visRows * (rh + rgap) + 50;
     if (mh > SB_H - 90)
       mh = SB_H - 90;
   }
   float mx = SB_W / 2 - mw / 2, my = SB_H / 2 - mh / 2;
 
-  gfx_rect(0, 0, SB_W, SB_H, BLACK_A(185));
+  gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(185 * oa)));
   hit_shield(0, 0, SB_W, SB_H);
-  gfx_shadow(mx, my + 16, mw, mh, 26, 60, BLACK_A(215));
-  gfx_rrect(mx, my, mw, mh, 26, RGBA(14, 15, 22, 248));
-  gfx_rrect_v(mx, my, mw, 130, 26, WHITE_A(14), WHITE_A(0));
-  gfx_ring(mx, my, mw, mh, 26, 1.5f, WHITE_A(44));
+  gfx_opacity_push(oa);
+  float msc = 0.94f + 0.06f * oa;
+  gfx_scale_push(msc, msc, SB_W / 2, SB_H / 2);
+  gfx_shadow(mx, my + 18, mw, mh, 28, 64, BLACK_A(215));
+  gfx_rrect(mx, my, mw, mh, 28, RGBA(15, 16, 23, 248));
+  gfx_rrect_v(mx, my, mw, 118, 28, WHITE_A(12), WHITE_A(0));
+  gfx_ring(mx, my, mw, mh, 28, 1.0f, WHITE_A(36));
 
   float hx = mx + pad, hy = my + pad;
-  float pw = 58, ph = 86;
+  float pw = 52, ph = 76;
   char pbuf[512];
   const char *purl = sb_poster_of(&D.p.it, pbuf, sizeof pbuf);
   GLuint ptex = purl && *purl ? img_get_shaped(purl, (int)pw, (int)ph, 10, 1) : 0;
-  gfx_rrect(hx, hy, pw, ph, 10, WHITE_A(20));
+  gfx_rrect(hx, hy, pw, ph, 10, WHITE_A(18));
   if (ptex)
     gfx_image(ptex, hx, hy, pw, ph, 0, WHITE_A(255), 0, 0, 1, 1);
-  float tx = hx + pw + 20, tw = mw - pad * 2 - pw - 20;
-  gfx_rrect(tx, hy + 2, 82, 24, 12, RGBA(237, 28, 36, 225));
-  text_draw("TRAKT", tx + 41, hy + 4, 13, 800, WHITE_A(255), 0.9f, 0, ALIGN_CENTER);
-  text_draw(mname(), tx, hy + 32, 28, 700, WHITE_A(252), -0.4f, tw, ALIGN_LEFT);
+  float tx = hx + pw + 18, tw = mw - pad * 2 - pw - 18;
+  gfx_rrect(tx, hy + 1, 76, 22, 11, RGBA(237, 28, 36, 220));
+  text_draw("TRAKT", tx + 38, hy + 3, 12, 800, WHITE_A(255), 0.9f, 0, ALIGN_CENTER);
+  text_draw(mname(), tx, hy + 28, 26, 700, WHITE_A(250), -0.4f, tw, ALIGN_LEFT);
   text_draw(TK.mode == TK_MODE_RATE ? (is_series() ? T("Series") : T("Movie")) : T("Save to your Trakt lists"),
-            tx, hy + 65, 18, 500, WHITE_A(150), 0, tw, ALIGN_LEFT);
+            tx, hy + 59, 17, 500, WHITE_A(140), 0, tw, ALIGN_LEFT);
 
-  float sx = mx + pad, sy = hy + hdrH + 20, sw = mw - pad * 2;
+  float sx = mx + pad, sw = mw - pad * 2;
+  gfx_rect(sx, hy + hdrH + 6, sw, 1, WHITE_A(18));
+  float sy = hy + hdrH + 22;
 
   if (TK.mode == TK_MODE_RATE) {
-    /* Dedicated 5-Star Rating Card */
-    gfx_rrect(sx, sy, sw, starBoxH, 20, RGBA(245, 197, 24, 22));
-    gfx_ring(sx, sy, sw, starBoxH, 20, 2.0f, RGBA(245, 197, 24, 190));
-
-    float starSz = 56, starGap = 26;
+    /* Ultra-clean floating 5-star stage with fluid half-star wipe & spring pop */
+    float starSz = 54.0f, starGap = 24.0f;
     float starsW = 5 * starSz + 4 * starGap;
-    float stx0 = sx + sw / 2 - starsW / 2, sty = sy + 28;
-    for (int i = 1; i <= 5; i++) {
-      float cx = stx0 + (i - 1) * (starSz + starGap);
-      int filled = i <= TK.stars;
-      int active = i == TK.stars;
-      if (active) {
-        gfx_rrect(cx - 12, sty - 12, starSz + 24, starSz + 24, (starSz + 24) / 2, RGBA(245, 197, 24, 48));
-        gfx_scale_push(1.18f, 1.18f, cx + starSz / 2, sty + starSz / 2);
-      } else if (filled) {
-        gfx_scale_push(1.06f, 1.06f, cx + starSz / 2, sty + starSz / 2);
+    float stx0 = sx + sw / 2 - starsW / 2, sty = sy + 14.0f;
+    float ar = TK.animRating.v;
+    for (int i = 0; i < 5; i++) {
+      float cx = stx0 + i * (starSz + starGap);
+      float glow = TK.starGlow[i].v;
+      float pop = TK.starPop[i].v > 0.5f ? TK.starPop[i].v : 1.0f;
+      if (glow > 0.01f) {
+        float gr = starSz + 26.0f;
+        gfx_rrect(cx - 13.0f, sty - 13.0f, gr, gr, gr * 0.5f, RGBA(245, 197, 24, (int)(36.0f * glow)));
       }
-      icon_draw(filled ? "lt_star" : "g_star", cx, sty, starSz, filled ? gold : WHITE_A(115));
-      if (active || filled)
-        gfx_scale_pop();
-      hit_add(cx - 8, sty - 8, starSz + 16, starSz + 16, h_tk_star_foc, h_tk_star_act, i, 0);
+      gfx_scale_push(pop, pop, cx + starSz * 0.5f, sty + starSz * 0.5f);
+      /* Delicate outline base star */
+      icon_draw("g_star", cx, sty, starSz, WHITE_A(68));
+      /* Smoothly animated gold fill (0.0 -> 0.5 -> 1.0) via clip */
+      float fill = clampf((ar - (float)i * 2.0f) * 0.5f, 0.0f, 1.0f);
+      if (fill >= 0.99f) {
+        icon_draw("lt_star", cx, sty, starSz, gold);
+      } else if (fill > 0.01f) {
+        gfx_clip_push(cx, sty - 6.0f, starSz * fill, starSz + 12.0f);
+        icon_draw("lt_star", cx, sty, starSz, gold);
+        gfx_clip_pop();
+      }
+      gfx_scale_pop();
+      /* Left half (i*2 + 1) and right half (i*2 + 2) pointer targets */
+      hit_add(cx - 6.0f, sty - 8.0f, starSz * 0.5f + 6.0f, starSz + 16.0f, h_tk_star_foc, h_tk_star_act, i * 2 + 1, 0);
+      hit_add(cx + starSz * 0.5f, sty - 8.0f, starSz * 0.5f + 6.0f, starSz + 16.0f, h_tk_star_foc, h_tk_star_act,
+              i * 2 + 2, 0);
     }
+
+    /* Crisp score & verdict readout */
     char vline[128];
-    snprintf(vline, sizeof vline, "%d / 5  \xc2\xb7  %s", TK.stars, star_verdict(TK.stars));
-    text_draw(vline, sx + sw / 2, sy + 106, 24, 700, TK.stars > 0 ? gold : WHITE_A(205), 0, sw - 32, ALIGN_CENTER);
-    text_draw(T("Left / Right to fill stars  \xc2\xb7  OK rates & marks as watched"), sx + sw / 2, sy + 144, 16, 500,
-              WHITE_A(185), 0, sw - 28, ALIGN_CENTER);
+    if (TK.rating > 0)
+      snprintf(vline, sizeof vline, "%.1f / 5  \xc2\xb7  %s", (float)TK.rating * 0.5f, star_verdict(TK.rating));
+    else
+      snprintf(vline, sizeof vline, "%s", star_verdict(0));
+    text_draw(vline, sx + sw / 2, sty + starSz + 26.0f, 23, 700, TK.rating > 0 ? gold : WHITE_A(195), 0, sw - 20,
+              ALIGN_CENTER);
+
+    /* Minimal fluid progress track (0..5 in half-star increments) */
+    float barW = 200.0f, barH = 4.0f, barX = sx + sw / 2 - barW / 2, barY = sty + starSz + 66.0f;
+    gfx_rrect(barX, barY, barW, barH, 2.0f, WHITE_A(28));
+    float frac = clampf(ar / 10.0f, 0.0f, 1.0f);
+    if (frac > 0.005f)
+      gfx_rrect(barX, barY, barW * frac, barH, 2.0f, gold);
+
+    text_draw(T("Left / Right in half-star steps  \xc2\xb7  OK rates & marks as watched"), sx + sw / 2, my + mh - 36.0f,
+              15, 500, WHITE_A(130), 0, sw - 16, ALIGN_CENTER);
+    gfx_scale_pop();
+    gfx_opacity_pop();
     return;
   }
 
@@ -1211,6 +1334,8 @@ static void trakt_menu_draw(void) {
   }
   text_draw(T("Left / Right on a list to switch Add or Remove"), sx + sw / 2, my + mh - 36, 16, 500, WHITE_A(145), 0, sw,
             ALIGN_CENTER);
+  gfx_scale_pop();
+  gfx_opacity_pop();
 }
 
 static void btn_act(int kind) {
@@ -1931,11 +2056,15 @@ static void render(void) {
   int snap = app_now() - D.openAt < 3;
   if (is_series()) {
     const char *av = D.p.it.videoId[0] && strcmp(D.p.it.videoId, ID()) ? D.p.it.videoId : NULL;
-    char tkPausedVid[64] = "";
-    if (!av && traktrows_available()) { /* CUSTOM_FORK: jump to Trakt's paused episode if present */
+    char tkVid[64] = "";
+    if (!av && traktrows_available()) { /* CUSTOM_FORK: jump to Trakt's paused episode, or exact next_episode */
       char im[32];
-      if (imdb_of(im, sizeof im)[0] && traktrows_show_paused_video(im, tkPausedVid, sizeof tkPausedVid, NULL))
-        av = tkPausedVid;
+      if (imdb_of(im, sizeof im)[0]) {
+        if (traktrows_show_paused_video(im, tkVid, sizeof tkVid, NULL))
+          av = tkVid;
+        else if (traktrows_show_next_video(im, tkVid, sizeof tkVid))
+          av = tkVid;
+      }
     }
     if (!av) {
       cJSON *lib = lib_get(ID());
@@ -2091,7 +2220,14 @@ static void enter(const void *pp) {
   tween_set(&D.pRingA, 0);
   D.posterSeen = D.logoSeen = 0;
   TK.open = 0; /* CUSTOM_FORK */
+  D.seenTraktVer = traktrows_watched_version();
+  D.traktAutoJumped = 0;
   traktrows_warm_playback(); /* CUSTOM_FORK: ensure Trakt playback & watched episodes are warm */
+  if (traktrows_available() && !strcmp(D.p.it.type, "series")) {
+    char im[32];
+    if (imdb_of(im, sizeof im)[0])
+      traktrows_fetch_show_progress(im); /* CUSTOM_FORK: fetch exact live Trakt watched seasons + next_episode */
+  }
   if (D.p.it.progress > 0.01f && D.p.it.progress < 0.96f && traktrows_available()) {
     /* CUSTOM_FORK: carry exact Trakt CW card timestamp straight to Details & Player */
     const char *v = D.p.it.videoId[0] ? D.p.it.videoId : ID();
@@ -2417,8 +2553,39 @@ static int key_in(int k) {
   return 1;
 }
 static void tick(float dt) {
-  if (TK.open && TK.creating) /* CUSTOM_FORK */
-    osk_tick(&TK.osk, dt);
+  if (TK.open) { /* CUSTOM_FORK: fluid Trakt modal & half-star animations */
+    tween_tick(&TK.openA, dt);
+    tween_tick(&TK.animRating, dt);
+    for (int i = 0; i < 5; i++) {
+      tween_tick(&TK.starPop[i], dt);
+      tween_tick(&TK.starGlow[i], dt);
+    }
+    if (TK.creating)
+      osk_tick(&TK.osk, dt);
+  }
+  /* CUSTOM_FORK: when live Trakt show progress arrives, immediately refresh watched checkmarks, progress bars & focus exact season/episode! */
+  if (D.meta && traktrows_available() && D.seenTraktVer != traktrows_watched_version()) {
+    D.seenTraktVer = traktrows_watched_version();
+    load_watched();
+    make_btns();
+    if (is_series() && !D.traktAutoJumped && D.zone == 0) {
+      char im[32], tkVid[64] = "";
+      const char *av = NULL;
+      if (imdb_of(im, sizeof im)[0]) {
+        if (traktrows_show_paused_video(im, tkVid, sizeof tkVid, NULL))
+          av = tkVid;
+        else if (traktrows_show_next_video(im, tkVid, sizeof tkVid))
+          av = tkVid;
+      }
+      if (!av)
+        av = first_unwatched();
+      if (av && select_episode(av, 0)) {
+        D.traktAutoJumped = 1;
+        tween_set(&D.epsX, -(D.epIdx > 1 ? D.epIdx - 1 : 0) * EP_W);
+        paint();
+      }
+    }
+  }
   if (live_page()) {
     Item it;
     if (!player_open() && board_live_moved(ID(), &it)) { /* back from Channel + / -: the page of the channel left on */

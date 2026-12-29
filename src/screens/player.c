@@ -1353,8 +1353,11 @@ static void mark_watched(int completed) {
   if (P.isTrailer || P.marked || P.downloadKey || live_channel() || getenv("SB_PLAY_NOSAVE") || clip_suspect())
     return;
   P.marked = 1;
-  if (completed && (episodic() || !strcmp(P.type, "movie")))
+  if (completed && (episodic() || !strcmp(P.type, "movie"))) {
     history_completed(P.id, episodic(), P.season, P.episode);
+    if (episodic())
+      traktrows_mark_ep_watched_local(P.id, P.season, P.episode, 1); /* CUSTOM_FORK */
+  }
   Item it = lib_item();
   mark_watched_of(&it, P.vid, P.videos, episodic());
 }

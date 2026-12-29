@@ -48,12 +48,15 @@ typedef struct {
   char imdb[24];
   unsigned *eps; /* (season << 16) | ep */
   int neps;
+  char nextVid[48]; /* exact "tt...:S:E" from /shows/{imdb}/progress/watched */
 } TraktWatchedShow;
 
+#define MAX_WATCHED_MOVIES 1024
 static TraktUserList userLists[MAX_CUSTOM_LISTS];
 static int nUserLists;
 static int listsLoaded, listsLoading;
 static unsigned listsVersion = 1;
+static unsigned watchedVersion = 1;
 static char hiddenImdb[MAX_HIDDEN_SHOWS][24];
 static int nHiddenShows;
 static int hiddenLoaded, hiddenLoading;
@@ -63,17 +66,21 @@ static int seedsLoaded, seedsPending;
 static unsigned traktGen = 1;
 static void (*listsCb)(void);
 
-/* Shared in-memory caches for /sync/watched/shows?extended=full and /sync/playback */
+/* Shared in-memory caches for /sync/watched/shows?extended=full, /sync/watched/movies and /sync/playback */
 static DatedItem *watchedCache;
 static int nWatchedCache;
 static double watchedCacheAt;
 static unsigned watchedCacheGen;
 static TraktWatchedShow *wsList;
-static int nWsList;
+static int nWsList, capWsList;
+static char watchedMovies[MAX_WATCHED_MOVIES][24];
+static int nWatchedMovies;
+static int watchedMoviesLoaded;
 static TraktPlayback pbCache[MAX_PB_CACHE];
 static int nPbCache;
 static double pbWarmAt;
 static int pbWarming;
+static char showProgInflight[24];
 
 static double iso_to_epoch_ms(const char *s) {
   if (!s || !*s)
@@ -96,6 +103,27 @@ static void ws_list_clear(void) {
   free(wsList);
   wsList = NULL;
   nWsList = 0;
+  capWsList = 0;
+}
+
+static TraktWatchedShow *ws_find_or_add(const char *imdb) {
+  if (!imdb || !*imdb)
+    return NULL;
+  for (int i = 0; i < nWsList; i++)
+    if (!strcmp(wsList[i].imdb, imdb))
+      return &wsList[i];
+  if (nWsList >= capWsList) {
+    int nc = capWsList ? capWsList * 2 : 64;
+    TraktWatchedShow *nw = realloc(wsList, (size_t)nc * sizeof *nw);
+    if (!nw)
+      return NULL;
+    wsList = nw;
+    capWsList = nc;
+  }
+  TraktWatchedShow *s = &wsList[nWsList++];
+  memset(s, 0, sizeof *s);
+  snprintf(s->imdb, sizeof s->imdb, "%s", imdb);
+  return s;
 }
 
 static int trakt_auth(char *token, size_t tcap, char *client, size_t ccap) {
@@ -130,12 +158,17 @@ unsigned traktrows_lists_version(void) {
   return listsVersion;
 }
 
+unsigned traktrows_watched_version(void) {
+  return watchedVersion;
+}
+
 void traktrows_forget(void) {
   traktGen++;
   nUserLists = 0;
   listsLoaded = 0;
   listsLoading = 0;
   listsVersion++;
+  watchedVersion++;
   nHiddenShows = 0;
   hiddenLoaded = 0;
   hiddenLoading = 0;
@@ -150,9 +183,12 @@ void traktrows_forget(void) {
   watchedCacheAt = 0;
   watchedCacheGen = 0;
   ws_list_clear();
+  nWatchedMovies = 0;
+  watchedMoviesLoaded = 0;
   nPbCache = 0;
   pbWarmAt = 0;
   pbWarming = 0;
+  showProgInflight[0] = 0;
 }
 
 static int is_hidden_show(const char *imdb) {
@@ -666,9 +702,20 @@ static void parse_watched_shows_into_cache(const cJSON *arr, unsigned gen, Trakt
     }
   }
   if (nws) {
+    /* Preserve any per-show nextVid fetched via /shows/{imdb}/progress/watched */
+    for (int i = 0; i < nW; i++) {
+      for (int j = 0; j < nWsList; j++) {
+        if (!strcmp(wsList[j].imdb, nws[i].imdb) && wsList[j].nextVid[0]) {
+          snprintf(nws[i].nextVid, sizeof nws[0].nextVid, "%s", wsList[j].nextVid);
+          break;
+        }
+      }
+    }
     ws_list_clear();
     wsList = nws;
     nWsList = nW;
+    capWsList = totalShows;
+    watchedVersion++;
   }
   if (fresh) {
     if (nFresh > 1)
@@ -703,6 +750,7 @@ static void on_watched_shows_resp(int st, const unsigned char *body, size_t len,
 }
 
 static void parse_playback_into_cache(const cJSON *arr, TraktReq *r) {
+  int any = 0;
   const cJSON *entry;
   cJSON_ArrayForEach(entry, arr) {
     Item it;
@@ -713,12 +761,15 @@ static void parse_playback_into_cache(const cJSON *arr, TraktReq *r) {
     double prog = js_num(entry, "progress", 0);
     if (prog > 0.5 && prog < 98.0) {
       pb_cache_upsert(it.id, it.type, it.videoId[0] ? it.videoId : it.id, (float)prog, iso_to_epoch_ms(ts));
+      any = 1;
     }
     if (!strcmp(it.type, "series") && is_hidden_show(it.id))
       continue;
     if (r)
       add_merged(r, &it, ts);
   }
+  if (any)
+    watchedVersion++;
 }
 
 static void on_playback_step1(int st, const unsigned char *body, size_t len, void *ud) {
@@ -1083,6 +1134,10 @@ void traktrows_rate(const char *type, const char *imdb, int rating, void (*cb)(i
     char hbody[256];
     snprintf(hbody, sizeof hbody, "{\"%s\":[{\"ids\":{\"imdb\":\"%s\"}}]}", arrKey, imdb);
     trakt_post_action(TRAKT_API "/sync/history", hbody, NULL, NULL);
+    if ((!type || strcmp(type, "series") != 0) && !traktrows_movie_watched(imdb) && nWatchedMovies < MAX_WATCHED_MOVIES) {
+      snprintf(watchedMovies[nWatchedMovies++], sizeof watchedMovies[0], "%s", imdb);
+      watchedVersion++;
+    }
   } else {
     snprintf(body, sizeof body, "{\"%s\":[{\"ids\":{\"imdb\":\"%s\"}}]}", arrKey, imdb);
     trakt_post_action(TRAKT_API "/sync/ratings/remove", body, cb, ud);
@@ -1221,6 +1276,28 @@ static void on_warm_ws(int st, const unsigned char *body, size_t len, void *ud) 
   net_json_free(arr);
 }
 
+static void on_warm_wm(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != traktGen || st != 200 || !body)
+    return;
+  cJSON *arr = net_json(body);
+  if (cJSON_IsArray(arr)) {
+    nWatchedMovies = 0;
+    const cJSON *entry;
+    cJSON_ArrayForEach(entry, arr) {
+      if (nWatchedMovies >= MAX_WATCHED_MOVIES)
+        break;
+      const char *imdb = js_str(js_obj(js_obj(entry, "movie"), "ids"), "imdb", "");
+      if (*imdb)
+        snprintf(watchedMovies[nWatchedMovies++], sizeof watchedMovies[0], "%s", imdb);
+    }
+    watchedMoviesLoaded = 1;
+    watchedVersion++;
+  }
+  net_json_free(arr);
+}
+
 void traktrows_warm_playback(void) {
   char tok[512], cid[128], hdr[768];
   if (!trakt_auth(tok, sizeof tok, cid, sizeof cid))
@@ -1235,6 +1312,148 @@ void traktrows_warm_playback(void) {
     pbWarming = 0;
   if (!watched_cache_valid(traktGen))
     net_get_hdr(TRAKT_API "/sync/watched/shows?extended=full", hdr, on_warm_ws, (void *)(uintptr_t)traktGen);
+  if (!watchedMoviesLoaded)
+    net_get_hdr(TRAKT_API "/sync/watched/movies", hdr, on_warm_wm, (void *)(uintptr_t)traktGen);
+}
+
+typedef struct {
+  unsigned gen;
+  char imdb[24];
+} ShowProgReq;
+
+static void on_show_progress(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  ShowProgReq *req = (ShowProgReq *)ud;
+  if (!strcmp(showProgInflight, req->imdb))
+    showProgInflight[0] = 0;
+  if (req->gen != traktGen || st != 200 || !body) {
+    free(req);
+    return;
+  }
+  cJSON *obj = net_json(body);
+  if (cJSON_IsObject(obj)) {
+    const cJSON *seasons = js_arr(obj, "seasons"), *s;
+    int epCount = 0;
+    cJSON_ArrayForEach(s, seasons) {
+      int sn = (int)js_num(s, "number", 0);
+      if (sn <= 0)
+        continue;
+      const cJSON *el = js_arr(s, "episodes"), *e;
+      cJSON_ArrayForEach(e, el) {
+        if (js_bool(e, "completed", 0))
+          epCount++;
+      }
+    }
+    TraktWatchedShow *ws = ws_find_or_add(req->imdb);
+    if (ws) {
+      unsigned *eps = epCount > 0 ? malloc((size_t)epCount * sizeof *eps) : NULL;
+      int ei = 0;
+      if (eps) {
+        cJSON_ArrayForEach(s, seasons) {
+          int sn = (int)js_num(s, "number", 0);
+          if (sn <= 0)
+            continue;
+          const cJSON *el = js_arr(s, "episodes"), *e;
+          cJSON_ArrayForEach(e, el) {
+            if (js_bool(e, "completed", 0)) {
+              int en = (int)js_num(e, "number", 0);
+              if (en > 0 && ei < epCount)
+                eps[ei++] = ((unsigned)(sn & 0xffff) << 16) | (unsigned)(en & 0xffff);
+            }
+          }
+        }
+        free(ws->eps);
+        ws->eps = eps;
+        ws->neps = ei;
+      } else if (epCount == 0) {
+        free(ws->eps);
+        ws->eps = NULL;
+        ws->neps = 0;
+      }
+      const cJSON *nx = js_obj(obj, "next_episode");
+      if (nx) {
+        int nse = (int)js_num(nx, "season", 0);
+        int nep = (int)js_num(nx, "number", 0);
+        if (nse > 0 && nep > 0)
+          snprintf(ws->nextVid, sizeof ws->nextVid, "%s:%d:%d", req->imdb, nse, nep);
+      } else {
+        ws->nextVid[0] = 0;
+      }
+      watchedVersion++;
+    }
+  }
+  net_json_free(obj);
+  free(req);
+}
+
+/* Fetch exact live watched episodes & next_episode for a single show from Trakt (~2 KB JSON!) */
+void traktrows_fetch_show_progress(const char *imdb) {
+  char tok[512], cid[128], hdr[768], url[256];
+  if (!imdb || strncmp(imdb, "tt", 2) != 0 || !trakt_auth(tok, sizeof tok, cid, sizeof cid))
+    return;
+  if (!strcmp(showProgInflight, imdb))
+    return;
+  ShowProgReq *req = calloc(1, sizeof *req);
+  if (!req)
+    return;
+  req->gen = traktGen;
+  snprintf(req->imdb, sizeof req->imdb, "%s", imdb);
+  snprintf(showProgInflight, sizeof showProgInflight, "%s", imdb);
+  trakt_hdr(hdr, sizeof hdr, tok, cid);
+  snprintf(url, sizeof url, TRAKT_API "/shows/%s/progress/watched?hidden=false&specials=false&count_specials=false", imdb);
+  if (!net_get_hdr(url, hdr, on_show_progress, req)) {
+    showProgInflight[0] = 0;
+    free(req);
+  }
+}
+
+int traktrows_show_next_video(const char *imdb, char *outVid, size_t cap) {
+  if (!imdb || !*imdb)
+    return 0;
+  for (int i = 0; i < nWsList; i++) {
+    if (!strcmp(wsList[i].imdb, imdb) && wsList[i].nextVid[0]) {
+      if (outVid && cap)
+        snprintf(outVid, cap, "%s", wsList[i].nextVid);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int traktrows_movie_watched(const char *imdb) {
+  if (!imdb || !*imdb)
+    return 0;
+  for (int i = 0; i < nWatchedMovies; i++)
+    if (!strcmp(watchedMovies[i], imdb))
+      return 1;
+  return 0;
+}
+
+void traktrows_mark_ep_watched_local(const char *imdb, int season, int episode, int watched) {
+  if (!imdb || !*imdb || season <= 0 || episode <= 0)
+    return;
+  unsigned key = ((unsigned)(season & 0xffff) << 16) | (unsigned)(episode & 0xffff);
+  TraktWatchedShow *ws = ws_find_or_add(imdb);
+  if (!ws)
+    return;
+  int found = -1;
+  for (int i = 0; i < ws->neps; i++)
+    if (ws->eps[i] == key) {
+      found = i;
+      break;
+    }
+  if (watched && found < 0) {
+    unsigned *ne = realloc(ws->eps, (size_t)(ws->neps + 1) * sizeof *ne);
+    if (ne) {
+      ws->eps = ne;
+      ws->eps[ws->neps++] = key;
+      watchedVersion++;
+    }
+  } else if (!watched && found >= 0) {
+    ws->eps[found] = ws->eps[ws->neps - 1];
+    ws->neps--;
+    watchedVersion++;
+  }
 }
 
 void traktrows_remember_playback(const char *imdb, const char *type, const char *videoId, float progressPct, int forceFresh) {
