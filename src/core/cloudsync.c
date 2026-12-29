@@ -29,9 +29,27 @@ static struct {
   Uint32 lastPull, lastPush, dirtyAt;
   unsigned lastSerial;
   int lastProf;
+  unsigned long long lastPushHash[SP_MAX + 2]; /* CUSTOM_FORK: skip identical PUTs to Cloudflare D1 */
   void (*pairCb)(int ok, const char *msg);
   char status[128];
 } CS;
+
+static unsigned long long fnv1a_64(const char *s) {
+  unsigned long long h = 14695981039346656037ULL;
+  if (!s)
+    return h;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    h ^= (unsigned long long)(*p);
+    h *= 1099511628211ULL;
+  }
+  return h ? h : 1ULL;
+}
+
+static int grant_is_trakt(const cJSON *wh) {
+  if (!cJSON_IsObject(wh))
+    return 0;
+  return !strcmp(js_str(wh, "service", ""), "trakt") && *js_str(wh, "token", "") != 0;
+}
 
 static void trim_url(char *dst, size_t cap, const char *src) {
   snprintf(dst, cap, "%s", src ? src : "");
@@ -42,6 +60,48 @@ static void trim_url(char *dst, size_t cap, const char *src) {
 
 int cloudsync_connected(void) {
   return *store_get("cloudSyncUrl", "") != 0 && *store_get("cloudSyncToken", "") != 0;
+}
+
+void cloudsync_base_url(char *out, size_t cap) {
+  if (!out || !cap)
+    return;
+  const char *saved = store_get("cloudSyncUrl", "");
+  trim_url(out, cap, *saved ? saved : CS_DEFAULT_URL);
+}
+
+static void on_meta_push_done(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)body;
+  (void)len;
+  (void)ud;
+  if (status >= 200 && status < 300)
+    snprintf(CS.status, sizeof CS.status, "Synced (%d profiles)", sp_count());
+}
+
+void cloudsync_push_profile_meta(int profileId, const char *name, unsigned color, const char *avatar, const char *pinPlain) {
+  if (!cloudsync_connected() || acct_is_nuvio() || profileId < 1 || profileId > SP_MAX)
+    return;
+  cJSON *obj = cJSON_CreateObject();
+  if (!obj)
+    return;
+  if (name && *name)
+    cJSON_AddStringToObject(obj, "name", name);
+  char colHex[12];
+  snprintf(colHex, sizeof colHex, "#%06X", color & 0xFFFFFFu);
+  cJSON_AddStringToObject(obj, "color", colHex);
+  cJSON_AddStringToObject(obj, "avatar", avatar ? avatar : "");
+  if (pinPlain != NULL)
+    cJSON_AddStringToObject(obj, "pin", pinPlain);
+  char *json = cJSON_PrintUnformatted(obj);
+  cJSON_Delete(obj);
+  if (!json)
+    return;
+  char base[320], url[420], hdr[384];
+  cloudsync_base_url(base, sizeof base);
+  snprintf(url, sizeof url, "%s/api/profile/%d/meta", base, profileId);
+  snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\nContent-Type: application/json",
+           store_get("cloudSyncToken", ""));
+  net_send("PUT", url, hdr, json, strlen(json), 15000, on_meta_push_done, NULL);
+  free(json);
 }
 
 const char *cloudsync_status_text(void) {
@@ -160,10 +220,15 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     return;
 
   int changed = 0;
+  const cJSON *wh = cJSON_GetObjectItemCaseSensitive(st, "watchHistoryGrant");
+  int usesTrakt = wh ? grant_is_trakt(wh) : grant_is_trakt(store_node("watchHistoryGrant"));
   const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows",      "catalogueRows",
                              "recsDismissed", "recsDismissedTT", "trackMem",      "recentSearches",
                              "profileAddons" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
+    /* CUSTOM_FORK: When Trakt is connected, Trakt is the Master for history & Continue Watching (skip lib/cwDismissed) */
+    if (usesTrakt && (i == 0 || i == 1))
+      continue;
     const cJSON *node = cJSON_GetObjectItemCaseSensitive(st, syncKeys[i]);
     if (node && !cJSON_IsNull(node)) {
       store_set_node(syncKeys[i], cJSON_Duplicate(node, 1));
@@ -176,7 +241,6 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     }
   }
   /* Sync per-profile Trakt/Simkl OAuth grant (connect OR disconnect across all TVs!) */
-  const cJSON *wh = cJSON_GetObjectItemCaseSensitive(st, "watchHistoryGrant");
   if (wh) {
     if (cJSON_IsNull(wh)) {
       if (store_node("watchHistoryGrant")) {
@@ -204,6 +268,8 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     store_set(tsKey, tsBuf);
     lib_invalidate();
     traktrows_forget();
+    if (traktrows_available())
+      traktrows_sync_now();
     board_addons_changed();
     board_hero_changed();
     board_invalidate_all();
@@ -302,12 +368,15 @@ static void push_profile(int profileId, int force) {
   cJSON *payload = cJSON_CreateObject();
   if (!payload)
     return;
-  double nowSec = (double)time(NULL);
-  cJSON_AddNumberToObject(payload, "updatedAt", nowSec);
+  cJSON *wh = store_node("watchHistoryGrant");
+  int usesTrakt = grant_is_trakt(wh);
   const char *syncKeys[] = { "lib",           "cwDismissed",     "homeRows",      "catalogueRows",
                              "recsDismissed", "recsDismissedTT", "trackMem",      "recentSearches",
                              "profileAddons" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
+    /* CUSTOM_FORK: Trakt-connected profiles do NOT upload lib/cwDismissed to Cloudflare D1 (Trakt is Master!) */
+    if (usesTrakt && (i == 0 || i == 1))
+      continue;
     cJSON *node = store_node(syncKeys[i]);
     if (node)
       cJSON_AddItemToObject(payload, syncKeys[i], cJSON_Duplicate(node, 1));
@@ -316,7 +385,6 @@ static void push_profile(int profileId, int force) {
     else if (i == 8)
       cJSON_AddItemToObject(payload, "profileAddons", cJSON_CreateArray());
   }
-  cJSON *wh = store_node("watchHistoryGrant");
   if (wh)
     cJSON_AddItemToObject(payload, "watchHistoryGrant", cJSON_Duplicate(wh, 1));
   else
@@ -368,10 +436,24 @@ static void push_profile(int profileId, int force) {
     }
     cJSON_AddItemToObject(payload, "prefs", prefs);
   }
+  /* CUSTOM_FORK: Compute FNV-1a hash of config payload (without updatedAt); skip PUT if nothing actually changed! */
+  char *hashJson = cJSON_PrintUnformatted(payload);
+  unsigned long long h = hashJson ? fnv1a_64(hashJson) : 0;
+  free(hashJson);
+  if (profileId >= 1 && profileId <= SP_MAX && h != 0 && CS.lastPushHash[profileId] == h) {
+    cJSON_Delete(payload);
+    return;
+  }
+
+  double nowSec = (double)time(NULL);
+  cJSON_AddNumberToObject(payload, "updatedAt", nowSec);
   char *json = cJSON_PrintUnformatted(payload);
   cJSON_Delete(payload);
   if (!json)
     return;
+
+  if (profileId >= 1 && profileId <= SP_MAX && h != 0)
+    CS.lastPushHash[profileId] = h;
 
   char tsKey[32], tsBuf[32];
   snprintf(tsKey, sizeof tsKey, "csProfTs_%d", profileId);

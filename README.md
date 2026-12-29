@@ -7,9 +7,9 @@
 Fork personalizado do [betterstremio/origin](https://github.com/betterstremio/origin) focado em **Android TV / Google TV** (instalável lado a lado com o Origin oficial — package `io.github.paulovitormartins.origin`), com:
 - **Identidade Visual CinePaulo (Preto & Branco)** — monograma geométrico **CP**, animação de entrada fluida em 60 fps e tela de perfis personalizada.
 - **Imagens em Alta Qualidade (RGBA 32-bit sem compressão)** por padrão (pôsteres, prévias e avatares sem artefatos ETC1/ETC2).
-- **Tela inicial de Perfis estilo Netflix** + **Cloud Sync privado na Cloudflare** (sincroniza perfis, avatares personalizados, PINs, tema sazonal, histórico/biblioteca, addons ligados/desligados, abas, preferências e login do Trakt por perfil entre todas as TVs).
+- **Tela inicial de Perfis estilo Netflix** + **Editor de Perfis & Galeria com 3.300+ Avatares direto na TV** (`★ Meus Avatares` do seu GitHub + packs da comunidade Netflix, Disney+, Prime Video, Séries & Filmes, Crunchyroll, Xbox, PlayStation e Pop Culture) com sincronia bidirecional **TV ↔ Cloudflare D1** entre todas as TVs.
 - **Aba Descobrir (`Discover`)** no estilo Stremio Origin (filtros dinâmicos de **Tipo**, **Catálogo** e **Gênero** em todos os addons + grade 6 colunas com paginação infinita).
-- **Aba Trakt dedicada por perfil** (aparece automaticamente no menu superior quando o perfil tem Trakt conectado: *Continuar assistindo*, *Próximos episódios*, *Watchlist*, *Histórico*, *Recomendados* e *Listas Pessoais*) + desconexão automática do Trakt legado da conta Stremio para evitar conflitos.
+- **Trakt como Mestre por perfil em tempo real** (`/sync/last_activities` ultraleve a cada 75s + Continuar Assistindo unificado na Home/Séries/Filmes, Watch Next, Recomendações, *Porque você assistiu*, Histórico, Avaliações em meia estrela por episódio/temporada/série/filme e Listas Pessoais na aba Minha Lista) + desconexão automática do Trakt legado da conta Stremio para evitar conflitos.
 - **Temas sazonais vetoriais em 60 fps** (*Ano Novo*, *Natal*, *Halloween* e *Automático por data*).
 - **100% traduzido para Português (Brasil)** + auto-atualização direta pelas [Releases do CinePaulo](https://github.com/PauloVitorMartins/origin-tv/releases) e monitor de novas versões do [Origin original](https://github.com/betterstremio/origin/releases).
 

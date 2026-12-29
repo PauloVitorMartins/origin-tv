@@ -3110,6 +3110,8 @@ void app_tick(float dt) {
   sync_tick();
   themes_tick(dt); /* CUSTOM_FORK */
   cloudsync_tick(); /* CUSTOM_FORK */
+  if (app_splash_done && !player_open())
+    traktrows_tick(); /* CUSTOM_FORK: lightweight /sync/last_activities real-time sync */
   partyapp_tick();
   recs_tick();
   anilist_tick();

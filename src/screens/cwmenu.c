@@ -119,7 +119,7 @@ static void drop(int a) {
 }
 static void toggle_watched(const Item *held, const cJSON *m) {
   Item it = *held;
-  int was = lib_is_marked_watched(&it) || traktrows_item_ep_watched(&it);
+  int was = traktrows_effective_ep_watched(&it, lib_is_marked_watched(&it));
   int next = !was;
   cJSON *l = lib_get(it.id);
   if (!l)
@@ -502,13 +502,17 @@ static void act(int a) {
     menu_close();
     app_play_from_start(&it);
     break;
-  case A_REMOVE_CW:
+  case A_REMOVE_CW: {
     menu_close();
-    if (lib_cw_remove(it.id)) {
+    int removed = lib_cw_remove(it.id);
+    if (traktrows_available() && sb_is_imdb(it.id))
+      removed |= traktrows_cw_remove(&it); /* CUSTOM_FORK: DELETE playback or hide show on Trakt */
+    if (removed) {
       sound_play(SND_TOGGLE);
       app_refresh_boards();
     }
     break;
+  }
   case A_DETAILS: {
     menu_close();
     if (it.video == VID_CHANNEL) { /* its page of videos (a card of Continue Watching would play the last one) */
@@ -539,7 +543,7 @@ static void act(int a) {
       menu_close();
       break; /* cannot wait for the episodes: leave the watched state and feedback alone */
     }
-    int was = lib_is_marked_watched(&it) || traktrows_item_ep_watched(&it);
+    int was = traktrows_effective_ep_watched(&it, lib_is_marked_watched(&it));
     sound_play(SND_TOGGLE);
     if (was)
       fx_start(4, "eyeOff", T("Marked as unwatched"));
@@ -846,7 +850,7 @@ void cwmenu_show(const Item *it) {
   int canMark = !it->airs && it->video != VID_CHANNEL &&
                 ((!plays && strcmp(it->type, "series")) || strchr(it->videoId, ':'));
   if (canMark) {
-    int w = lib_is_marked_watched(it) || traktrows_item_ep_watched(it);
+    int w = traktrows_effective_ep_watched(it, lib_is_marked_watched(it));
     add(A_WATCHED, w ? "eyeOff" : "eye", T(w ? "Mark as unwatched" : "Mark as watched"));
   }
   if (trailer_available(sb_meta_cached(it->type, it->id), it->id))

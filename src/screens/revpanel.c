@@ -216,11 +216,10 @@ static void ago(int days, char *out, size_t cap) {
 }
 /* ---- the options: what the card menu offers, here as round buttons ---- */
 static int ep_watched(void) {
-  if (lib_is_marked_watched(&R.it))
-    return 1;
+  int loc = lib_is_marked_watched(&R.it);
   if (is_ep() && R.season > 0 && R.episode > 0)
-    return traktrows_ep_watched(R.it.id, R.season, R.episode);
-  return traktrows_item_ep_watched(&R.it);
+    return traktrows_effective_ep_num_watched(R.it.id, R.season, R.episode, loc);
+  return traktrows_effective_ep_watched(&R.it, loc);
 }
 static void opt_label(int kind, char *out, size_t cap, const char **icon) {
   switch (kind) {

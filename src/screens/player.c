@@ -1431,7 +1431,7 @@ static int trakt_resume_preferred(float *outPct) {
   const cJSON *st = js_obj(l, "state");
   int hasLocal = st && !strcmp(js_str(st, "video_id", ""), P.vid) && js_num(st, "timeOffset", 0) > 5000;
   double locTs = hasLocal ? lib_last_watched_ms(st) : 0;
-  if (!hasLocal || (tkTs > 0 && tkTs > locTs)) {
+  if (!hasLocal || (tkTs > 0 && tkTs >= locTs - 5000.0)) {
     if (outPct)
       *outPct = pct;
     return 1;
@@ -9266,6 +9266,8 @@ static void close_player(int goNext, int goSim) {
     streams_invalidate_cache();
   }
   save_progress(1);
+  if (traktrows_available())
+    traktrows_sync_now(); /* CUSTOM_FORK: sync playback & watched immediately on player exit */
   video_pause();
   /* the title's own picture fades back over the paused frame, the video goes, then the cover fades onto the app */
   closeAt =

@@ -645,7 +645,7 @@ void card_trakt_star_badge(float x, float y, float w, int rt, int shiftDown) {
 void card_poster_badges(const Item *it, float x, float y, float w, int hasEp, float alpha) {
   if (!it || alpha <= 0.005f)
     return;
-  int watched = lib_item_watched(it) || traktrows_item_watched(it);
+  int watched = traktrows_effective_item_watched(it, lib_item_watched(it));
   int inLib = SCR != SCR_LIB && lib_has(it->id);
   int tkRt = traktrows_available()
                  ? traktrows_rating_of(it->id, !strcmp(it->type, "series") ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0)
@@ -799,7 +799,7 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
   /* on a poster: watched, a disc with a check, always in the top corner; saved to the Library (not on the Library's own
      page) a disc of the same make with a bookmark, beside it: the accent lit from above, a fine light edge, a soft
      shadow, the marks in the accent's own contrast colour */
-  int watched = !wide && (lib_item_watched(it) || traktrows_item_watched(it)),
+  int watched = !wide && traktrows_effective_item_watched(it, lib_item_watched(it)),
       inLib = !wide && SCR != SCR_LIB && lib_has(it->id), rtl = app_rtl();
   float bx = rtl ? x + 12 : x + w - 12 - 42, by = y + 12;
   if (inLib) {

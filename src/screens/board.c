@@ -137,7 +137,7 @@ typedef struct {
   int dtype; /* what a Discover-kind board holds: 0 everything (phones), 1 Shows, 2 Movies, 3 Catalogue, 4 Anime */
   Row rows[MAXROWS];
   int n, rowIdx, built, winRow;
-  unsigned gen, libVer, animeLibVer, kindsSeen;
+  unsigned gen, libVer, animeLibVer, kindsSeen, traktVer; /* CUSTOM_FORK: traktVer refreshes CW on Trakt sync */
   int cwStale;
   int errOn; /* the focus is on the offline card's Try again */
   double retryAt; /* when Try again was last pressed (the card says so for a few seconds) */
@@ -590,7 +590,9 @@ static void board_cw_fill(Board *b, Row *r, int kind) {
   ItemList cw;
   int noAnime = b->kind != 0 && kind != LIB_CW_ANIME && app_anime_on();
   b->cwStale = 0; /* a lookup may schedule another pass */
-  lib_cw_items_k(&cw, kind | LIB_CW_UPCOMING | (noAnime ? LIB_CW_NO_ANIME : 0));
+  /* CUSTOM_FORK: Unified Trakt Continue Watching on Home, Shows & Movies when Trakt is connected */
+  if (!(traktrows_available() && kind != LIB_CW_ANIME && traktrows_cw_items(&cw, kind)))
+    lib_cw_items_k(&cw, kind | LIB_CW_UPCOMING | (noAnime ? LIB_CW_NO_ANIME : 0));
   int col = cw.n && r->items.n && !strcmp(cw.items[0].id, r->items.items[0].id) ? r->col : 0;
   if (col > 0 && col < r->items.n) /* (an episode that airs moves its card: the focus stays on its own) */
     for (int i = 0; i < cw.n; i++)
@@ -3706,9 +3708,11 @@ static void board_tick(float dt) {
   if ((b->kind == 0 && b->recsVer != recs_version()) || kind_stale(b)) {
     b->recsVer = recs_version();
     board_rebuild(); /* (a tab's page just became ready, or changed: the rows swap in place, the focus row kept) */
-  } else if (b->cwStale || (b->kind == 0 && b->libVer != lib_version())) {
+  } else if (b->cwStale || (b->kind == 0 && b->libVer != lib_version()) ||
+             b->traktVer != traktrows_watched_version()) {
     if (b->kind == 0)
       b->libVer = lib_version();
+    b->traktVer = traktrows_watched_version();
     Row *cw = board_cw_find(b), *fr = b->rowIdx < b->n ? &b->rows[b->rowIdx] : NULL;
     board_cw_refresh(b);
     if (b->kind == 0)
@@ -5365,9 +5369,11 @@ void board_ph_tick(int kind, int r0, int r1, float dt) {
     b->libVer = lib_version();
     load_catalog_rows(b, 1, b->n > 0);
   }
-  if (b->cwStale || (b->kind == 0 && b->libVer != lib_version())) {
+  if (b->cwStale || (b->kind == 0 && b->libVer != lib_version()) ||
+      b->traktVer != traktrows_watched_version()) {
     if (b->kind == 0)
       b->libVer = lib_version();
+    b->traktVer = traktrows_watched_version();
     board_cw_refresh(b);
     if (b->kind == 0)
       board_ml_refresh(b);

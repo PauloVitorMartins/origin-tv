@@ -231,9 +231,10 @@ static void load_watched(void) {
     if (D.watched) {
       if (lib)
         lib_ep_watched_map(lib, videos, D.watched);
-      /* CUSTOM_FORK: overlay Trakt watched episodes so progress bars & next-episode match Trakt */
+      /* CUSTOM_FORK: Trakt-as-Master episode watched state (when Trakt shows cache is ready, Trakt is authoritative) */
       char im[32];
       if (traktrows_available() && imdb_of(im, sizeof im)[0]) {
+        int traktMaster = traktrows_shows_ready();
         int i = 0;
         const cJSON *v;
         cJSON_ArrayForEach(v, videos) {
@@ -245,8 +246,12 @@ static void load_watched(void) {
             if (c1)
               sscanf(c1 + 1, "%d:%d", &se, &ep);
           }
-          if (se > 0 && ep > 0 && traktrows_ep_watched(im, se, ep))
-            D.watched[i] = 1;
+          if (se > 0 && ep > 0) {
+            if (traktMaster)
+              D.watched[i] = traktrows_ep_watched(im, se, ep) ? 1 : 0;
+            else if (traktrows_ep_watched(im, se, ep))
+              D.watched[i] = 1;
+          }
           i++;
         }
       }
@@ -287,10 +292,13 @@ static int ep_watched(const cJSON *v) {
 static int unreleased(const cJSON *v);
 static int watched_now(void) {
   cJSON *it = lib_get(ID());
+  char im[32];
+  int hasIm = imdb_of(im, sizeof im)[0] != 0;
   if (is_series()) {
-    if (it && lib_series_watched(it, js_arr(D.meta, "videos")))
+    int traktMaster = hasIm && traktrows_shows_ready();
+    if (!traktMaster && it && lib_series_watched(it, js_arr(D.meta, "videos")))
       return 1;
-    /* CUSTOM_FORK: reflect Trakt watched state even when local library has no entry */
+    /* CUSTOM_FORK: D.watched is Trakt-authoritative when traktMaster is 1 */
     if (D.watched && D.nseasons > 0) {
       int aired = 0, w = 0;
       for (int s = 0; s < D.nseasons; s++) {
@@ -309,10 +317,11 @@ static int watched_now(void) {
     }
     return 0;
   }
+  if (hasIm && traktrows_movies_ready())
+    return traktrows_movie_watched(im);
   if (it && lib_movie_watched(it))
     return 1;
-  char im[32];
-  return traktrows_available() && imdb_of(im, sizeof im)[0] && traktrows_movie_watched(im);
+  return traktrows_available() && hasIm && traktrows_movie_watched(im);
 }
 static const char *first_unwatched(void) {
   for (int s = 0; s < D.nseasons; s++) {
@@ -913,7 +922,7 @@ static int eye_ep(const char **lbl, const char **icon, float *w) {
   Item ep;
   if (!revpanel_page_episode(&ep))
     return 0;
-  int on = lib_is_marked_watched(&ep) || traktrows_item_ep_watched(&ep);
+  int on = traktrows_effective_ep_watched(&ep, lib_is_marked_watched(&ep));
   *lbl = T(on ? "Mark episode as unwatched" : "Mark episode as watched");
   *icon = on ? "eyeOff" : "eye";
   *w = text_width(*lbl, 26, 600, 0);
@@ -2120,7 +2129,7 @@ static void btn_act(int kind) {
     Item ep;
     if (revpanel_page_episode(&ep)) {
       sound_play(SND_TOGGLE);
-      int was = lib_is_marked_watched(&ep) || traktrows_item_ep_watched(&ep);
+      int was = traktrows_effective_ep_watched(&ep, lib_is_marked_watched(&ep));
       int next = !was;
       const cJSON *v = NULL;
       cJSON_ArrayForEach(v, js_arr(D.meta, "videos")) {
@@ -3692,7 +3701,7 @@ static void draw_btns(float lx, int rtl) {
     {
       Item ep;
       if (b->kind == B_EYE && revpanel_page_episode(&ep))
-        eyeOn = lib_is_marked_watched(&ep) || traktrows_item_ep_watched(&ep);
+        eyeOn = traktrows_effective_ep_watched(&ep, lib_is_marked_watched(&ep));
     }
     uint32_t base = b->kind == B_PLAY ? acc_a(0.55f) : (b->kind == B_EYE && eyeOn) ? acc_a(0.4f) : WHITE_A(46);
     if (b->fb.v < 0.999f)

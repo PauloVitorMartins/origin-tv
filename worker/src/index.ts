@@ -232,6 +232,167 @@ async function maybeRefreshTraktState(
   }
 }
 
+interface AvatarEntry {
+  name: string;
+  url: string;
+}
+
+interface CommunityAvatarCache {
+  cats: Record<string, AvatarEntry[]>;
+  builtAt: number;
+}
+
+const COMMUNITY_CAT_DEFS: Array<{ id: string; label: string }> = [
+  { id: "Netflix", label: "Netflix" },
+  { id: "Disney+", label: "Disney+" },
+  { id: "Prime Video", label: "Prime Video" },
+  { id: "Series", label: "Séries & Filmes" },
+  { id: "Paramount+", label: "Paramount+" },
+  { id: "Crunchyroll", label: "Crunchyroll" },
+  { id: "Xbox", label: "Xbox" },
+  { id: "PlayStation", label: "PlayStation" },
+  { id: "Pop Culture", label: "Pop Culture" },
+  { id: "Steam", label: "Steam" },
+];
+
+function encodeRepoPath(p: string): string {
+  return p
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+function normalizeKalibradoUrl(raw: string): string {
+  let u = raw.replace("/kalibrado/js-avatars-images/", "/kalibrado/jf-avatars-images/");
+  u = u.replace(/\?raw=true$/i, "");
+  const m = u.match(/^(https:\/\/raw\.githubusercontent\.com\/kalibrado\/jf-avatars-images\/main\/)(.+)$/);
+  if (m) return m[1] + encodeRepoPath(decodeURIComponent(m[2]));
+  return encodeURI(u);
+}
+
+function mapKalibradoFolder(folder: string): string | null {
+  const f = folder.trim().toLowerCase();
+  if (f === "netflix") return "Netflix";
+  if (f === "disney +" || f === "disney+") return "Disney+";
+  if (f === "prime video") return "Prime Video";
+  if (f === "paramount +" || f === "paramount+") return "Paramount+";
+  if (f === "crunchyroll") return "Crunchyroll";
+  if (f === "xbox one" || f === "xbox 360" || f === "xbox") return "Xbox";
+  if (f === "playstation") return "PlayStation";
+  if (f === "pop culture") return "Pop Culture";
+  if (f === "steam") return "Steam";
+  return null;
+}
+
+async function getMineAvatars(env: Env, force = false): Promise<AvatarEntry[]> {
+  const repo = env.AVATARS_GITHUB_REPO || "PauloVitorMartins/avatares-streaming";
+  const cacheKey = `avatars_mine_v1:${repo}`;
+  if (!force) {
+    const cached = await storeGet(env, cacheKey);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as AvatarEntry[];
+      } catch {
+        // refetch
+      }
+    }
+  }
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/git/trees/main?recursive=1`, {
+      headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
+    });
+    if (!res.ok) return [];
+    const j = (await res.json()) as { tree?: Array<{ path?: string; type?: string }> };
+    const items: AvatarEntry[] = (j.tree || [])
+      .filter((x) => x.type === "blob" && x.path && /\.(png|jpe?g|webp)$/i.test(x.path))
+      .map((x) => {
+        const p = x.path as string;
+        const base = p.split("/").pop() || p;
+        const name = base.replace(/\.(png|jpe?g|webp)$/i, "").replace(/[_-]+/g, " ");
+        return {
+          name,
+          url: `https://raw.githubusercontent.com/${repo}/main/${encodeRepoPath(p)}`,
+        };
+      });
+    await storePut(env, cacheKey, JSON.stringify(items), 300); // 5 min TTL so new uploads appear quickly
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+async function getCommunityAvatars(env: Env, force = false): Promise<CommunityAvatarCache> {
+  const cacheKey = "avatars_community_v1";
+  if (!force) {
+    const cached = await storeGet(env, cacheKey);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as CommunityAvatarCache;
+      } catch {
+        // refetch
+      }
+    }
+  }
+  const cats: Record<string, AvatarEntry[]> = {};
+  for (const d of COMMUNITY_CAT_DEFS) cats[d.id] = [];
+
+  await Promise.all([
+    // 1) kalibrado/jf-avatars-images (2,699 crisp 256x256 PNGs across Netflix, Disney+, Prime, Xbox, PS, etc.)
+    (async () => {
+      try {
+        const r = await fetch("https://raw.githubusercontent.com/kalibrado/jf-avatars-images/main/images_metadata.json", {
+          headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
+        });
+        if (!r.ok) return;
+        const arr = (await r.json()) as Array<{ name?: string; folder?: string; url?: string }>;
+        if (!Array.isArray(arr)) return;
+        for (const item of arr) {
+          if (!item?.url || !item.folder) continue;
+          const catId = mapKalibradoFolder(item.folder);
+          if (!catId || !cats[catId]) continue;
+          cats[catId].push({
+            name: (item.name || "Avatar").slice(0, 48),
+            url: normalizeKalibradoUrl(item.url),
+          });
+        }
+      } catch {
+        // best effort
+      }
+    })(),
+    // 2) eueueue292/Fusion-Profile-Avatars (Stranger Things, Harry Potter, The Boys, Invincible, Fallout, Squid Game, etc.)
+    (async () => {
+      try {
+        const r = await fetch("https://api.github.com/repos/eueueue292/Fusion-Profile-Avatars/git/trees/main?recursive=1", {
+          headers: { "user-agent": "CinePaulo-CloudSync/1.0" },
+        });
+        if (!r.ok) return;
+        const j = (await r.json()) as { tree?: Array<{ path?: string; type?: string; size?: number }> };
+        for (const x of j.tree || []) {
+          if (x.type !== "blob" || !x.path || !/\.(png|jpe?g|webp)$/i.test(x.path)) continue;
+          if (x.size && x.size > 3_500_000) continue; // skip huge >3.5MB files on TV
+          const parts = x.path.split("/");
+          const folder = parts.length > 1 ? parts[0] : "Séries";
+          const file = (parts[parts.length - 1] || "").replace(/\.(png|jpe?g|webp)$/i, "");
+          cats["Series"].push({
+            name: `${folder} · ${file}`.slice(0, 56),
+            url: `https://raw.githubusercontent.com/eueueue292/Fusion-Profile-Avatars/main/${encodeRepoPath(x.path)}`,
+          });
+        }
+      } catch {
+        // best effort
+      }
+    })(),
+  ]);
+
+  const result: CommunityAvatarCache = { cats, builtAt: Math.floor(Date.now() / 1000) };
+  // Only cache in D1 if we got real data
+  const totalCount = Object.values(cats).reduce((acc, a) => acc + a.length, 0);
+  if (totalCount > 50) {
+    await storePut(env, cacheKey, JSON.stringify(result), 21600); // 6 hours TTL
+  }
+  return result;
+}
+
 async function getProfileStates(
   env: Env,
   profiles: ProfileRecord[],
@@ -332,9 +493,21 @@ function renderPanelHtml(repo: string): string {
         <button class="sec" onclick="addProfile()">+ Novo perfil</button>
       </div>
       <div id="profilesList"></div>
-      <div style="margin-top:10px">
-        <small style="color:var(--muted)">Galeria automática do seu GitHub (<code>${repo}</code>) — clique num avatar para copiar a URL:</small>
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <div>
+            <b style="font-size:14px">Galeria de Avatares (Meus Avatares + Comunidade)</b>
+            <div style="font-size:12px;color:var(--muted)">Clique em qualquer avatar para aplicar imediatamente no perfil escolhido</div>
+          </div>
+          <div style="min-width:190px">
+            <select id="avTargetProf" style="padding:7px 10px;font-size:13px"></select>
+          </div>
+        </div>
+        <div id="avTabs" class="row" style="gap:6px;margin-bottom:10px"></div>
         <div id="ghGallery" class="gallery"></div>
+        <div style="margin-top:10px;text-align:center">
+          <button id="avMoreBtn" class="sec hidden" style="padding:7px 14px;font-size:13px" onclick="loadMoreAvatars()">Carregar mais avatares</button>
+        </div>
       </div>
     </div>
 
@@ -454,7 +627,9 @@ function renderAll(){
         </div>
         <div class="row" style="margin-top:10px;justify-content:space-between">
           <div class="row" style="gap:8px">\${traktHtml}</div>
-          <button class="sec" style="padding:6px 10px;font-size:12px" onclick="clearHistory(\${p.id})">Limpar histórico (\${(TRAKT_STATUS[String(p.id)]?.libCount)||0})</button>
+          \${ts.connected
+            ? '<span class="badge on" style="background:#181826;color:#c7d2fe">⇄ Histórico via Trakt</span>'
+            : '<button class="sec" style="padding:6px 10px;font-size:12px" onclick="clearHistory('+p.id+')">Limpar histórico ('+((TRAKT_STATUS[String(p.id)]?.libCount)||0)+')</button>'}
         </div>
         <div class="trakt-box" style="margin-top:10px">
           <div class="row" style="justify-content:space-between;margin-bottom:6px">
@@ -471,6 +646,7 @@ function renderAll(){
       </div>\`;
     list.appendChild(div);
   });
+  refreshAvatarTargetSelect();
 }
 
 function copyCb(){
@@ -611,19 +787,85 @@ async function genPair(){
   }
 }
 
+let AV_CATS = [];
+let AV_CUR_CAT = 'mine';
+let AV_PAGE = 0;
+let AV_HAS_MORE = false;
+
+function refreshAvatarTargetSelect(){
+  const sel = document.getElementById('avTargetProf');
+  if(!sel || !CFG) return;
+  const prev = sel.value;
+  sel.innerHTML = (CFG.profiles||[]).map((p, i) => '<option value="'+i+'">Aplicar em: '+(p.name||('Perfil '+p.id))+'</option>').join('');
+  if(prev && Number(prev) < (CFG.profiles||[]).length) sel.value = prev;
+}
+
 async function loadGhGallery(){
+  refreshAvatarTargetSelect();
   try{
-    const r = await fetch('https://api.github.com/repos/'+REPO+'/git/trees/main?recursive=1');
+    const r = await fetch('/api/avatars?cat=list');
+    const j = await r.json();
+    AV_CATS = j.categories || [];
+    renderAvatarTabs();
+    await selectAvatarCat(AV_CUR_CAT || 'mine');
+  }catch{}
+}
+
+function renderAvatarTabs(){
+  const el = document.getElementById('avTabs');
+  if(!el) return;
+  el.innerHTML = AV_CATS.map(c => {
+    const act = c.id === AV_CUR_CAT;
+    return '<button class="'+(act?'':'sec')+'" style="padding:5px 11px;font-size:12px" onclick="selectAvatarCat('+JSON.stringify(c.id).replace(/"/g,'&quot;')+')">'+c.label+' <small style="opacity:.7">('+c.count+')</small></button>';
+  }).join('');
+}
+
+async function selectAvatarCat(cat){
+  AV_CUR_CAT = cat;
+  AV_PAGE = 0;
+  renderAvatarTabs();
+  const g = document.getElementById('ghGallery');
+  g.innerHTML = '<small style="color:var(--muted)">Carregando avatares…</small>';
+  await fetchAvatarPage(true);
+}
+
+async function loadMoreAvatars(){
+  if(!AV_HAS_MORE) return;
+  AV_PAGE++;
+  await fetchAvatarPage(false);
+}
+
+async function fetchAvatarPage(reset){
+  try{
+    const r = await fetch('/api/avatars?cat='+encodeURIComponent(AV_CUR_CAT)+'&page='+AV_PAGE+'&limit=48');
     const j = await r.json();
     const g = document.getElementById('ghGallery');
-    g.innerHTML = '';
-    (j.tree||[]).filter(x=>/\\.(png|jpe?g|webp)$/i.test(x.path)).forEach(x=>{
-      const url = 'https://raw.githubusercontent.com/'+REPO+'/main/'+x.path;
+    if(reset) g.innerHTML = '';
+    AV_HAS_MORE = !!j.hasMore;
+    const moreBtn = document.getElementById('avMoreBtn');
+    if(moreBtn) moreBtn.classList.toggle('hidden', !AV_HAS_MORE);
+    (j.items||[]).forEach(item=>{
       const img = document.createElement('img');
-      img.src = url; img.title = x.path;
-      img.onclick = ()=>{ navigator.clipboard?.writeText(url); toast('URL copiada: '+x.path); };
+      img.loading = 'lazy';
+      img.src = item.url; img.title = item.name;
+      img.onclick = ()=>{
+        const sel = document.getElementById('avTargetProf');
+        const idx = sel ? Number(sel.value) : 0;
+        if(CFG && CFG.profiles && CFG.profiles[idx]){
+          CFG.profiles[idx].avatar = item.url;
+          renderAll();
+          refreshAvatarTargetSelect();
+          toast('Avatar aplicado em ' + CFG.profiles[idx].name + '! Clique em "Salvar tudo na nuvem" para sincronizar.');
+        } else {
+          navigator.clipboard?.writeText(item.url).catch(()=>{});
+          toast('URL copiada: ' + item.name);
+        }
+      };
       g.appendChild(img);
     });
+    if(reset && !(j.items||[]).length){
+      g.innerHTML = '<small style="color:var(--muted)">Nenhum avatar encontrado nesta categoria.</small>';
+    }
   }catch{}
 }
 
@@ -997,6 +1239,85 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         return jsonResponse({ ok: true, profileAddons: summary });
       }
       return jsonResponse({ error: "not_found" }, 404);
+    }
+
+    // Avatar Hub API: GET /api/avatars?cat=list|<cat>&page=<n>&limit=<m>
+    // Public catalog of user's own GitHub avatars (separated first) + curated Netflix/Disney+/Prime/Xbox/PS/Series packs
+    if (request.method === "GET" && path === "/api/avatars") {
+      const cat = (url.searchParams.get("cat") || "list").trim();
+      const force = url.searchParams.get("refresh") === "1";
+      const mine = await getMineAvatars(env, force);
+      if (cat === "mine") {
+        const page = Math.max(0, Number(url.searchParams.get("page") || "0") || 0);
+        const limit = Math.min(120, Math.max(12, Number(url.searchParams.get("limit") || "60") || 60));
+        const slice = mine.slice(page * limit, (page + 1) * limit);
+        return new Response(
+          JSON.stringify({ cat: "mine", page, limit, total: mine.length, hasMore: (page + 1) * limit < mine.length, items: slice }),
+          { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=180" } },
+        );
+      }
+      const comm = await getCommunityAvatars(env, force);
+      if (cat === "list") {
+        const categories = [
+          { id: "mine", label: "★ Meus Avatares", group: "mine", count: mine.length },
+          ...COMMUNITY_CAT_DEFS.map((d) => ({
+            id: d.id,
+            label: d.label,
+            group: "community",
+            count: (comm.cats[d.id] || []).length,
+          })).filter((c) => c.count > 0),
+        ];
+        return new Response(JSON.stringify({ categories }), {
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=300" },
+        });
+      }
+      const all = comm.cats[cat] || [];
+      const page = Math.max(0, Number(url.searchParams.get("page") || "0") || 0);
+      const limit = Math.min(120, Math.max(12, Number(url.searchParams.get("limit") || "60") || 60));
+      const slice = all.slice(page * limit, (page + 1) * limit);
+      return new Response(
+        JSON.stringify({ cat, page, limit, total: all.length, hasMore: (page + 1) * limit < all.length, items: slice }),
+        { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=1800" } },
+      );
+    }
+
+    // Bidirectional TV -> Cloud Sync profile metadata edit: PUT /api/profile/:id/meta
+    const metaMatch = path.match(/^\/api\/profile\/([1-6])\/meta$/);
+    if (metaMatch && request.method === "PUT") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = Number(metaMatch[1]);
+      const body = (await request.json().catch(() => null)) as {
+        name?: string;
+        color?: string;
+        avatar?: string;
+        pin?: string | null;
+      } | null;
+      if (!body || typeof body !== "object") return jsonResponse({ error: "invalid_body" }, 400);
+      const cfg = await getConfig(env);
+      const nowSec = Math.floor(Date.now() / 1000);
+      let prof = cfg.profiles.find((p) => p.id === pid);
+      if (!prof) {
+        if (cfg.profiles.length >= 6) return jsonResponse({ error: "max_profiles" }, 400);
+        prof = { id: pid, name: `Perfil ${pid}`, color: "#1E88E5", avatar: "", pin: "", made: nowSec };
+        cfg.profiles.push(prof);
+      }
+      if (typeof body.name === "string") {
+        const nm = body.name.trim().slice(0, 24);
+        if (nm) prof.name = nm;
+      }
+      if (typeof body.color === "string" && /^#?[0-9a-fA-F]{6}$/.test(body.color.trim())) {
+        const c = body.color.trim();
+        prof.color = c.startsWith("#") ? c.toUpperCase() : `#${c.toUpperCase()}`;
+      }
+      if (typeof body.avatar === "string") {
+        prof.avatar = body.avatar.trim().slice(0, 512);
+      }
+      if (body.pin !== undefined) {
+        prof.pin = body.pin ? String(body.pin).trim().slice(0, 8) : "";
+      }
+      cfg.updatedAt = nowSec;
+      await storePut(env, "config", JSON.stringify(cfg));
+      return jsonResponse({ ok: true, profile: prof, updatedAt: cfg.updatedAt });
     }
 
     // Device Sync endpoints

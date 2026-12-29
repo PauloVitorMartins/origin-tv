@@ -1191,9 +1191,11 @@ static int keys_opts(void) {
   if (!tmdb_builtin()) { /* where the key comes from, said plainly, with each choice its own row: keep the Nuvio
        account's key, remove it and add your own, or go back to the account's */
     int nv = tmdbOn && tmdb_key_from_nuvio(), nvHas = acct_is_nuvio() && nv_has_tmdb_key();
+    int cs = cloudsync_connected();
 #define TMDB_ROW(how) /* (a computer pastes the key; a phone opens the page, where it is pasted) */        \
   (nv ? "Using the key from your Nuvio account, for For You picks and titles in your language. OK to " how \
         " your own key instead"                                                                            \
+   : tmdbOn && cs ? "Synced via Cloud Sync, for For You picks and titles in your language. OK to change it" \
    : tmdbOn ? "Using your own key, for For You picks and titles in your language. OK to change it"         \
             : "None. For You picks and titles in your language need one. OK to " how " your key")
     set_act(&keyS[n++], "__tmdb", "TMDB key",
@@ -1215,7 +1217,9 @@ static int keys_opts(void) {
   }
   if (!trakt_builtin())
     set_act(&keyS[n++], "__trakt", "Ratings and reviews",
-            traktOn        ? "The rating, its spread and people\xe2\x80\x99s comments, from Trakt. OK to change the id"
+            traktOn && cloudsync_connected()
+                ? "Synced via Cloud Sync. Ratings and comments from Trakt. OK to change the id"
+            : traktOn      ? "The rating, its spread and people\xe2\x80\x99s comments, from Trakt. OK to change the id"
             : form_touch() ? "Open the page and paste your Trakt Client ID. It says where to get it"
                            : FORM_SAYS("OK to add a Trakt client id from your phone",
                                        "OK to add a Trakt client id from your phone", "OK to add a Trakt client id"));
@@ -2013,8 +2017,11 @@ static int prof_opts(void) {
       for (int i = 0; i < np; i++)
         if (prof_get(i, &p) && p.index == cur)
           locked = p.pin;
+      set_act(&profS[nprof++], "__profedit", "Edit profile & avatar",
+              "Name, avatar gallery (My Avatars + Netflix/Disney+/Xbox), colour & PIN");
+      set_act(&profS[nprof++], "__profavatar", "Choose avatar",
+              "My Avatars  \xc2\xb7  Netflix  \xc2\xb7  Disney+  \xc2\xb7  Series  \xc2\xb7  Xbox");
       set_act(&profS[nprof++], "__profrename", "Rename profile", "");
-      set_act(&profS[nprof++], "__profavatar", "Profile avatar URL", "Direct PNG/JPG URL or manage from Web Panel");
       set_s(&profS[nprof++], "__profcolor", "Profile colour", "", PROFCOL, 6, "1E88E5");
       set_act(&profS[nprof++], "__profpin", T(locked ? "Change PIN" : "Set a PIN"),
               T1("For {s}: asked before it opens", "s", prof_name()));
@@ -2902,7 +2909,17 @@ static void set_val(Setting *o, const char *v, int dir) {
     sound_play(SND_TOGGLE);
   } /* a switch or a choice: its own tone, and the glows feel it */
   if (!strcmp(o->k, "__profcolor")) {
-    prof_color_set(prof_current(), (unsigned)strtoul(v, NULL, 16));
+    unsigned col = (unsigned)strtoul(v, NULL, 16);
+    int cur = prof_current();
+    prof_color_set(cur, col);
+    if (cloudsync_connected()) {
+      NvProfile p;
+      for (int i = 0; i < prof_count(); i++)
+        if (prof_get(i, &p) && p.index == cur) {
+          cloudsync_push_profile_meta(cur, p.name, col, p.avatar, NULL);
+          break;
+        }
+    }
     S.dirty = 1;
     return;
   }
@@ -3690,17 +3707,6 @@ static int apply_cloudsync(const char *draft) {
 }
 static const TextField cloudSyncField = { "Connect Cloud Sync", "6-digit code from your Web Panel", "Connect",
                                           KB_TEXT, 1, apply_cloudsync };
-static int apply_avatar_url(const char *draft) {
-  int cur = prof_current();
-  if (cur > 0) {
-    prof_avatar_set(cur, draft);
-    toast(T(*draft ? "Profile avatar updated" : "Profile avatar cleared"), 2500, NULL);
-    prof_refresh();
-  }
-  return 1;
-}
-static const TextField avatarUrlField = { "Profile avatar URL", "https://raw.githubusercontent.com/.../avatar.png",
-                                          "Save", KB_TEXT, 0, apply_avatar_url };
 /* Live TV playlists: a link in one step; an Xtream login in three (server, username, password), each opened by the
    one before */
 static char xtServer[300], xtUser[130];
@@ -4311,15 +4317,12 @@ static int key(int k) {
         kids_request();
       else if (!strcmp(op->k, "__profadd"))
         profiles_open_add();
+      else if (!strcmp(op->k, "__profedit"))
+        profiles_open_edit(prof_current());
       else if (!strcmp(op->k, "__profrename"))
         profiles_open_rename();
       else if (!strcmp(op->k, "__profavatar")) {
-        NvProfile p;
-        char curAv[400] = "";
-        for (int i = 0; i < prof_count(); i++)
-          if (prof_get(i, &p) && p.index == prof_current())
-            snprintf(curAv, sizeof curAv, "%s", p.avatar);
-        editor_open(&avatarUrlField, curAv);
+        profiles_open_avatars(prof_current());
       } else if (!strcmp(op->k, "__cloudsync")) {
         editor_open(&cloudSyncField, "");
       } else if (!strcmp(op->k, "__cloudsyncnow")) {
@@ -4334,7 +4337,16 @@ static int key(int k) {
       } else if (!strcmp(op->k, "__profpin"))
         profiles_open_set_pin();
       else if (!strcmp(op->k, "__profpinoff")) {
-        prof_pin_set(prof_current(), "");
+        int cur = prof_current();
+        prof_pin_set(cur, "");
+        if (cloudsync_connected()) {
+          NvProfile p;
+          for (int i = 0; i < prof_count(); i++)
+            if (prof_get(i, &p) && p.index == cur) {
+              cloudsync_push_profile_meta(cur, p.name, p.color, p.avatar, "");
+              break;
+            }
+        }
         prof_refresh();
       } else if (!strncmp(op->k, "__profrm", 8)) {
         int id = atoi(op->k + 8);

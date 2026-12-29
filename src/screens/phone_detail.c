@@ -408,7 +408,7 @@ static void watched_act(int a, int b) {
   if (is_series()) { /* the whole series: every aired episode, as the TV's title page does */
     cJSON *l = lib_get(ID());
     const cJSON *vs = js_arr(D.meta, "videos");
-    int on = !(lib_series_watched(l, vs) || traktrows_item_watched(&D.it));
+    int on = !traktrows_effective_item_watched(&D.it, lib_series_watched(l, vs));
     if (!l) {
       Item it = D.it;
       snprintf(it.id, sizeof it.id, "%s", ID());
@@ -422,7 +422,7 @@ static void watched_act(int a, int b) {
       traktrows_set_watched("series", ID(), NULL, on);
     app_refresh_boards();
   } else {
-    int on = !(lib_is_marked_watched(&D.it) || traktrows_item_watched(&D.it));
+    int on = !traktrows_effective_item_watched(&D.it, lib_is_marked_watched(&D.it));
     cJSON *l = lib_get(ID());
     if (!l)
       l = lib_new_item(&D.it);

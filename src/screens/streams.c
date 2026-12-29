@@ -788,7 +788,7 @@ static Item ep_item(void) {
 }
 static void ep_toggle(void) {
   Item it = ep_item();
-  int was = lib_is_marked_watched(&it) || traktrows_item_ep_watched(&it);
+  int was = traktrows_effective_ep_watched(&it, lib_is_marked_watched(&it));
   int next = !was;
   sound_play(SND_TOGGLE);
   cJSON *l = lib_get(it.id);
@@ -1375,7 +1375,7 @@ static void draw(void) {
     float ew = text_draw(S.ep, lx, y, 24, 500, WHITE_A(199), 0, LW - 300, al);
     if (is_ep_list()) {
       Item it = ep_item();
-      int on = lib_is_marked_watched(&it) || traktrows_item_ep_watched(&it), f = S.zone == 2;
+      int on = traktrows_effective_ep_watched(&it, lib_is_marked_watched(&it)), f = S.zone == 2;
       const char *lb = T(on ? "Watched" : "Mark as watched"); /* its Watched pill */
       float th = text_line_height(24), h = 40, w = 36 + 10 + text_width(lb, 21, 600, 0) + 22,
             px = rtl ? lx - ew - 20 - w : lx + ew + 20, py = y + th / 2 - h / 2, nx = f ? nudge_x(&S.nudge) : 0;

@@ -481,7 +481,7 @@ static void surprise_me(void) {
   }
   int cand[D_MAX_ITEMS], nc = 0;
   for (int i = 0; i < D.items.n && nc < D_MAX_ITEMS; i++) {
-    if (!lib_is_marked_watched(&D.items.items[i]) && !traktrows_item_watched(&D.items.items[i]))
+    if (!traktrows_effective_item_watched(&D.items.items[i], lib_is_marked_watched(&D.items.items[i])))
       cand[nc++] = i;
   }
   int pick = nc > 0 ? cand[rand() % nc] : (rand() % D.items.n);
@@ -919,7 +919,7 @@ static void draw(void) {
         gfx_image(tex, cx, cy, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
       else
         text_draw(it->name, cx + cw * 0.5f, cy + ch * 0.45f, 22, 600, WHITE_A(185), 0, cw - 28.0f, ALIGN_CENTER);
-      if (lib_is_marked_watched(it) || traktrows_item_watched(it)) {
+      if (traktrows_effective_item_watched(it, lib_is_marked_watched(it))) {
         gfx_rrect(cx + cw - 42.0f, cy + 10.0f, 32.0f, 32.0f, 16.0f, RGBA(16, 185, 129, 235));
         text_draw("\xe2\x9c\x93", cx + cw - 26.0f, cy + 14.0f, 20, 800, WHITE_A(255), 0, 0, ALIGN_CENTER);
       }

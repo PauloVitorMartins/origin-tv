@@ -24,6 +24,8 @@ void profiles_open_add(void);
 void profiles_open_set_pin(void);
 void profiles_ask_pin(int i, void (*done)(int index)); /* a locked profile's pad, to prove the PIN: done(index) when right */
 void profiles_open_rename(void); /* the form with the profile in use's name, to change it */
+void profiles_open_edit(int profileId); /* CUSTOM_FORK: visual Profile Editor (name, color, PIN, avatar gallery) */
+void profiles_open_avatars(int profileId); /* CUSTOM_FORK: Netflix/Xbox-style Avatar Gallery directly */
 void kids_request(void);
 int kids_active(void);
 void kids_key(int k);

@@ -3,6 +3,7 @@
 #include "core/kids.h"
 #include "core/cloudsync.h" /* CUSTOM_FORK */
 #include "core/kidslock.h"
+#include "core/net.h" /* CUSTOM_FORK: Avatar Hub API client */
 #include "core/stprof.h"
 #include "core/recs.h"
 #include "core/json.h"
@@ -29,6 +30,7 @@
 #include "core/stremio.h"
 #include "core/store.h"
 #include "ui/gfx.h"
+#include "ui/icon.h" /* CUSTOM_FORK: crisp monochrome icons in profile editor & avatar gallery */
 #include "ui/img.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
@@ -41,10 +43,28 @@
 #include "platform/plat.h"
 
 #define MAXP 8
+#define AV_MAX_CATS 16
+#define AV_MAX_ITEMS 480
+#define AV_COLS 6
+
+typedef struct {
+  char id[32];
+  char label[48];
+  int isMine;
+  int count;
+} AvCat;
+
+typedef struct {
+  char name[64];
+  char url[512];
+} AvItem;
+
+static const unsigned EDIT_COLORS[6] = { 0x1E88E5, 0xE53935, 0x43A047, 0x8E24AA, 0xFB8C00, 0x00ACC1 };
+
 static struct {
   int open, was, mode, idx, pinMode, addMode, pad, busy;
-  int direct, setPin, rename, syncMode, syncBtn; /* CUSTOM_FORK: syncBtn: 0=tiles, 1=Cloud Sync, 2=Reorder */
-  int reorderMode, holdOk;
+  int direct, setPin, rename, syncMode, syncBtn; /* CUSTOM_FORK: syncBtn: 0=tiles, 1=Cloud Sync, 2=Edit, 3=Reorder */
+  int editPickMode, reorderMode, holdOk;
   double holdAt;
   char addName[256];
   Osk osk;
@@ -60,6 +80,41 @@ static struct {
   void (*back)(void); /* opened by the profile panel: Back out of the pad or the form returns there */
   double shakeAt; /* a wrong PIN: the message shakes */
 } P;
+
+/* CUSTOM_FORK: Visual Profile Editor + Netflix/Xbox-Style 6-column Avatar Gallery state */
+static struct {
+  int mode;           /* 0=off, 1=editor modal, 2=avatar gallery, 3=name OSK, 4=manual URL OSK */
+  int returnToPicker; /* 1=return to "Who's watching?", 0=close overlay back to Settings */
+  int directAvatar;   /* 1=opened directly to gallery from Settings */
+  int profId;
+  int row;            /* 0=Avatar, 1=Name, 2=Color, 3=PIN, 4=Save */
+  int colorIdx;       /* 0..5 */
+  int hasPin;
+  int pinDirty;       /* 0=unchanged, 1=new PIN, 2=removed */
+  char newPin[12];
+  char name[64];
+  char avatar[512];
+  char draft[512];
+  char err[96];
+
+  /* Avatar Gallery */
+  int gZone;          /* 0=category chips, 1=6-col grid */
+  int catIdx;
+  int nCats;
+  AvCat cats[AV_MAX_CATS];
+  int catsLoaded, catsLoading;
+  int gIdx;
+  int nItems;
+  int totalItems;
+  int page;
+  int hasMore;
+  int loading;
+  unsigned reqGen;
+  float scrollY, targetScrollY;
+  float chipScrollX, targetChipScrollX;
+  float gFoc;
+  AvItem *items;
+} PE;
 static Screen overlay;
 static void kids_applied(int id);
 static void kids_submit(int index, const char *pin, NvDoneCb done, void *ud);
@@ -71,11 +126,815 @@ static void close_now(void) {
   if (!P.open)
     return;
   P.open = 0;
+  P.editPickMode = 0;
   P.reorderMode = 0;
   P.holdOk = 0;
+  PE.mode = 0;
+  PE.reqGen++;
+  free(PE.items);
+  PE.items = NULL;
+  PE.nItems = 0;
   P.outAt = app_now();
   if (app_overlay == &overlay)
     app_overlay = NULL;
+}
+
+/* CUSTOM_FORK: Bidirectional TV -> Cloud Sync helper for any profile metadata update */
+static void push_profile_meta_by_id(int profileId, const char *pinPlain) {
+  if (!cloudsync_connected() || !prof_local() || profileId < 1 || profileId > SP_MAX)
+    return;
+  NvProfile p;
+  for (int i = 0; i < prof_count(); i++) {
+    if (prof_get(i, &p) && p.index == profileId) {
+      cloudsync_push_profile_meta(profileId, p.name, p.color, p.avatar, pinPlain);
+      return;
+    }
+  }
+}
+
+/* ---- CUSTOM_FORK: Visual Profile Editor + Netflix/Xbox-Style 6-column Avatar Gallery ---- */
+static void url_enc_param(char *dst, size_t cap, const char *src) {
+  size_t w = 0;
+  for (const unsigned char *p = (const unsigned char *)src; p && *p && w + 4 < cap; p++) {
+    unsigned char c = *p;
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+      dst[w++] = (char)c;
+    } else {
+      static const char hex[] = "0123456789ABCDEF";
+      dst[w++] = '%';
+      dst[w++] = hex[(c >> 4) & 15];
+      dst[w++] = hex[c & 15];
+    }
+  }
+  dst[w] = 0;
+}
+
+static void avatar_load_cat(int catIdx, int page);
+
+static void on_avatar_cats(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  PE.catsLoading = 0;
+  if (gen != PE.reqGen || !P.open)
+    return;
+  PE.nCats = 0;
+  if (st == 200 && body) {
+    cJSON *j = net_json(body);
+    const cJSON *arr = js_arr(j, "categories"), *c;
+    cJSON_ArrayForEach(c, arr) {
+      if (PE.nCats >= AV_MAX_CATS - 1)
+        break;
+      const char *id = js_str(c, "id", "");
+      const char *lbl = js_str(c, "label", id);
+      int cnt = (int)js_num(c, "count", 0);
+      if (!*id)
+        continue;
+      AvCat *dst = &PE.cats[PE.nCats++];
+      memset(dst, 0, sizeof *dst);
+      snprintf(dst->id, sizeof dst->id, "%s", id);
+      snprintf(dst->label, sizeof dst->label, "%s", lbl);
+      dst->isMine = !strcmp(js_str(c, "group", ""), "mine") || !strcmp(id, "mine");
+      dst->count = cnt;
+    }
+    net_json_free(j);
+  }
+  /* Always append Manual URL chip at the end */
+  if (PE.nCats < AV_MAX_CATS) {
+    AvCat *u = &PE.cats[PE.nCats++];
+    memset(u, 0, sizeof *u);
+    snprintf(u->id, sizeof u->id, "__url");
+    snprintf(u->label, sizeof u->label, "%s", T("Manual URL"));
+  }
+  PE.catsLoaded = 1;
+  /* Start on "★ Meus Avatares" if non-empty, otherwise jump straight to first non-empty community pack */
+  int pick = 0;
+  if (PE.nCats > 1 && PE.cats[0].isMine && PE.cats[0].count == 0)
+    pick = 1;
+  PE.catIdx = pick;
+  if (PE.nCats > 0 && strcmp(PE.cats[pick].id, "__url") != 0)
+    avatar_load_cat(pick, 0);
+}
+
+static void on_avatar_items(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != PE.reqGen || !P.open)
+    return;
+  PE.loading = 0;
+  if (st != 200 || !body)
+    return;
+  cJSON *j = net_json(body);
+  if (cJSON_IsObject(j)) {
+    PE.totalItems = (int)js_num(j, "total", 0);
+    PE.hasMore = js_bool(j, "hasMore", 0);
+    const cJSON *arr = js_arr(j, "items"), *it;
+    if (!PE.items)
+      PE.items = calloc(AV_MAX_ITEMS, sizeof(AvItem));
+    if (PE.items) {
+      cJSON_ArrayForEach(it, arr) {
+        if (PE.nItems >= AV_MAX_ITEMS)
+          break;
+        const char *u = js_str(it, "url", "");
+        const char *nm = js_str(it, "name", "");
+        if (!*u)
+          continue;
+        snprintf(PE.items[PE.nItems].url, sizeof PE.items[0].url, "%s", u);
+        snprintf(PE.items[PE.nItems].name, sizeof PE.items[0].name, "%s", nm);
+        PE.nItems++;
+      }
+    }
+    if (PE.nItems >= AV_MAX_ITEMS)
+      PE.hasMore = 0;
+  }
+  net_json_free(j);
+}
+
+static void avatar_load_cat(int catIdx, int page) {
+  if (catIdx < 0 || catIdx >= PE.nCats || !strcmp(PE.cats[catIdx].id, "__url"))
+    return;
+  PE.catIdx = catIdx;
+  if (page == 0) {
+    PE.reqGen++;
+    PE.nItems = 0;
+    PE.totalItems = PE.cats[catIdx].count;
+    PE.gIdx = 0;
+    PE.page = 0;
+    PE.hasMore = 0;
+    PE.scrollY = PE.targetScrollY = 0;
+  } else {
+    PE.page = page;
+  }
+  PE.loading = 1;
+  char base[320], enc[96], url[512];
+  cloudsync_base_url(base, sizeof base);
+  url_enc_param(enc, sizeof enc, PE.cats[catIdx].id);
+  snprintf(url, sizeof url, "%s/api/avatars?cat=%s&page=%d&limit=60", base, enc, page);
+  if (!net_get(url, on_avatar_items, (void *)(uintptr_t)PE.reqGen))
+    PE.loading = 0;
+}
+
+static void avatar_gallery_open(void) {
+  PE.mode = 2;
+  PE.gZone = 1;
+  PE.err[0] = 0;
+  PE.gFoc = 0;
+  if (!PE.items)
+    PE.items = calloc(AV_MAX_ITEMS, sizeof(AvItem));
+  if (!PE.catsLoaded && !PE.catsLoading) {
+    PE.reqGen++;
+    PE.catsLoading = 1;
+    char base[320], url[420];
+    cloudsync_base_url(base, sizeof base);
+    snprintf(url, sizeof url, "%s/api/avatars?cat=list", base);
+    if (!net_get(url, on_avatar_cats, (void *)(uintptr_t)PE.reqGen))
+      PE.catsLoading = 0;
+  } else if (PE.catsLoaded && PE.nItems == 0 && PE.nCats > 0) {
+    int pick = (PE.nCats > 1 && PE.cats[0].isMine && PE.cats[0].count == 0) ? 1 : 0;
+    avatar_load_cat(pick, 0);
+  }
+}
+
+static void edit_open_for(int profileId, int returnToPicker, int directAvatar) {
+  NvProfile p;
+  int found = 0;
+  for (int i = 0; i < prof_count(); i++) {
+    if (prof_get(i, &p) && p.index == profileId) {
+      found = 1;
+      break;
+    }
+  }
+  if (!found)
+    return;
+  PE.profId = profileId;
+  PE.returnToPicker = returnToPicker;
+  PE.directAvatar = directAvatar;
+  PE.row = 0;
+  PE.pinDirty = 0;
+  PE.newPin[0] = 0;
+  PE.hasPin = p.pin;
+  PE.err[0] = 0;
+  snprintf(PE.name, sizeof PE.name, "%s", p.name);
+  snprintf(PE.avatar, sizeof PE.avatar, "%s", p.avatar);
+  PE.colorIdx = 0;
+  for (int i = 0; i < 6; i++)
+    if ((p.color & 0xFFFFFFu) == EDIT_COLORS[i])
+      PE.colorIdx = i;
+  if (directAvatar)
+    avatar_gallery_open();
+  else
+    PE.mode = 1;
+}
+
+static void edit_pin_submit(int index, const char *pin, NvDoneCb done, void *ud) {
+  (void)index;
+  snprintf(PE.newPin, sizeof PE.newPin, "%s", pin ? pin : "");
+  PE.hasPin = PE.newPin[0] != 0;
+  PE.pinDirty = PE.hasPin ? 1 : 2;
+  P.pinMode = 0;
+  P.setPin = 0;
+  P.submit = NULL;
+  P.onPin = NULL;
+  if (done)
+    done(1, NULL, ud);
+  toast(T("PIN ready — press Save changes"), 2200, NULL);
+}
+
+static void edit_save(void) {
+  char nm[64];
+  snprintf(nm, sizeof nm, "%s", PE.name);
+  size_t len = strlen(nm);
+  while (len && nm[len - 1] == ' ')
+    nm[--len] = 0;
+  if (!len) {
+    snprintf(PE.err, sizeof PE.err, "%s", T("Enter a name"));
+    return;
+  }
+  NvProfile orig;
+  int hadOrig = 0;
+  for (int i = 0; i < prof_count(); i++)
+    if (prof_get(i, &orig) && orig.index == PE.profId) {
+      hadOrig = 1;
+      break;
+    }
+  if (!hadOrig || strcmp(orig.name, nm) != 0) {
+    if (!prof_rename(PE.profId, nm)) {
+      snprintf(PE.err, sizeof PE.err, "%s", T("Another profile has that name"));
+      return;
+    }
+  }
+  unsigned col = EDIT_COLORS[PE.colorIdx];
+  prof_color_set(PE.profId, col);
+  prof_avatar_set(PE.profId, PE.avatar);
+  const char *pinPush = NULL;
+  if (PE.pinDirty == 1) {
+    prof_pin_set(PE.profId, PE.newPin);
+    pinPush = PE.newPin;
+  } else if (PE.pinDirty == 2) {
+    prof_pin_set(PE.profId, "");
+    pinPush = "";
+  }
+  cloudsync_push_profile_meta(PE.profId, nm, col, PE.avatar, pinPush);
+  sound_play(SND_TOGGLE);
+  toast(T(cloudsync_connected() ? "Profile saved & synced!" : "Profile saved!"), 2400, NULL);
+  PE.mode = 0;
+  P.editPickMode = 0;
+  if (!PE.returnToPicker)
+    close_now();
+}
+
+static void pe_open_text(int textMode, const char *initial) {
+  PE.mode = textMode;
+  PE.err[0] = 0;
+  snprintf(PE.draft, sizeof PE.draft, "%s", initial ? initial : "");
+  if (osk_system()) {
+    osk_system_open(PE.draft, textMode == 3 ? KB_NAME : KB_TEXT);
+    return;
+  }
+  osk_open(&P.osk);
+  P.osk.shift = textMode == 3 && !PE.draft[0];
+}
+
+static void pe_text_submit(void) {
+  size_t n = strlen(PE.draft);
+  while (n && PE.draft[n - 1] == ' ')
+    PE.draft[--n] = 0;
+  if (PE.mode == 3) {
+    if (!n) {
+      snprintf(PE.err, sizeof PE.err, "%s", T("Enter a name"));
+      return;
+    }
+    snprintf(PE.name, sizeof PE.name, "%s", PE.draft);
+    osk_close(&P.osk);
+    if (osk_system())
+      nkb_close();
+    PE.mode = 1;
+    sound_play(SND_TOGGLE);
+    return;
+  }
+  if (PE.mode == 4) {
+    snprintf(PE.avatar, sizeof PE.avatar, "%s", PE.draft);
+    osk_close(&P.osk);
+    if (osk_system())
+      nkb_close();
+    if (PE.directAvatar) {
+      prof_avatar_set(PE.profId, PE.avatar);
+      push_profile_meta_by_id(PE.profId, NULL);
+      toast(T(PE.avatar[0] ? "Profile avatar updated" : "Profile avatar cleared"), 2200, NULL);
+      close_now();
+    } else {
+      PE.mode = 1;
+    }
+    sound_play(SND_TOGGLE);
+  }
+}
+
+static void pe_pick_avatar(int idx) {
+  if (!PE.items || idx < 0 || idx >= PE.nItems)
+    return;
+  snprintf(PE.avatar, sizeof PE.avatar, "%s", PE.items[idx].url);
+  sound_play(SND_TOGGLE);
+  if (PE.directAvatar) {
+    prof_avatar_set(PE.profId, PE.avatar);
+    push_profile_meta_by_id(PE.profId, NULL);
+    toast(T(cloudsync_connected() ? "Avatar updated & synced!" : "Profile avatar updated"), 2400, NULL);
+    close_now();
+  } else {
+    PE.mode = 1;
+    toast(T("Avatar selected!"), 1600, NULL);
+  }
+}
+
+static void pe_act_row(int row) {
+  PE.row = row;
+  PE.err[0] = 0;
+  if (row == 0) {
+    sound_play(SND_TOGGLE);
+    avatar_gallery_open();
+  } else if (row == 1) {
+    pe_open_text(3, PE.name);
+  } else if (row == 2) {
+    PE.colorIdx = (PE.colorIdx + 1) % 6;
+    sound_focus();
+  } else if (row == 3) {
+    NvProfile p;
+    memset(&p, 0, sizeof p);
+    p.index = PE.profId;
+    snprintf(p.name, sizeof p.name, "%s", PE.name);
+    P.pinFor = p;
+    P.setPin = 1;
+    P.pinMode = 1;
+    P.pad = 0;
+    P.pin[0] = P.pinFirst[0] = 0;
+    P.err[0] = 0;
+    P.submit = edit_pin_submit;
+    P.onPin = NULL;
+  } else if (row == 4) {
+    edit_save();
+  }
+}
+
+static int pe_key(int k) {
+  if (PE.mode == 3 || PE.mode == 4) {
+    if (k == K_BACK && (!PE.draft[0] || osk_system() || !P.osk.open)) {
+      osk_close(&P.osk);
+      if (osk_system())
+        nkb_close();
+      PE.err[0] = 0;
+      PE.mode = (PE.mode == 4) ? 2 : 1;
+      return 1;
+    }
+    if (osk_system()) {
+      if (k == K_OK && nkb_on() && !SDL_IsTextInputActive() && (!PE.draft[0] || PE.err[0]))
+        osk_system_open(PE.draft, PE.mode == 3 ? KB_NAME : KB_TEXT);
+      else if (k == K_OK) {
+        if (nkb_on())
+          nkb_close();
+        PE.err[0] = 0;
+        pe_text_submit();
+      }
+      return 1;
+    }
+#if SB_WINDOWED
+    if (k == K_OK && plat_text_input() && !app_ptr_pressing()) {
+      PE.err[0] = 0;
+      pe_text_submit();
+      return 1;
+    }
+#endif
+    PE.err[0] = 0;
+    if (osk_key(&P.osk, k, PE.draft, PE.mode == 3 ? 21 : sizeof PE.draft - 1) == 2)
+      pe_text_submit();
+    return 1;
+  }
+
+  if (PE.mode == 1) { /* Visual Profile Editor modal */
+    if (k == K_BACK) {
+      PE.mode = 0;
+      if (!PE.returnToPicker)
+        close_now();
+      return 1;
+    }
+    if (k == K_UP && PE.row > 0) {
+      PE.row--;
+      sound_focus();
+    } else if (k == K_DOWN && PE.row < 4) {
+      PE.row++;
+      sound_focus();
+    } else if (k == K_LEFT) {
+      if (PE.row == 2) {
+        PE.colorIdx = (PE.colorIdx + 5) % 6;
+        sound_focus();
+      } else if (PE.row == 3 && PE.hasPin) {
+        PE.hasPin = 0;
+        PE.pinDirty = 2;
+        sound_play(SND_TOGGLE);
+        toast(T("PIN will be removed when saved"), 2000, NULL);
+      }
+    } else if (k == K_RIGHT) {
+      if (PE.row == 2) {
+        PE.colorIdx = (PE.colorIdx + 1) % 6;
+        sound_focus();
+      } else if (PE.row == 3 && PE.hasPin) {
+        PE.hasPin = 0;
+        PE.pinDirty = 2;
+        sound_play(SND_TOGGLE);
+        toast(T("PIN will be removed when saved"), 2000, NULL);
+      }
+    } else if (k == K_OK) {
+      pe_act_row(PE.row);
+    }
+    return 1;
+  }
+
+  if (PE.mode == 2) { /* 6-column Netflix/Xbox Avatar Gallery */
+    if (k == K_BACK) {
+      if (PE.directAvatar)
+        close_now();
+      else
+        PE.mode = 1;
+      return 1;
+    }
+    if (PE.gZone == 0) { /* Category chips bar */
+      if (k == K_LEFT && PE.catIdx > 0) {
+        PE.catIdx--;
+        sound_focus();
+        if (strcmp(PE.cats[PE.catIdx].id, "__url") != 0)
+          avatar_load_cat(PE.catIdx, 0);
+      } else if (k == K_RIGHT && PE.catIdx + 1 < PE.nCats) {
+        PE.catIdx++;
+        sound_focus();
+        if (strcmp(PE.cats[PE.catIdx].id, "__url") != 0)
+          avatar_load_cat(PE.catIdx, 0);
+      } else if (k == K_DOWN) {
+        if (PE.nItems > 0) {
+          PE.gZone = 1;
+          sound_focus();
+        }
+      } else if (k == K_OK) {
+        if (PE.catIdx >= 0 && PE.catIdx < PE.nCats && !strcmp(PE.cats[PE.catIdx].id, "__url")) {
+          pe_open_text(4, PE.avatar);
+        } else if (PE.nItems > 0) {
+          PE.gZone = 1;
+          sound_focus();
+        }
+      }
+      return 1;
+    }
+    /* Grid navigation */
+    int cols = form_touch() ? 3 : AV_COLS;
+    if (PE.nItems == 0) {
+      if (k == K_UP || k == K_LEFT || k == K_RIGHT)
+        PE.gZone = 0;
+      return 1;
+    }
+    if (PE.gIdx >= PE.nItems)
+      PE.gIdx = PE.nItems - 1;
+    int r = PE.gIdx / cols, c = PE.gIdx % cols;
+    if (k == K_LEFT && c > 0) {
+      PE.gIdx--;
+      sound_focus();
+    } else if (k == K_RIGHT && c + 1 < cols && PE.gIdx + 1 < PE.nItems) {
+      PE.gIdx++;
+      sound_focus();
+    } else if (k == K_UP) {
+      if (r == 0) {
+        PE.gZone = 0;
+        sound_focus();
+      } else {
+        PE.gIdx -= cols;
+        sound_focus();
+      }
+    } else if (k == K_DOWN) {
+      if (PE.gIdx + cols < PE.nItems) {
+        PE.gIdx += cols;
+        sound_focus();
+      } else if (PE.gIdx < PE.nItems - 1) {
+        PE.gIdx = PE.nItems - 1;
+        sound_focus();
+      }
+      int totalRows = (PE.nItems + cols - 1) / cols;
+      int curRow = PE.gIdx / cols;
+      if (PE.hasMore && !PE.loading && curRow >= totalRows - 2)
+        avatar_load_cat(PE.catIdx, PE.page + 1);
+    } else if (k == K_OK) {
+      pe_pick_avatar(PE.gIdx);
+    }
+    return 1;
+  }
+  return 0;
+}
+
+static void h_pe_row_foc(int r, int b) { (void)b; PE.row = r; }
+static void h_pe_row_act(int r, int b) { (void)b; pe_act_row(r); }
+static void h_pe_col_act(int c, int b) { (void)b; PE.row = 2; PE.colorIdx = c; sound_focus(); }
+static void h_pe_cat_foc(int i, int b) { (void)b; PE.gZone = 0; PE.catIdx = i; }
+static void h_pe_cat_act(int i, int b) {
+  (void)b;
+  PE.catIdx = i;
+  if (i >= 0 && i < PE.nCats && !strcmp(PE.cats[i].id, "__url"))
+    pe_open_text(4, PE.avatar);
+  else {
+    PE.gZone = 0;
+    avatar_load_cat(i, 0);
+  }
+}
+static void h_pe_av_foc(int i, int b) { (void)b; PE.gZone = 1; PE.gIdx = i; }
+static void h_pe_av_act(int i, int b) { (void)b; pe_pick_avatar(i); }
+static void h_pe_text_field(int a, int b) {
+  (void)a;
+  (void)b;
+  if (P.open && (PE.mode == 3 || PE.mode == 4))
+    osk_system_open(PE.draft, PE.mode == 3 ? KB_NAME : KB_TEXT);
+}
+static void h_pe_text_save(int a, int b) {
+  (void)a;
+  (void)b;
+  if (P.open && (PE.mode == 3 || PE.mode == 4)) {
+    nkb_close();
+    pe_text_submit();
+  }
+}
+
+static void pe_draw(void) {
+  int ph = form_touch();
+  if (PE.mode == 3 || PE.mode == 4) { /* Name or Manual Avatar URL input */
+    float bar = phone_top_inset() + PH_TOPBAR / 2;
+    float kw = ph ? fminf(SB_W - 32, 440) : 10 * 76 + 9 * 8;
+    float fx = SB_W / 2 - kw / 2, fy = ph ? bar + PH_TOPBAR / 2 + 12 : 270, fh = ph ? 52 : 92;
+    char shown[528];
+    snprintf(shown, sizeof shown, "%s|", PE.draft);
+    text_draw(PE.mode == 3 ? T("Profile name") : T("Profile avatar URL"), SB_W / 2,
+              ph ? bar - text_line_height(22) / 2.0f : 130, ph ? 22 : 56, 700, WHITE_A(255), -0.5f, ph ? SB_W - 128 : 0,
+              ALIGN_CENTER);
+    if (PE.mode == 4)
+      text_draw(T("Direct PNG/JPG URL (leave empty to use initial)"), SB_W / 2, ph ? fy - 24 : fy - 42, ph ? 13 : 22,
+                500, WHITE_A(165), 0, SB_W - 64, ALIGN_CENTER);
+    gfx_rrect(fx, fy, kw, fh, ph ? 12 : 20, WHITE_A(26));
+    text_draw(shown, SB_W / 2, fy + fh / 2 - text_line_height(ph ? 18 : 34) / 2, ph ? 18 : 34, 600, WHITE_A(245), 0,
+              kw - 40, ALIGN_CENTER);
+    if (PE.err[0])
+      text_draw(PE.err, SB_W / 2, fy + fh + 14, ph ? 14 : 24, 500, RGB(0xff, 0x9a, 0x9a), 0, SB_W - 32, ALIGN_CENTER);
+    if (!ph)
+      osk_draw(&P.osk, fx, fy + fh + 66, kw);
+    else if (P.open) {
+      hit_act(fx, fy, kw, fh, h_pe_text_field, 0, 0);
+      phone_button(T("Save"), NULL, fx, fy + fh + 44, kw, 48, 1, h_pe_text_save, 0, 0);
+    }
+    return;
+  }
+
+  if (PE.mode == 1) { /* Clean monochrome Visual Profile Editor card */
+    float cw = ph ? fminf(SB_W - 28, 440) : 1140;
+    float ch = ph ? fminf(SB_H - 96, 620) : 680;
+    float cx = SB_W / 2 - cw / 2, cy = SB_H / 2 - ch / 2;
+    gfx_shadow(cx, cy + 20, cw, ch, 28, 60, BLACK_A(170));
+    gfx_rrect(cx, cy, cw, ch, 28, RGBA(18, 18, 24, 248));
+    gfx_ring(cx, cy, cw, ch, 28, 1.5f, WHITE_A(36));
+
+    unsigned col = EDIT_COLORS[PE.colorIdx];
+    float lx = cx + (ph ? cw / 2 : 190);
+    float avD = ph ? 96 : 220;
+    float avX = ph ? lx - avD / 2 : cx + 76;
+    float avY = ph ? cy + 28 : cy + 145;
+
+    /* Header */
+    if (!ph)
+      text_draw(T("Edit profile"), cx + 76, cy + 44, 40, 700, WHITE_A(255), -0.4f, 500, ALIGN_LEFT);
+
+    /* Avatar preview */
+    float avR = avD * 0.14f;
+    gfx_shadow(avX, avY + 12, avD, avD, avR, 28, BLACK_A(130));
+    gfx_rrect(avX, avY, avD, avD, avR, RGB((col >> 16) & 255, (col >> 8) & 255, col & 255));
+    if (!profile_avatar_draw_r(PE.avatar, avX, avY, avD, avR)) {
+      char ini[8] = { 0 };
+      const unsigned char *u = (const unsigned char *)PE.name;
+      int len = !*u ? 0 : (*u & 0x80) ? ((*u & 0xe0) == 0xc0 ? 2 : (*u & 0xf0) == 0xe0 ? 3 : 4) : 1;
+      memcpy(ini, PE.name, (size_t)len);
+      if (ini[0] >= 'a' && ini[0] <= 'z')
+        ini[0] -= 32;
+      float px = avD * 0.46f;
+      text_draw(ini, avX + avD / 2, avY + avD / 2 - text_line_height(px) / 2, px, 700, WHITE_A(255), 0, 0,
+                ALIGN_CENTER);
+    }
+    gfx_ring(avX, avY, avD, avD, avR, 2, WHITE_A(56));
+    if (!ph) {
+      text_draw(PE.name, avX + avD / 2, avY + avD + 26, 30, 700, WHITE_A(245), 0, 280, ALIGN_CENTER);
+      text_draw(cloudsync_connected() ? T("Synced with Cloud Sync") : T("Local profile on this TV"), avX + avD / 2,
+                avY + avD + 68, 18, 500, WHITE_A(135), 0, 280, ALIGN_CENTER);
+    }
+
+    /* Right column rows (or stacked on phone) */
+    float rx = ph ? cx + 20 : cx + 380;
+    float rw = ph ? cw - 40 : cw - 440;
+    float ry = ph ? avY + avD + 24 : cy + 122;
+    float rh = ph ? 66 : 84;
+    float rgap = ph ? 10 : 14;
+
+    const char *titles[5] = { T("Choose avatar"), T("Profile name"), T("Profile colour"), T("Profile PIN"),
+                              T("Save changes") };
+    char subs[5][128];
+    snprintf(subs[0], sizeof subs[0], "%s", T("My Avatars  \xc2\xb7  Netflix  \xc2\xb7  Disney+  \xc2\xb7  Series  \xc2\xb7  Xbox"));
+    snprintf(subs[1], sizeof subs[1], "%s", PE.name[0] ? PE.name : T("Enter a name"));
+    subs[2][0] = 0;
+    snprintf(subs[3], sizeof subs[3], "%s",
+             PE.hasPin ? T("PIN active (Left/Right removes \xc2\xb7 OK changes)") : T("No PIN (OK to set)"));
+    subs[4][0] = 0;
+
+    for (int i = 0; i < 5; i++) {
+      float y = ry + i * (rh + rgap);
+      int f = (!ph && PE.row == i);
+      int isSave = (i == 4);
+      if (isSave) {
+        y += ph ? 6 : 12;
+        float sh = ph ? 52 : 68;
+        gfx_rrect(rx, y, rw, sh, sh / 2, f ? WHITE_A(255) : WHITE_A(34));
+        if (!f)
+          gfx_ring(rx, y, rw, sh, sh / 2, 1.5f, WHITE_A(90));
+        text_draw(titles[i], rx + rw / 2, y + sh / 2 - text_line_height(ph ? 18 : 26) / 2, ph ? 18 : 26, 700,
+                  f ? RGB(10, 10, 14) : WHITE_A(245), 0, rw - 32, ALIGN_CENTER);
+        if (P.open)
+          hit_add(rx, y, rw, sh, h_pe_row_foc, h_pe_row_act, i, 0);
+        continue;
+      }
+      gfx_rrect(rx, y, rw, rh, 16, f ? WHITE_A(242) : WHITE_A(16));
+      if (!f)
+        gfx_ring(rx, y, rw, rh, 16, 1.2f, WHITE_A(28));
+      uint32_t fg = f ? RGB(12, 12, 18) : WHITE_A(245);
+      uint32_t subFg = f ? RGBA(20, 20, 28, 175) : WHITE_A(145);
+      if (i == 2) {
+        /* Inline 6-color swatch picker */
+        text_draw(titles[i], rx + 24, y + rh / 2 - text_line_height(ph ? 16 : 24) / 2, ph ? 16 : 24, 600, fg, 0,
+                  rw * 0.42f, ALIGN_LEFT);
+        float sd = ph ? 26 : 36, sg = ph ? 10 : 16;
+        float sx0 = rx + rw - 24 - (6 * sd + 5 * sg);
+        for (int c = 0; c < 6; c++) {
+          float sx = sx0 + c * (sd + sg), sy = y + rh / 2 - sd / 2;
+          unsigned cc = EDIT_COLORS[c];
+          gfx_circle(sx + sd / 2, sy + sd / 2, sd / 2, RGB((cc >> 16) & 255, (cc >> 8) & 255, cc & 255));
+          if (c == PE.colorIdx)
+            gfx_ring(sx - 4, sy - 4, sd + 8, sd + 8, (sd + 8) / 2, 3, f ? RGB(12, 12, 18) : WHITE_A(255));
+          if (P.open)
+            hit_act(sx - 4, sy - 4, sd + 8, sd + 8, h_pe_col_act, c, 0);
+        }
+      } else {
+        text_draw(titles[i], rx + 24, y + (ph ? 11 : 15), ph ? 16 : 24, 700, fg, 0, rw - 64, ALIGN_LEFT);
+        text_draw(subs[i], rx + 24, y + (ph ? 36 : 47), ph ? 12 : 18, 400, subFg, 0, rw - 64, ALIGN_LEFT);
+        text_draw("\xe2\x80\xba", rx + rw - 28, y + rh / 2 - text_line_height(ph ? 20 : 30) / 2, ph ? 20 : 30, 600,
+                  subFg, 0, 0, ALIGN_CENTER);
+      }
+      if (P.open)
+        hit_add(rx, y, rw, rh, h_pe_row_foc, h_pe_row_act, i, 0);
+    }
+    if (PE.err[0])
+      text_draw(PE.err, rx + rw / 2, cy + ch - 34, ph ? 13 : 20, 600, RGB(0xff, 0x9a, 0x9a), 0, rw, ALIGN_CENTER);
+    return;
+  }
+
+  if (PE.mode == 2) { /* Full-screen Netflix / Xbox 6-column Avatar Gallery */
+    float padX = ph ? 20 : 120;
+    float topY = ph ? phone_top_inset() + 18 : 48;
+    char hdr[128];
+    snprintf(hdr, sizeof hdr, "%s  \xc2\xb7  %s", T("Choose avatar"), PE.name);
+    text_draw(hdr, ph ? padX + 44 : padX, topY, ph ? 22 : 42, 700, WHITE_A(255), -0.4f, SB_W - padX * 2 - 220,
+              ALIGN_LEFT);
+    if (!ph) {
+      char cnt[64] = "";
+      if (PE.nItems > 0)
+        snprintf(cnt, sizeof cnt, "%d / %d", PE.gIdx + 1, PE.totalItems > PE.nItems ? PE.totalItems : PE.nItems);
+      text_draw(cnt, SB_W - padX, topY + 12, 22, 600, WHITE_A(165), 0, 200, ALIGN_RIGHT);
+    }
+
+    /* Horizontal category chips bar (★ Meus Avatares separated first!) */
+    float chipY = ph ? topY + 48 : 118;
+    float chipH = ph ? 38 : 50;
+    float chipX = padX - PE.chipScrollX;
+    float focusChipL = 0, focusChipR = 0;
+    gfx_clip_push(padX - 6, chipY - 6, SB_W - padX * 2 + 12, chipH + 12);
+    for (int i = 0; i < PE.nCats; i++) {
+      const AvCat *c = &PE.cats[i];
+      char lb[64];
+      if (c->count > 0)
+        snprintf(lb, sizeof lb, "%s (%d)", c->label, c->count);
+      else
+        snprintf(lb, sizeof lb, "%s", c->label);
+      int fpx = ph ? 13 : 20;
+      float tw = text_width(lb, fpx, 600, 0);
+      float cw = tw + (ph ? 26 : 42);
+      int active = (i == PE.catIdx);
+      int foc = (PE.gZone == 0 && active);
+      uint32_t bg = foc ? WHITE_A(255) : active ? WHITE_A(56) : WHITE_A(18);
+      uint32_t fg = foc ? RGB(10, 10, 14) : WHITE_A(active ? 255 : 195);
+      gfx_rrect(chipX, chipY, cw, chipH, chipH / 2, bg);
+      if (c->isMine && !foc)
+        gfx_ring(chipX, chipY, cw, chipH, chipH / 2, 1.5f, WHITE_A(120));
+      else if (active && !foc)
+        gfx_ring(chipX, chipY, cw, chipH, chipH / 2, 1.5f, WHITE_A(90));
+      text_draw(lb, chipX + cw / 2, chipY + chipH / 2 - text_line_height(fpx) / 2, fpx, 600, fg, 0, cw - 12,
+                ALIGN_CENTER);
+      if (P.open)
+        hit_add(chipX, chipY, cw, chipH, h_pe_cat_foc, h_pe_cat_act, i, 0);
+      if (active) {
+        focusChipL = chipX + PE.chipScrollX - padX;
+        focusChipR = focusChipL + cw;
+      }
+      chipX += cw + (ph ? 8 : 14);
+      if (c->isMine && i + 1 < PE.nCats) {
+        /* Subtle vertical separator between "★ Meus Avatares" and Community packs */
+        gfx_rect(chipX, chipY + 10, 1.5f, chipH - 20, WHITE_A(48));
+        chipX += ph ? 10 : 16;
+      }
+    }
+    gfx_clip_pop();
+    float barW = SB_W - padX * 2;
+    if (focusChipR - PE.targetChipScrollX > barW - 40)
+      PE.targetChipScrollX = focusChipR - barW + 40;
+    else if (focusChipL - PE.targetChipScrollX < 0)
+      PE.targetChipScrollX = focusChipL;
+    if (PE.targetChipScrollX < 0)
+      PE.targetChipScrollX = 0;
+
+    /* 6-Column Lazy-Loading Avatar Grid */
+    float gridTop = chipY + chipH + (ph ? 18 : 28);
+    float gridH = SB_H - gridTop - (ph ? 20 : 62);
+    int cols = ph ? 3 : AV_COLS;
+    float gap = ph ? 14 : 34;
+    float cell = ph ? (SB_W - padX * 2 - gap * (cols - 1)) / cols : 206;
+    float gridW = cols * cell + (cols - 1) * gap;
+    float gx0 = SB_W / 2 - gridW / 2;
+    float rowH = cell + gap;
+
+    if (PE.catsLoading || (PE.loading && PE.nItems == 0)) {
+      text_draw(T("Loading avatars\xe2\x80\xa6"), SB_W / 2, gridTop + gridH * 0.42f, ph ? 16 : 28, 600, WHITE_A(170), 0,
+                600, ALIGN_CENTER);
+    } else if (PE.nItems == 0) {
+      text_draw(T("No avatars in this category"), SB_W / 2, gridTop + gridH * 0.42f, ph ? 16 : 28, 600, WHITE_A(155), 0,
+                600, ALIGN_CENTER);
+    } else {
+      int focRow = PE.gIdx / cols;
+      float desiredY = focRow * rowH - rowH * 0.55f;
+      int totalRows = (PE.nItems + cols - 1) / cols;
+      float maxScroll = totalRows * rowH - gridH + 24;
+      if (maxScroll < 0)
+        maxScroll = 0;
+      if (desiredY < 0)
+        desiredY = 0;
+      if (desiredY > maxScroll)
+        desiredY = maxScroll;
+      PE.targetScrollY = desiredY;
+
+      gfx_clip_push(0, gridTop - 16, SB_W, gridH + 24);
+      int firstRow = (int)(PE.scrollY / rowH) - 1;
+      if (firstRow < 0)
+        firstRow = 0;
+      int lastRow = (int)((PE.scrollY + gridH) / rowH) + 1;
+      int startI = firstRow * cols;
+      int endI = (lastRow + 1) * cols;
+      if (endI > PE.nItems)
+        endI = PE.nItems;
+
+      for (int pass = 0; pass < 2; pass++) {
+        for (int i = startI; i < endI; i++) {
+          int foc = (PE.gZone == 1 && i == PE.gIdx);
+          if ((pass == 0 && foc) || (pass == 1 && !foc))
+            continue;
+          int r = i / cols, c = i % cols;
+          float x = gx0 + c * (cell + gap);
+          float y = gridTop + r * rowH - PE.scrollY;
+          if (y + cell < gridTop - 40 || y > gridTop + gridH + 40)
+            continue;
+          float sc = foc ? 1.0f + 0.10f * PE.gFoc : 1.0f;
+          float rad = cell * 0.14f;
+          gfx_scale_push(sc, sc, x + cell / 2, y + cell / 2);
+          if (foc)
+            gfx_shadow(x, y + 10, cell, cell, rad, 24, BLACK_A(160));
+          gfx_rrect(x, y, cell, cell, rad, RGBA(26, 26, 34, 240));
+          profile_avatar_draw_r(PE.items[i].url, x, y, cell, rad);
+          int isCurrent = PE.avatar[0] && !strcmp(PE.avatar, PE.items[i].url);
+          if (isCurrent) {
+            gfx_circle(x + cell - 22, y + 22, 16, WHITE_A(245));
+            icon_draw("check", x + cell - 31, y + 13, 18, RGB(10, 10, 14));
+          }
+          if (foc)
+            gfx_ring_out(x, y, cell, cell, rad, 4, WHITE_A(255));
+          else
+            gfx_ring(x, y, cell, cell, rad, 1, WHITE_A(24));
+          gfx_scale_pop();
+          if (P.open)
+            hit_add(x, y, cell, cell, h_pe_av_foc, h_pe_av_act, i, 0);
+        }
+      }
+      gfx_clip_pop();
+
+      /* Focused avatar caption & subtle help bar at bottom */
+      if (!ph) {
+        const char *cap = (PE.gZone == 1 && PE.gIdx >= 0 && PE.gIdx < PE.nItems) ? PE.items[PE.gIdx].name : "";
+        if (*cap)
+          text_draw(cap, padX, SB_H - 46, 20, 600, WHITE_A(215), 0, SB_W * 0.48f, ALIGN_LEFT);
+        text_draw(T("\xe2\x96\xb2 Categories  \xc2\xb7  OK select  \xc2\xb7  Back"), SB_W - padX, SB_H - 46, 19, 500,
+                  WHITE_A(135), 0, 560, ALIGN_RIGHT);
+      }
+    }
+  }
 }
 static void leave_for(int index) {
   int mode = P.mode;
@@ -225,6 +1084,7 @@ static void add_submit(void) {
       snprintf(P.err, sizeof P.err, "%s", T("Another profile has that name"));
       return;
     }
+    push_profile_meta_by_id(prof_current(), NULL); /* CUSTOM_FORK: sync rename to Cloudflare D1 */
     close_now();
     return;
   }
@@ -233,12 +1093,18 @@ static void add_submit(void) {
 }
 static void choose(int i) {
   if (i >= prof_count()) {
-    add_open();
+    if (!P.editPickMode)
+      add_open();
     return;
   }
   NvProfile p;
   if (!prof_get(i, &p))
     return;
+  if (P.editPickMode) { /* CUSTOM_FORK: open visual Profile Editor for this profile */
+    sound_play(SND_TOGGLE);
+    edit_open_for(p.index, 1, 0);
+    return;
+  }
   if (!p.pin) {
     leave_for(p.index);
     return;
@@ -283,6 +1149,7 @@ static void pad_press(int k) {
         return;
       }
       prof_pin_set(P.pinFor.index, P.pin);
+      push_profile_meta_by_id(P.pinFor.index, P.pin); /* CUSTOM_FORK: sync PIN to Cloudflare D1 */
       close_now();
       return;
     }
@@ -308,7 +1175,8 @@ static int current_locked(void) {
   return 0;
 }
 int profiles_back_leaves(void) {
-  return P.open && app_splash_done && !P.addMode && !P.pinMode && P.mode == PF_START && current_locked();
+  return P.open && app_splash_done && !P.addMode && !P.pinMode && !PE.mode && !P.editPickMode && P.mode == PF_START &&
+         current_locked();
 }
 static int key(int k) {
   if (!P.open || (P.mode == PF_START && !app_splash_done))
@@ -354,6 +1222,11 @@ static int key(int k) {
     if (k == K_BACK) {
       P.pinMode = 0;
       P.err[0] = 0;
+      if (PE.mode) {
+        P.setPin = 0;
+        P.submit = NULL;
+        return 1;
+      }
       if (P.back)
         back_out();
       else if (P.setPin || P.onPin)
@@ -373,7 +1246,9 @@ static int key(int k) {
       pad_press(P.pad);
     return 1;
   }
-  int n = tile_count();
+  if (PE.mode) /* CUSTOM_FORK: Visual Profile Editor & Avatar Gallery */
+    return pe_key(k);
+  int n = P.editPickMode ? prof_count() : tile_count();
   if (P.idx >= n && n > 0)
     P.idx = n - 1;
   if (P.reorderMode) { /* CUSTOM_FORK: local TV profile reordering */
@@ -397,18 +1272,26 @@ static int key(int k) {
     }
     return 1;
   }
-  if (P.syncBtn) { /* CUSTOM_FORK: Cloud Sync & Reorder buttons below profiles */
+  if (P.syncBtn) { /* CUSTOM_FORK: Cloud Sync (1), Edit Profiles (2), Reorder (3) buttons below profiles */
+    int canEdit = prof_local() && prof_count() > 0;
     int canReorder = prof_local() && prof_count() > 1;
+    int maxBtn = canReorder ? 3 : canEdit ? 2 : 1;
     if (k == K_UP)
       P.syncBtn = 0;
-    else if (k == K_LEFT && P.syncBtn == 2)
-      P.syncBtn = 1;
-    else if (k == K_RIGHT && P.syncBtn == 1 && canReorder)
-      P.syncBtn = 2;
+    else if (k == K_LEFT && P.syncBtn > 1)
+      P.syncBtn--;
+    else if (k == K_RIGHT && P.syncBtn < maxBtn)
+      P.syncBtn++;
     else if (k == K_OK) {
       if (P.syncBtn == 1)
         sync_open();
-      else if (P.syncBtn == 2 && canReorder) {
+      else if (P.syncBtn == 2 && canEdit) {
+        P.syncBtn = 0;
+        if (P.idx >= prof_count())
+          P.idx = 0;
+        P.editPickMode = 1;
+        sound_play(SND_TOGGLE);
+      } else if (P.syncBtn == 3 && canReorder) {
         P.syncBtn = 0;
         if (P.idx >= prof_count())
           P.idx = 0;
@@ -419,7 +1302,7 @@ static int key(int k) {
       P.syncBtn = 0;
     return 1;
   }
-  if (k == K_DOWN && prof_local()) {
+  if (k == K_DOWN && prof_local() && !P.editPickMode) {
     P.holdOk = 0;
     P.syncBtn = 1;
   } else if (k == K_LEFT && P.idx > 0) {
@@ -429,7 +1312,7 @@ static int key(int k) {
     P.holdOk = 0;
     P.idx++;
   } else if (k == K_OK) {
-    if (prof_local() && prof_count() > 1 && P.idx < prof_count() && !app_ptr_pressing()) {
+    if (!P.editPickMode && prof_local() && prof_count() > 1 && P.idx < prof_count() && !app_ptr_pressing()) {
       if (!P.holdOk) {
         P.holdOk = 1;
         P.holdAt = app_now();
@@ -437,6 +1320,10 @@ static int key(int k) {
     } else
       choose(P.idx);
   } else if (k == K_BACK) {
+    if (P.editPickMode) {
+      P.editPickMode = 0;
+      return 1;
+    }
     if (P.mode == PF_SIGNIN) {
       close_now();
       login_back_to_form();
@@ -451,7 +1338,13 @@ static int key(int k) {
 }
 static void tick(float dt) {
   osk_tick(&P.osk, dt);
-  if (P.holdOk && P.open && !P.pinMode && !P.addMode && !P.reorderMode) {
+  if (PE.mode == 2) {
+    float s = dt * 14 > 1 ? 1 : dt * 14;
+    PE.scrollY += (PE.targetScrollY - PE.scrollY) * s;
+    PE.chipScrollX += (PE.targetChipScrollX - PE.chipScrollX) * s;
+    PE.gFoc += ((PE.gZone == 1 ? 1.0f : 0.0f) - PE.gFoc) * s;
+  }
+  if (P.holdOk && P.open && !P.pinMode && !P.addMode && !P.reorderMode && !P.editPickMode && !PE.mode) {
     if (!app_ok_down()) {
       P.holdOk = 0;
       choose(P.idx);
@@ -467,13 +1360,21 @@ static void tick(float dt) {
 }
 static void h_sync_foc(int a, int b) { /* CUSTOM_FORK */
   (void)b;
-  if (!P.pinMode && !P.addMode && !P.reorderMode)
+  if (!P.pinMode && !P.addMode && !P.reorderMode && !P.editPickMode && !PE.mode)
     P.syncBtn = a ? a : 1;
 }
 static void h_sync_act(int a, int b) { /* CUSTOM_FORK */
   (void)b;
-  if (P.open && !P.pinMode && !P.addMode && !P.reorderMode) {
-    if (a == 2 && prof_local() && prof_count() > 1) {
+  if (P.open && !P.pinMode && !P.addMode && !P.reorderMode && !P.editPickMode && !PE.mode) {
+    if (a == 2 && prof_local() && prof_count() > 0) {
+      P.syncBtn = 0;
+      if (P.idx >= prof_count())
+        P.idx = 0;
+      P.editPickMode = 1;
+      sound_play(SND_TOGGLE);
+      return;
+    }
+    if (a == 3 && prof_local() && prof_count() > 1) {
       P.syncBtn = 0;
       if (P.idx >= prof_count())
         P.idx = 0;
@@ -600,9 +1501,11 @@ static void draw(void) {
                  : RGBA(9, 9, 11, 242));
   if (P.open)
     hit_shield(0, 0, SB_W, SB_H);
-  if (P.open && form_touch() && (P.pinMode || P.addMode || P.mode != PF_START))
+  if (P.open && form_touch() && (P.pinMode || P.addMode || PE.mode || P.editPickMode || P.mode != PF_START))
     phone_back_arrow(h_back); /* (at the start a profile is chosen: the last one is as near as Back) */
-  if (P.addMode) {
+  if (PE.mode && !P.pinMode) {
+    pe_draw();
+  } else if (P.addMode) {
     int ph = form_touch();
     float bar = phone_top_inset() + PH_TOPBAR / 2; /* (a phone: the title in the bar beside the way back) */
     float kw = ph ? fminf(SB_W - 32, 440) : 10 * 76 + 9 * 8, fx = SB_W / 2 - kw / 2,
@@ -651,7 +1554,7 @@ static void draw(void) {
     text_draw("feito com amor para Bruna e fam\xc3\xadlia", SB_W / 2, SB_H - 46, 15, 500, WHITE_A(155), 0.3f, SB_W - 48,
               ALIGN_CENTER);
   } else if (!P.pinMode) {
-    int n = tile_count();
+    int n = P.editPickMode ? prof_count() : tile_count();
     float D = n <= 5 ? 190 : 140, G = n <= 5 ? 64 : 40, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
           y = SB_H / 2 - D / 2 - 34;
     /* CUSTOM_FORK: Clean monochrome CinePaulo header wordmark at top center */
@@ -659,15 +1562,32 @@ static void draw(void) {
       float ww = splash_wordmark_width(40);
       splash_wordmark_draw(SB_W / 2 - ww / 2, 58, 40, WHITE_A(235));
     }
-    text_draw(P.reorderMode ? T("Reorder profiles (this TV only)") : T("Who\xe2\x80\x99s watching?"), SB_W / 2, y - 130,
-              P.reorderMode ? 44 : 54, 600, WHITE_A(255), -0.4f, 0, ALIGN_CENTER);
+    text_draw(P.reorderMode    ? T("Reorder profiles (this TV only)")
+              : P.editPickMode ? T("Select a profile to edit")
+                               : T("Who\xe2\x80\x99s watching?"),
+              SB_W / 2, y - 130, (P.reorderMode || P.editPickMode) ? 44 : 54, 600, WHITE_A(255), -0.4f, 0,
+              ALIGN_CENTER);
     for (int i = 0; i < n; i++) {
       NvProfile p;
       int real = prof_get(i, &p);
       float px = app_rtl() ? x + W - D - i * (D + G) : x + i * (D + G);
       if (real) {
         disc(px, y, D, p.color, p.name, p.avatar, P.foc[i], p.pin);
-        if (P.reorderMode && i == P.idx) {
+        if (P.editPickMode) {
+          float s = 1 + 0.12f * P.foc[i], cx = px + D / 2, cy = y + D / 2, r = D * 0.14f;
+          gfx_scale_push(s, s, cx, cy);
+          gfx_rrect(px, y, D, D, r, RGBA(9, 9, 12, i == P.idx ? 88 : 132));
+          float bw = 96, bh = 36;
+          gfx_rrect(cx - bw / 2, y + D - bh - 14, bw, bh, bh / 2,
+                    i == P.idx ? WHITE_A(245) : RGBA(16, 16, 22, 220));
+          if (i != P.idx)
+            gfx_ring(cx - bw / 2, y + D - bh - 14, bw, bh, bh / 2, 1.5f, WHITE_A(110));
+          text_draw(T("Edit"), cx, y + D - bh - 14 + (bh - text_line_height(18)) / 2, 18, 700,
+                    i == P.idx ? RGB(10, 10, 14) : WHITE_A(240), 0, bw - 12, ALIGN_CENTER);
+          if (i == P.idx)
+            gfx_ring(px - 3, y - 3, D + 6, D + 6, r + 3, 3.5f, WHITE_A(245));
+          gfx_scale_pop();
+        } else if (P.reorderMode && i == P.idx) {
           float s = 1.12f, cx = px + D / 2, cy = y + D / 2, r = D * 0.14f;
           gfx_scale_push(s, s, cx, cy);
           gfx_ring(px - 4, y - 4, D + 8, D + 8, r + 3, 4, WHITE_A(245));
@@ -677,38 +1597,55 @@ static void draw(void) {
           if (i < prof_count() - 1)
             text_draw("\xe2\x96\xb6", px + D + 36, cy - 18, 30, 700, WHITE_A(240), 0, 0, ALIGN_CENTER);
         }
-      } else if (!P.reorderMode)
+      } else if (!P.reorderMode && !P.editPickMode)
         add_tile(px, y, D, P.foc[i]);
       if (P.open && !P.reorderMode)
         hit_add(px, y, D, D, h_foc, h_act, i, 0);
     }
-    /* CUSTOM_FORK: Cloud Sync & local Reorder buttons directly below profiles on TV ("Who's watching?") */
+    /* CUSTOM_FORK: Cloud Sync, Edit Profiles & local Reorder buttons directly below profiles on TV */
     if (prof_local()) {
-      float bh = 62, by = y + D + 128;
+      float bh = 60, by = y + D + 128;
       if (P.reorderMode) {
         text_draw(T("Left / Right to move  \xc2\xb7  OK to save"), SB_W / 2, by + 16, 24, 600, WHITE_A(225), 0, 960,
                   ALIGN_CENTER);
+      } else if (P.editPickMode) {
+        text_draw(T("Choose a profile to edit name, avatar, colour & PIN  \xc2\xb7  Back to cancel"), SB_W / 2, by + 16, 22,
+                  500, WHITE_A(195), 0, 1100, ALIGN_CENTER);
       } else {
+        int canEdit = prof_count() > 0;
         int canReorder = prof_count() > 1;
         int conn = cloudsync_connected();
-        float bw1 = 360, bw2 = canReorder ? 320 : 0, gap = canReorder ? 22 : 0;
-        float totW = bw1 + bw2 + gap, bx1 = SB_W / 2 - totW / 2, bx2 = bx1 + bw1 + gap;
-        gfx_rrect(bx1, by, bw1, bh, 31, P.syncBtn == 1 ? WHITE_A(240) : WHITE_A(24));
+        float bw1 = 330, bw2 = canEdit ? 270 : 0, bw3 = canReorder ? 300 : 0;
+        float gap = 20;
+        float totW = bw1 + (canEdit ? gap + bw2 : 0) + (canReorder ? gap + bw3 : 0);
+        float bx1 = SB_W / 2 - totW / 2;
+        float bx2 = bx1 + bw1 + gap;
+        float bx3 = bx2 + (canEdit ? bw2 + gap : 0);
+        gfx_rrect(bx1, by, bw1, bh, bh / 2, P.syncBtn == 1 ? WHITE_A(245) : WHITE_A(22));
         if (P.syncBtn != 1)
-          gfx_ring(bx1, by, bw1, bh, 31, 2, WHITE_A(70));
+          gfx_ring(bx1, by, bw1, bh, bh / 2, 1.5f, WHITE_A(64));
         text_draw(conn ? T("Sync Cloud Profiles") : T("Connect Cloud Sync"), bx1 + bw1 / 2,
-                  by + bh / 2 - text_line_height(24) / 2, 24, 600, P.syncBtn == 1 ? RGB(10, 10, 16) : WHITE_A(230), 0,
-                  bw1 - 36, ALIGN_CENTER);
+                  by + bh / 2 - text_line_height(22) / 2, 22, 600, P.syncBtn == 1 ? RGB(10, 10, 16) : WHITE_A(232), 0,
+                  bw1 - 32, ALIGN_CENTER);
         if (P.open)
           hit_add(bx1, by, bw1, bh, h_sync_foc, h_sync_act, 1, 0);
-        if (canReorder) {
-          gfx_rrect(bx2, by, bw2, bh, 31, P.syncBtn == 2 ? WHITE_A(240) : WHITE_A(24));
+        if (canEdit) {
+          gfx_rrect(bx2, by, bw2, bh, bh / 2, P.syncBtn == 2 ? WHITE_A(245) : WHITE_A(22));
           if (P.syncBtn != 2)
-            gfx_ring(bx2, by, bw2, bh, 31, 2, WHITE_A(70));
-          text_draw(T("Reorder profiles"), bx2 + bw2 / 2, by + bh / 2 - text_line_height(24) / 2, 24, 600,
-                    P.syncBtn == 2 ? RGB(10, 10, 16) : WHITE_A(230), 0, bw2 - 36, ALIGN_CENTER);
+            gfx_ring(bx2, by, bw2, bh, bh / 2, 1.5f, WHITE_A(64));
+          text_draw(T("Edit profiles"), bx2 + bw2 / 2, by + bh / 2 - text_line_height(22) / 2, 22, 600,
+                    P.syncBtn == 2 ? RGB(10, 10, 16) : WHITE_A(232), 0, bw2 - 32, ALIGN_CENTER);
           if (P.open)
             hit_add(bx2, by, bw2, bh, h_sync_foc, h_sync_act, 2, 0);
+        }
+        if (canReorder) {
+          gfx_rrect(bx3, by, bw3, bh, bh / 2, P.syncBtn == 3 ? WHITE_A(245) : WHITE_A(22));
+          if (P.syncBtn != 3)
+            gfx_ring(bx3, by, bw3, bh, bh / 2, 1.5f, WHITE_A(64));
+          text_draw(T("Reorder profiles"), bx3 + bw3 / 2, by + bh / 2 - text_line_height(22) / 2, 22, 600,
+                    P.syncBtn == 3 ? RGB(10, 10, 16) : WHITE_A(232), 0, bw3 - 32, ALIGN_CENTER);
+          if (P.open)
+            hit_add(bx3, by, bw3, bh, h_sync_foc, h_sync_act, 3, 0);
         }
         text_draw(conn ? T("Hold OK on a profile to reorder on this TV")
                        : T("Optional: pair with your 6-digit code to load cloud profiles & avatars"),
@@ -753,6 +1690,33 @@ static void draw(void) {
 static void text_in(const char *u) {
   if (!P.open || !u)
     return;
+  if (PE.mode == 3 || PE.mode == 4) {
+    if (!strcmp(u, "\b")) {
+      if (!PE.draft[0] && !form_touch()) {
+        key(K_BACK);
+        return;
+      }
+      size_t n = strlen(PE.draft);
+      if (n) {
+        n--;
+        while (n && (PE.draft[n] & 0xc0) == 0x80)
+          n--;
+        PE.draft[n] = 0;
+      }
+      PE.err[0] = 0;
+      return;
+    }
+    if ((unsigned char)u[0] < ' ')
+      return;
+    size_t n = strlen(PE.draft), m = strlen(u);
+    size_t cap = PE.mode == 3 ? 21 : sizeof PE.draft - 2;
+    if (n + m >= cap)
+      return;
+    memcpy(PE.draft + n, u, m + 1);
+    P.osk.shift = 0;
+    PE.err[0] = 0;
+    return;
+  }
   if (!strcmp(u, "\b") && (!P.addMode || (!P.addName[0] && !form_touch()))) {
     key(K_BACK);
     return;
@@ -802,7 +1766,8 @@ void profiles_open(int mode) {
   P.open = 1;
   P.was = 1;
   P.back = NULL;
-  P.direct = P.setPin = P.rename = P.syncMode = P.syncBtn = 0;
+  P.direct = P.setPin = P.rename = P.syncMode = P.syncBtn = P.editPickMode = 0;
+  PE.mode = 0;
   P.onPin = NULL;
   P.submit = NULL;
   P.kids = 0;
@@ -874,6 +1839,20 @@ void profiles_open_rename(void) {
   add_open();
   snprintf(P.addName, sizeof P.addName, "%s", prof_name());
   P.osk.shift = 0;
+}
+void profiles_open_edit(int profileId) {
+  if (!prof_local() || profileId < 1)
+    return;
+  profiles_open(PF_SWITCH);
+  P.direct = 1;
+  edit_open_for(profileId, 0, 0);
+}
+void profiles_open_avatars(int profileId) {
+  if (!prof_local() || profileId < 1)
+    return;
+  profiles_open(PF_SWITCH);
+  P.direct = 1;
+  edit_open_for(profileId, 0, 1);
 }
 
 /* Kids uses a separate, opaque browser. No underlying regular-profile card,
