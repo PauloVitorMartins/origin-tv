@@ -32,7 +32,7 @@
 #define D_MAX_TYPES 12
 #define D_MAX_CATS 128
 #define D_MAX_GENRES 96
-#define D_MAX_ITEMS 600
+#define D_MAX_ITEMS 2400 /* CUSTOM_FORK: sustainable deep infinite scroll */
 #define D_MAX_CHIPS 8
 
 enum { SRC_ADDON = 0, SRC_TRAKT = 1, SRC_RECS_MIX = 2, SRC_RECS_ROW = 3 };

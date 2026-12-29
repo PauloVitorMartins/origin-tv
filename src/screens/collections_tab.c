@@ -33,8 +33,8 @@
 
 #define COL_HUB_COLS 4
 #define COL_DET_COLS 6
-#define COL_MAX_CARDS 48
-#define COL_MAX_ITEMS 64
+#define COL_MAX_CARDS 128
+#define COL_MAX_ITEMS 96
 
 typedef struct {
   int isTmdb;
@@ -183,7 +183,7 @@ static void rebuild_hub(int resetIdx) {
     snprintf(dst->name, sizeof dst->name, "%s", s->name);
     snprintf(dst->subtitle, sizeof dst->subtitle, "%s", s->subtitle);
     snprintf(dst->backdrop, sizeof dst->backdrop, "https://images.metahub.space/background/medium/%s/img", s->heroImdb);
-    snprintf(dst->poster, sizeof dst->poster, "https://images.metahub.space/poster/medium/%s/img", s->heroImdb);
+    snprintf(dst->poster, sizeof dst->poster, "https://images.metahub.space/poster/large/%s/img", s->heroImdb);
     saga_progress(s, &dst->watched, &dst->count, NULL);
   }
   /* Append live TMDB search collections when searching */
@@ -499,8 +499,8 @@ static int key(int k) {
   if (C.viewMode == 1) {
     if (C.zone == 0) {
       if (k == K_UP) {
-        topNav.active = 1;
         topNav.idx = NAV_COLLECTIONS;
+        topnav_focus();
         sound_focus();
         return 1;
       }
@@ -594,8 +594,8 @@ static int key(int k) {
   if (C.zone == 0) {
     int maxBar = C.query[0] ? 6 : 5;
     if (k == K_UP) {
-      topNav.active = 1;
       topNav.idx = NAV_COLLECTIONS;
+      topnav_focus();
       sound_focus();
       return 1;
     }
@@ -623,8 +623,8 @@ static int key(int k) {
         apply_search_query("");
         return 1;
       }
-      topNav.active = 1;
       topNav.idx = NAV_COLLECTIONS;
+      topnav_focus();
       return 1;
     }
     return 0;

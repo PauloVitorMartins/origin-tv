@@ -6,6 +6,7 @@
 #include "core/prof.h"
 #include "core/store.h"
 #include "core/stremio.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: feed Android TV Watch Next directly from Trakt Master */
 #include "platform/plat.h"
 #include "screens/player.h"
 #include "screens/profiles.h"
@@ -13,22 +14,21 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #define ROW_MAX 10
-/* the app opened now shows its Home, with nothing asked first */
+/* CUSTOM_FORK: Show Continue Watching on Android TV home screen (even with multiple profiles; respects PIN lock & Kids) */
 static int open_to_all(void) {
-  if (!sb_signed_in() || kids_active() || strcmp(store_get("watchNextRow", "false"), "true"))
+  if (!sb_signed_in() || kids_active() || !strcmp(store_get("watchNextRow", "true"), "false"))
     return 0;
   NvProfile p;
   int n = prof_count();
   if (n == 0)
-    return !acct_is_nuvio(); /* (a Nuvio account always has profiles: theirs are not in yet) */
-  if (n > 1 && strcmp(store_get("askProfile", "true"), "false"))
-    return 0;
+    return !acct_is_nuvio();
   for (int i = 0; i < n; i++)
     if (prof_get(i, &p) && p.index == prof_current())
       return !p.pin;
-  return 0;
+  return 1;
 }
 /* one field, then a tab: nothing in it that would end it early */
 static void put(char *out, size_t cap, const char *s, char end) {
@@ -80,12 +80,24 @@ static int picture(const Item *it, char *out, size_t cap) {
 /* a title a line (plat_watch_next says the fields) */
 static void row_make(char *out, size_t cap) {
   ItemList l = { 0 };
-  lib_cw_items(&l);
+  /* CUSTOM_FORK: Trakt Master first, falling back to local lib_cw_items */
+  if (traktrows_available())
+    traktrows_cw_items(&l, 0);
+  if (l.n == 0)
+    lib_cw_items(&l);
   int kept = 0;
+  char nowIso[32];
+  {
+    time_t tn = time(NULL);
+    struct tm tmNow;
+    gmtime_r(&tn, &tmNow);
+    snprintf(nowIso, sizeof nowIso, "%04d-%02d-%02dT%02d:%02d:%02dZ", tmNow.tm_year + 1900, tmNow.tm_mon + 1,
+             tmNow.tm_mday, tmNow.tm_hour, tmNow.tm_min, tmNow.tm_sec);
+  }
   for (int i = 0; i < l.n && kept < ROW_MAX; i++) {
     const Item *it = &l.items[i];
     const cJSON *s = js_obj(lib_get(it->id), "state");
-    if (!s || !linkable(it->type) || !linkable(it->id) || strlen(out) + 1400 > cap)
+    if (!linkable(it->type) || !linkable(it->id) || strlen(out) + 1400 > cap)
       continue;
     kept++;
     char b[700];
@@ -100,8 +112,18 @@ static void row_make(char *out, size_t cap) {
     put(out, cap, it->name, '\t');
     int wide = picture(it, b, sizeof b);
     put(out, cap, b, '\t');
-    put(out, cap, js_str(s, "lastWatched", ""), '\t');
-    double at = it->up ? 0 : js_num(s, "timeOffset", 0), dur = it->up ? 0 : js_num(s, "duration", 0);
+    const char *lw = s ? js_str(s, "lastWatched", "") : "";
+    put(out, cap, *lw ? lw : nowIso, '\t');
+    double at = 0, dur = 0;
+    if (!it->up) {
+      if (s && js_num(s, "duration", 0) > 0) {
+        at = js_num(s, "timeOffset", 0);
+        dur = js_num(s, "duration", 0);
+      } else if (it->progress > 0.01f && it->progress < 0.99f) {
+        dur = film ? 7200000.0 : 2700000.0;
+        at = dur * it->progress;
+      }
+    }
     snprintf(b, sizeof b, "%d\t%d\t%d\t%d\t%d\t%.0f\t%.0f", film, it->up, wide, se, ep, at, dur);
     size_t n = strlen(out);
     snprintf(out + n, cap - n, "%s\n", b); /* (numbers: it fits, 1400 were free) */
@@ -116,7 +138,7 @@ static int have_put(void) {
 void watchnext_tick(int away) {
   static Uint32 at;
   static struct {
-    unsigned lib, next;
+    unsigned lib, next, trakt;
     int prof, open, set;
   } was;
   static char told[ROW_MAX * 1500], row[sizeof told];
@@ -128,12 +150,14 @@ void watchnext_tick(int away) {
   int open = open_to_all();
   if ((!open && !have_put()) || !plat_watch_next_ok())
     return;
-  if (was.set && was.lib == lib_version() && was.next == app_cw_version() && was.prof == prof_current() &&
-      was.open == open)
+  unsigned tv = traktrows_watched_version();
+  if (was.set && was.lib == lib_version() && was.next == app_cw_version() && was.trakt == tv &&
+      was.prof == prof_current() && was.open == open)
     return;
   int first = !was.set;
   was.lib = lib_version();
   was.next = app_cw_version(); /* (before the list is made: making it can ask for another pass) */
+  was.trakt = tv;
   was.prof = prof_current();
   was.open = open;
   was.set = 1;

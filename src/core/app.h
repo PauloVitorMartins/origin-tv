@@ -21,7 +21,8 @@ typedef enum {
   SCR_CHAN,
   SCR_DISCOVER,    /* CUSTOM_FORK: Stremio-Origin style Discover filter grid */
   SCR_COLLECTIONS, /* CUSTOM_FORK: Curated Sagas & TMDB Collection Search */
-  SCR_STREAMINGS,  /* CUSTOM_FORK: Streaming Hubs (Netflix, Apple TV+, Max, Prime, Disney+, Globoplay, Paramount+) */
+  SCR_STREAMINGS,  /* CUSTOM_FORK: Streaming Hubs, Direct Platform Tabs & Brazilian Novelas */
+  SCR_HISTORY,     /* CUSTOM_FORK: Complete Trakt-synced Watch History + Edit History */
   SCR_MCU,         /* CUSTOM_FORK: Prime Collection #1 — MCU & Multiverse Chronological Screen */
   SCR_N
 } Scr;
@@ -164,32 +165,42 @@ float app_fs_button(
 float app_mini_button(float right, float cy); /* the same for the mini player (core/miniwin.h) */
 float app_hold_k(double since); /* 0..1 of a hold begun then, on the same clock as the card menu's line */
 
-/* ---- the top bar ---- */
-#define NAV_SEARCH 0 /* the bar reads Search, then the four tabs (as the page); the profile picture before them */
-#define NAV_HOME 1
-#define NAV_DISCOVER 2    /* CUSTOM_FORK: Stremio-Origin style Discover filter grid */
-#define NAV_SHOWS 3       /* Shows and Movies: Discover's board, its titles of that kind (board_disc_type) */
-#define NAV_MOVIES 4
-#define NAV_ANIME 5       /* anime only (board_disc_type 4); a setting hides it (off by default) */
-#define NAV_CATALOGUE 6   /* the collections and every addon catalogue (board_disc_type 3); a setting hides it */
-#define NAV_COLLECTIONS 7 /* CUSTOM_FORK: Curated Iconic Sagas + TMDB Collection Search */
-#define NAV_STREAMINGS 8  /* CUSTOM_FORK: Streaming Hubs (Netflix, Apple TV+, Max, Prime, Disney+, Globoplay, Paramount+) */
-#define NAV_LIVE 9        /* only with a live TV catalogue */
-#define NAV_VIDEOS 10     /* only with an addon of videos (core/videos.h); a setting hides it */
-#define NAV_TRAKT 11      /* CUSTOM_FORK: shown automatically when active profile is connected to Trakt (board_disc_type 7) */
-#define NAV_LIB 12        /* My List */
-#define NAV_MCU 13        /* CUSTOM_FORK: Prime Collection #1 — ALWAYS LAST after My List */
-#define NAV_LAST NAV_MCU
-#define NAV_SET 14        /* not an item: Settings (opened from the profile panel or the red key); its box is the picture's */
-#define NAV_N 15
+/* ---- the top bar (Apple tvOS fluid horizontal carousel) ---- */
+#define NAV_SEARCH      0
+#define NAV_HOME        1
+#define NAV_DISCOVER    2  /* CUSTOM_FORK: Stremio-Origin style Discover filter grid */
+#define NAV_SHOWS       3  /* Shows and Movies: Discover's board */
+#define NAV_MOVIES      4
+#define NAV_NOVELAS     5  /* CUSTOM_FORK: Dedicated Brazilian Novelas tab (right after Shows & Movies) */
+#define NAV_ANIME       6  /* anime only (off by default) */
+#define NAV_CATALOGUE   7
+#define NAV_COLLECTIONS 8  /* CUSTOM_FORK: Curated Iconic Sagas + TMDB Collection Search */
+#define NAV_STREAMINGS  9  /* CUSTOM_FORK: Unified 7-platform Streaming Hub */
+#define NAV_NETFLIX     10 /* CUSTOM_FORK: Direct Streaming Platform tabs */
+#define NAV_APPLE       11
+#define NAV_MAX         12
+#define NAV_PRIME       13
+#define NAV_DISNEY      14
+#define NAV_GLOBO       15
+#define NAV_PARAMOUNT   16
+#define NAV_LIVE        17 /* Live TV / Canais */
+#define NAV_VIDEOS      18
+#define NAV_TRAKT       19 /* CUSTOM_FORK: Trakt discovery & recommendations */
+#define NAV_HISTORY     20 /* CUSTOM_FORK: Complete Trakt-synced Watch History + Edit History */
+#define NAV_LIB         21 /* My List */
+#define NAV_MCU         22 /* CUSTOM_FORK: Prime Collection #1 — ALWAYS LAST after My List */
+#define NAV_LAST        NAV_MCU
+#define NAV_SET         23
+#define NAV_N           24
 typedef struct {
   int idx, active;
   int want;
   double swAt;
   Nudge nudge;
-  Tween px, pw, pill;
+  Tween px, pw, pill, scrollX; /* CUSTOM_FORK: smooth horizontal carousel camera */
   float pillShown;
   float chipX[NAV_N], chipW[NAV_N];
+  float viewL, viewR, maxScroll;
   int laidOut;
   float noticeW; /* the update notice's width beside the picture when laid out (0: none) */
 } TopNav;

@@ -56,6 +56,35 @@ void traktrows_mark_ep_watched_local(const char *imdb, int season, int episode, 
 void traktrows_set_watched(const char *type, const char *imdb, const char *videoId, int watched);
 void traktrows_set_ep_watched(const char *imdb, int season, int episode, int watched);
 void traktrows_set_season_watched(const char *imdb, int season, const int *epNums, int nEps, int watched);
+/* CUSTOM_FORK: Mark watched with explicit Trakt watched_at ("now", "released", or ISO-8601 UTC string) */
+void traktrows_set_watched_at(const char *type, const char *imdb, const char *videoId, const char *watchedAt);
+void traktrows_set_season_watched_at(const char *imdb, int season, const int *epNums, int nEps, const char *watchedAt);
+
+/* CUSTOM_FORK: Watchlist & personal list membership checks for checkmark badges in Detail */
+void traktrows_warm_list_membership(void);
+int traktrows_in_watchlist(const char *imdb);
+int traktrows_in_list(const char *slug, const char *imdb);
+int traktrows_in_any_list(const char *imdb);
+
+/* CUSTOM_FORK: Full paginated Trakt History + Edit/Remove/Reset API for dedicated History tab */
+typedef struct {
+  unsigned long long histId;
+  char imdb[24];
+  char type[16];
+  char title[160];
+  char epTitle[160];
+  char watchedAt[32];
+  int year;
+  int season;
+  int episode;
+} TraktHistItem;
+
+void traktrows_fetch_history(const char *filter, int page, int limit,
+                             void (*cb)(TraktHistItem *items, int n, int hasMore, void *ud), void *ud);
+void traktrows_remove_history_entry(unsigned long long histId, void (*cb)(int ok, void *ud), void *ud);
+void traktrows_reset_title_history(const char *type, const char *imdb, const char *videoId,
+                                   void (*cb)(int ok, void *ud), void *ud);
+
 void traktrows_scrobble(const char *action, const char *type, const char *imdb, const char *videoId, float progressPct);
 void traktrows_scrobble_pause(const char *type, const char *imdb, const char *videoId, float progressPct);
 

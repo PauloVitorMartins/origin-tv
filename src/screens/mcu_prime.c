@@ -226,8 +226,11 @@ static void draw_hero_atmosphere(void) {
   float k = clampf((float)((app_now() - M.bgSwitch) / 0.48), 0.0f, 1.0f);
   float curAsp = 0.0f, prevAsp = 0.0f;
   GLuint curTex = M.bgCur[0] ? img_get(M.bgCur, 1280, 720, &curAsp) : 0;
-  if (!curTex)
+  if (!curTex) {
+    if (M.bgCur[0])
+      img_urgent(M.bgCur, 1280, 720);
     k = 0.0f;
+  }
   if (k < 1.0f && M.bgPrev[0]) {
     GLuint prevTex = img_get(M.bgPrev, 1280, 720, &prevAsp);
     if (prevTex && prevAsp > 0.1f) {
@@ -333,8 +336,8 @@ static void leave(void) {}
 static int key(int k) {
   if (M.zone == 0) { /* Floating Liquid Glass control bar */
     if (k == K_UP) {
-      topNav.active = 1;
       topNav.idx = NAV_MCU;
+      topnav_focus();
       orbs_push(&M.orbs, ORB_UP, 0.3f);
       sound_focus();
       return 1;
@@ -368,8 +371,8 @@ static int key(int k) {
       return 1;
     }
     if (k == K_BACK) {
-      topNav.active = 1;
       topNav.idx = NAV_MCU;
+      topnav_focus();
       return 1;
     }
     return 0;
@@ -668,11 +671,12 @@ static void draw(void) {
 
   gfx_clip_push(0, gridTop, SB_W, SB_H - gridTop);
   float scroll = M.gridY.v;
-  int firstRow = (int)(scroll / (ch + rgap)) - 1;
+  int firstRow = (int)(scroll / (ch + rgap));
   if (firstRow < 0)
     firstRow = 0;
-  int lastRow = firstRow + 3;
-  int startI = firstRow * MCU_COLS;
+  int visFirst = firstRow > 0 ? firstRow - 1 : 0;
+  int lastRow = firstRow + 2;
+  int startI = visFirst * MCU_COLS;
   int endI = (lastRow + 1) * MCU_COLS;
   if (endI > M.n)
     endI = M.n;
@@ -698,6 +702,8 @@ static void draw(void) {
       char pbuf[512];
       const char *purl = sb_poster_of(it, pbuf, sizeof pbuf);
       GLuint tex = purl && *purl ? img_get_shaped(purl, (int)cw, (int)ch, 16.0f, 1) : 0;
+      if (!tex && purl && *purl && r <= firstRow + 1)
+        img_urgent_shaped(purl, (int)cw, (int)ch, 16.0f, 1);
       if (tex) {
         gfx_image(tex, cx, cy, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
       } else {
@@ -726,6 +732,17 @@ static void draw(void) {
       lift_end(lk, cx, cy, cw, ch, 16.0f);
       hit_add(cx, cy, cw, ch, h_card_foc, h_card_act, i, 0);
     }
+  }
+  /* Preload just one row ahead in low-priority background queue for instant scrolling */
+  int aheadStart = (lastRow + 1) * MCU_COLS;
+  int aheadEnd = aheadStart + MCU_COLS;
+  if (aheadEnd > M.n)
+    aheadEnd = M.n;
+  for (int i = aheadStart; i < aheadEnd; i++) {
+    char pbuf[512];
+    const char *purl = sb_poster_of(&M.items[i], pbuf, sizeof pbuf);
+    if (purl && *purl)
+      img_ahead_shaped(purl, (int)cw, (int)ch, 16.0f, 1);
   }
   gfx_clip_pop();
 }

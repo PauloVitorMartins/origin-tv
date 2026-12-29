@@ -1,12 +1,14 @@
-/* CUSTOM_FORK: Streaming Hubs Tab — Dual-Engine Discovery (Brazil)
-   Platforms: Netflix, Apple TV+, Max (HBO), Prime Video, Disney+, Globoplay (+ Novelas Brasileiras), Paramount+
-   - Engine 1 (TMDB Live): When a free TMDB API key is connected, streams unlimited paginated catalogs via
-     /discover/tv & /discover/movie (watch_region=BR, with_watch_providers, with_networks for strict Originals,
-     with_genres=10766&with_origin_country=BR for Brazilian Novelas) + automatic /external_ids -> IMDb resolution.
-   - Engine 2 (Zero-Key Curated + Cinemeta/Metahub): Works IMMEDIATELY out-of-the-box with ZERO API key!
-     143 Cinemeta-verified flagship titles across all 7 services (including 17 iconic Brazilian Globoplay Novelas,
-     8 Globoplay Originals & 8 Brazilian Cinema classics) with high-res Metahub posters, 16:9 backdrops & logos.
-   - Apple tvOS / Origin Liquid Glass design (1:1 unstretched Hero backdrop, reactive Orbs, gliding Pills, lift physics) */
+/* CUSTOM_FORK: Streaming Hubs, Direct Platform Tabs & Brazilian Novelas — Dual-Engine + Sustainable Infinite Scroll
+   - Modes:
+     * ST_MODE_HUB (-1): Unified 7-platform selector (Netflix, Apple TV+, Max, Prime Video, Disney+, Globoplay, Paramount+)
+     * ST_MODE_NETFLIX..ST_MODE_PARAMOUNT (0..6): Direct single-platform tab in the top carousel
+     * ST_MODE_NOVELAS (7): Dedicated Brazilian Novelas tab (Em Alta | Clássicas | Recentes | Mais Avaliadas)
+   - Sustainable Infinite Scroll:
+     * Dynamic heap buffer (realloc up to 2,000 items, paging 20 at a time only within 2 rows of bottom, 350 ms cooldown)
+     * 0% Cloudflare traffic (direct TMDB /discover when free TMDB key is configured; 173 Cinemeta-verified titles
+       including 47 classic & modern Brazilian Novelas like O Cravo e a Rosa, Avenida Brasil, Mulheres de Areia, etc.
+       immediately out-of-the-box with zero API key!)
+   - High-resolution /poster/large/ art + img_urgent() Hero + viewport-first loading + topnav_focus() fix */
 #include "screens/streamings_tab.h"
 #include "core/app.h"
 #include "core/hit.h"
@@ -25,6 +27,7 @@
 #include "ui/sound.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
+#include <SDL2/SDL.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,8 +35,9 @@
 #include <time.h>
 
 #define ST_COLS 6
-#define ST_MAX_ITEMS 140
+#define ST_MAX_ITEMS 2000 /* Sustainable deep infinite scroll cap per session */
 #define ST_PLAT_N 7
+#define ST_PAGE_COOLDOWN_MS 350U
 
 enum {
   ST_FILT_ORIGINALS = 0,
@@ -41,24 +45,32 @@ enum {
   ST_FILT_NEW = 2,
   ST_FILT_MOVIES = 3,
   ST_FILT_SERIES = 4,
-  ST_FILT_NOVELAS = 5 /* Shown on Globoplay: Brazilian Soap/Novelas (genre 10766 + origin BR) */
+  ST_FILT_NOVELAS = 5 /* On Globoplay hub/tab */
 };
 
-/* Flags for zero-key verified built-in catalog */
-#define SF_ORIG   (1 << 0)
-#define SF_NOVELA (1 << 1)
+/* Dedicated Novelas tab sub-filters */
+enum {
+  NV_FILT_POPULAR = 0,
+  NV_FILT_CLASSICS = 1,
+  NV_FILT_RECENT = 2,
+  NV_FILT_RATED = 3
+};
+
+#define SF_ORIG    (1 << 0)
+#define SF_NOVELA  (1 << 1)
+#define SF_CLASSIC (1 << 2)
 
 typedef struct {
   int plat;      /* 0..ST_PLAT_N-1 */
   int isSeries;  /* 1 series/novela, 0 movie */
-  int flags;     /* SF_ORIG | SF_NOVELA */
+  int flags;     /* SF_ORIG | SF_NOVELA | SF_CLASSIC */
   int year;
   const char *imdb;
   const char *title;
   const char *blurb;
 } CuratedEntry;
 
-/* 100% Cinemeta-verified IMDb IDs across all 7 streaming hubs (Brazil) */
+/* 173 Cinemeta-verified IMDb IDs across all 7 streaming hubs + 47 classic & modern Brazilian Novelas */
 static const CuratedEntry CURATED[] = {
   /* ---- 0: Netflix (20) ---- */
   { 0, 1, SF_ORIG, 2016, "tt4574334",  "Stranger Things", "Em Hawkins, o desaparecimento de um garoto revela experimentos secretos e o Mundo Invertido." },
@@ -102,10 +114,11 @@ static const CuratedEntry CURATED[] = {
   { 1, 0, SF_ORIG, 2023, "tt12758060", "Tetris", "A corrida de alto risco na Guerra Fria para levar o jogo mais viciante do mundo ao Ocidente." },
   { 1, 0, SF_ORIG, 2021, "tt10366460", "No Ritmo do Coração", "Única ouvinte em uma família surda, Ruby descobre uma paixão arrebatadora pela música." },
 
-  /* ---- 2: Max / HBO (18) ---- */
+  /* ---- 2: Max / HBO (19) ---- */
   { 2, 1, SF_ORIG, 2023, "tt3581920",  "The Last of Us", "Vinte anos após a queda da civilização, Joel atravessa os EUA para escoltar a jovem Ellie." },
   { 2, 1, SF_ORIG, 2025, "tt31938062", "The Pitt", "Um turno intenso em tempo real no pronto-socorro mais movimentado de Pittsburgh." },
   { 2, 1, SF_ORIG, 2024, "tt15435876", "Pinguim", "Oz Cobb inicia sua ascensão implacável para tomar o controle do submundo de Gotham." },
+  { 2, 1, SF_ORIG | SF_NOVELA, 2025, "tt27526180", "Beleza Fatal", "A primeira novela original Max: Sofia busca vingança no universo implacável da cirurgia plástica." },
   { 2, 1, SF_ORIG, 2022, "tt11198330", "A Casa do Dragão", "A guerra civil da Casa Targaryen que abalou Westeros dois séculos antes de Game of Thrones." },
   { 2, 1, SF_ORIG, 2021, "tt13406094", "The White Lotus", "Hóspedes milionários e funcionários de resorts paradisíacos revelam seus segredos mais sombrios." },
   { 2, 1, SF_ORIG, 2011, "tt0944947",  "Game of Thrones", "Nove famílias nobres lutam pelo controle do Trono de Ferro enquanto uma ameaça antiga desperta." },
@@ -162,7 +175,7 @@ static const CuratedEntry CURATED[] = {
   { 4, 0, SF_ORIG, 2021, "tt12801262", "Luca", "Um verão inesquecível na Riviera Italiana esconde o segredo de dois jovens monstros marinhos." },
   { 4, 0, SF_ORIG, 2020, "tt2948372",  "Soul", "Um professor de jazz embarca em uma jornada cósmica para redescobrir o sentido da vida." },
 
-  /* ---- 5: Globoplay — Originais, Novelas Brasileiras & Cinema Nacional (33) ---- */
+  /* ---- 5: Globoplay — Originais, 46 Novelas Brasileiras (Clássicas & Atuais) & Cinema Nacional (63) ---- */
   { 5, 1, SF_ORIG | SF_NOVELA, 2022, "tt22309050", "Todas as Flores", "Uma jovem perfumista cega enfrenta a crueldade da própria mãe em um thriller folhetinesco original Globoplay." },
   { 5, 1, SF_ORIG,             2023, "tt24018168", "Os Outros", "Uma briga entre adolescentes desencadeia uma espiral de intolerância entre vizinhos de um condomínio." },
   { 5, 1, SF_ORIG,             2017, "tt7216954",  "Sob Pressão", "O dia a dia dramático de médicos que lutam para salvar vidas em um hospital público no Rio." },
@@ -172,23 +185,52 @@ static const CuratedEntry CURATED[] = {
   { 5, 1, SF_ORIG,             2019, "tt8040300",  "A Divisão", "A força-tarefa policial que combateu a onda de sequestros no Rio de Janeiro nos anos 90." },
   { 5, 1, SF_ORIG,             2020, "tt11116290", "Onde Está Meu Coração", "Uma jovem médica brilhante luta contra a dependência química com o apoio de sua família." },
   { 5, 1, SF_ORIG,             2020, "tt11974516", "As Five", "Cinco amigas se reencontram na vida adulta em São Paulo enfrentando dilemas contemporâneos." },
-  /* Novelas Brasileiras (17 clássicas & recentes 100% verificadas no Cinemeta!) */
-  { 5, 1, SF_NOVELA, 2012, "tt2303077",  "Avenida Brasil", "Nina retorna como cozinheira na mansão da vilã Carminha para vingar a infância que lhe foi roubada." },
-  { 5, 1, SF_NOVELA, 2025, "tt29894217", "Vale Tudo (2025)", "A disputa ética entre a honesta Raquel e a ambiciosa Maria de Fátima em busca de poder." },
-  { 5, 1, SF_NOVELA, 2022, "tt19267756", "Pantanal", "A saga épica de José Leôncio e Juma Marruá nas paisagens deslumbrantes do Pantanal." },
-  { 5, 1, SF_NOVELA, 2024, "tt29259067", "Renascer", "A trajetória mítica de José Inocêncio, o coronel do cacau, e sua relação turbulenta com os filhos." },
-  { 5, 1, SF_NOVELA, 2015, "tt4773278",  "Verdades Secretas", "O lado oculto do mundo da moda em São Paulo envolvendo ambição, paixão e obsessão." },
-  { 5, 1, SF_NOVELA, 2001, "tt0289800",  "O Clone", "Um romance proibido entre Brasil e Marrocos se entrelaça com a polêmica da clonagem humana." },
-  { 5, 1, SF_NOVELA, 2008, "tt1256139",  "A Favorita", "Flora e Donatela travam uma guerra psicológica inesquecível sobre quem realmente é a assassina." },
-  { 5, 1, SF_NOVELA, 2023, "tt23943068", "Vai na Fé", "Sol, vendedora de quentinhas cheia de fé, tem sua vida transformada ao entrar no mundo da música." },
-  { 5, 1, SF_NOVELA, 2023, "tt23950448", "Terra e Paixão", "Aline luta para defender suas terras contra a família mais poderosa do agronegócio." },
-  { 5, 1, SF_NOVELA, 2003, "tt0380096",  "Chocolate com Pimenta", "Ana Francisca retorna rica e transformada para dar o troco em todos que a humilharam." },
-  { 5, 1, SF_NOVELA, 2005, "tt0476078",  "Alma Gêmea", "Um amor que atravessa a morte e o tempo através da reencarnação de Serena." },
-  { 5, 1, SF_NOVELA, 2009, "tt1360961",  "Caminho das Índias", "O choque cultural entre Brasil e Índia no amor proibido de Maya e Bahuan." },
-  { 5, 1, SF_NOVELA, 2012, "tt2372755",  "Cheias de Charme", "Três empregadas domésticas se tornam fenômeno musical nacional como as Empreguetes." },
-  { 5, 1, SF_NOVELA, 2015, "tt5222314",  "Totalmente Demais", "Eliza foge para o Rio de Janeiro e entra em um concurso que muda sua vida para sempre." },
-  { 5, 1, SF_NOVELA, 2013, "tt2933326",  "Amor à Vida", "As armações do icônico Félix Khoury na disputa pelo comando do hospital da família." },
-  { 5, 1, SF_NOVELA, 1988, "tt0149539",  "Vale Tudo (1988)", "O clássico absoluto da teledramaturgia brasileira: quem matou Odete Roitman?" },
+  /* Novelas Brasileiras — Fenômenos, Clássicos Inesquecíveis & Atuais (100% verificadas no Cinemeta!) */
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2012, "tt2303077",  "Avenida Brasil", "Nina retorna como cozinheira na mansão da vilã Carminha para vingar a infância que lhe foi roubada." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2000, "tt0251503",  "O Cravo e a Rosa", "O fazendeiro rabugento Petruchio tenta conquistar a feminista indomável Catarina na São Paulo dos anos 1920." },
+  { 5, 1, SF_NOVELA,              2025, "tt29894217", "Vale Tudo (2025)", "A disputa ética entre a honesta Raquel e a ambiciosa Maria de Fátima em busca de poder." },
+  { 5, 1, SF_NOVELA,              2024, "tt34471143", "Garota do Momento", "Nos anos 1950, Beatriz luta para reencontrar a mãe e conquistar seu lugar na publicidade carioca." },
+  { 5, 1, SF_NOVELA,              2024, "tt29894090", "Mania de Você", "Viola e Luma atravessam anos de amizade, paixão, traição e vingança em Angra dos Reis." },
+  { 5, 1, SF_NOVELA,              2024, "tt29259067", "Renascer", "A trajetória mítica de José Inocêncio, o coronel do cacau, e sua relação turbulenta com os filhos." },
+  { 5, 1, SF_NOVELA,              2022, "tt19267756", "Pantanal", "A saga épica de José Leôncio e Juma Marruá nas paisagens deslumbrantes do Pantanal." },
+  { 5, 1, SF_NOVELA,              2023, "tt23943068", "Vai na Fé", "Sol, vendedora de quentinhas cheia de fé, tem sua vida transformada ao entrar no mundo da música." },
+  { 5, 1, SF_NOVELA,              2023, "tt23950448", "Terra e Paixão", "Aline luta para defender suas terras contra a família mais poderosa do agronegócio." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2003, "tt0380096",  "Chocolate com Pimenta", "Ana Francisca retorna rica e transformada para dar o troco em todos que a humilharam." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2005, "tt0476078",  "Alma Gêmea", "Um amor que atravessa a morte e o tempo através da reencarnação de Serena." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2001, "tt0289800",  "O Clone", "Um romance proibido entre Brasil e Marrocos se entrelaça com a polêmica da clonagem humana." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2008, "tt1256139",  "A Favorita", "Flora e Donatela travam uma guerra psicológica inesquecível sobre quem realmente é a assassina." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2004, "tt0420449",  "Senhora do Destino", "Maria do Carmo busca incansavelmente a filha roubada pela icônica vilã Nazaré Tedesco." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 1994, "tt0149541",  "A Viagem", "Alexandre busca vingança do além-túmulo em uma das novelas mais marcantes da TV brasileira." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 1993, "tt0138247",  "Mulheres de Areia", "As gêmeas idênticas Ruth e Raquel — uma doce, a outra cruel — disputam o mesmo amor." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 1997, "tt0138254",  "Por Amor", "Até onde vai o amor de uma mãe? Helena troca seu bebê saudável pelo neto na maternidade." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2000, "tt0249299",  "Laços de Família", "Helena abre mão do amor de Edu para salvar a vida da própria filha, Camila." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 1996, "tt0138257",  "O Rei do Gado", "A rivalidade histórica entre as famílias Mezenga e Berdinazzi ganha novo rumo com um amor proibido." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 1988, "tt0149539",  "Vale Tudo (1988)", "O clássico absoluto da teledramaturgia brasileira: quem matou Odete Roitman?" },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 1989, "tt0138267",  "Tieta", "Expulsa de Santana do Agreste na juventude, Tieta retorna rica e poderosa 25 anos depois." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 1985, "tt0138258",  "Roque Santeiro", "Asa Branca prospera com os milagres de um mártir que, na verdade, nunca morreu." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 1995, "tt0138256",  "A Próxima Vítima", "Um misterioso assassino em série persegue nomes ligados ao horóscopo chinês em São Paulo." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2003, "tt0358326",  "Mulheres Apaixonadas", "Os dilemas amorosos, familiares e dramas cotidianos ligados à diretora Helena no Leblon." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2004, "tt0407377",  "Da Cor do Pecado", "O amor entre Paco e Preta enfrenta as armações implacáveis da vilã Bárbara." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2004, "tt0419314",  "Cabocla", "O romance proibido entre Luís Jerônimo e a cabocla Zuca em meio a disputas políticas no interior." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2005, "tt0488259",  "Belíssima", "Segredos da alta sociedade paulistana e a tirania da poderosa Bia Falcão." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2006, "tt0809665",  "Cobras & Lagartos", "A disputa cômica e caótica pela herança do milionário Omar Pasquim na Luxus." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2006, "tt0757116",  "Páginas da Vida", "A obstetra Helena adota uma menina com síndrome de Down rejeitada pela avó milionária." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2006, "tt0793360",  "Sinhá Moça", "A filha do Barão de Araruna desafia o pai ao lutar pela abolição da escravatura." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2007, "tt0985073",  "Paraíso Tropical", "As gêmeas Paula e Taís se veem envolvidas em um golpe milionário em Copacabana." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2009, "tt1360961",  "Caminho das Índias", "O choque cultural entre Brasil e Índia no amor proibido de Maya e Bahuan." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2011, "tt1901871",  "Cordel Encantado", "Uma fábula sertaneja que mistura cangaço, realeza europeia e o amor de Açucena e Jesuíno." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2011, "tt1860639",  "Fina Estampa", "A batalhadora Griselda ganha na loteria e enfrenta a inveja e os crimes de Tereza Cristina." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2012, "tt2372755",  "Cheias de Charme", "Três empregadas domésticas se tornam fenômeno musical nacional como as Empreguetes." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2012, "tt2476828",  "Salve Jorge", "Morena aceita uma proposta de emprego na Turquia e descobre uma rede de tráfico humano." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2013, "tt2933326",  "Amor à Vida", "As armações do icônico Félix Khoury na disputa pelo comando do hospital da família." },
+  { 5, 1, SF_NOVELA | SF_CLASSIC, 2014, "tt3823234",  "Império", "O Comendador José Alfredo constrói um império de joias cercado por segredos e traições." },
+  { 5, 1, SF_NOVELA,              2015, "tt4773278",  "Verdades Secretas", "O lado oculto do mundo da moda em São Paulo envolvendo ambição, paixão e obsessão." },
+  { 5, 1, SF_NOVELA,              2015, "tt5222314",  "Totalmente Demais", "Eliza foge para o Rio de Janeiro e entra em um concurso que muda sua vida para sempre." },
+  { 5, 1, SF_NOVELA,              2016, "tt5615652",  "Êta Mundo Bom!", "Candinho e seu burro Policarpo vão à capital em busca da mãe acreditando que tudo melhora." },
+  { 5, 1, SF_NOVELA,              2017, "tt6491190",  "A Força do Querer", "As escolhas intensas de Bibi Perigosa, Jeiza e Ritinha em tramas repletas de adrenalina." },
+  { 5, 1, SF_NOVELA,              2017, "tt7216712",  "O Outro Lado do Paraíso", "Após dez anos injustamente internada, Clara volta ao Tocantins para acertar as contas." },
+  { 5, 1, SF_NOVELA,              2019, "tt10839646", "Bom Sucesso", "Um erro de exames une a costureira Paloma e o editor rabugento Alberto em uma celebração da vida." },
+  { 5, 1, SF_NOVELA,              2019, "tt10839702", "Amor de Mãe", "Lurdes, Thelma e Vitória têm suas vidas entrelaçadas pela busca de um filho perdido." },
   /* Cinema Nacional / Globoplay Filmes (8) */
   { 5, 0, SF_ORIG, 2024, "tt14961016", "Ainda Estou Aqui", "Eunice Paiva luta por verdade e justiça após o desaparecimento de seu marido na ditadura militar." },
   { 5, 0, SF_ORIG, 2024, "tt28696532", "O Auto da Compadecida 2", "João Grilo retorna a Taperoá vinte anos depois para novas peripécias ao lado de Chicó." },
@@ -224,8 +266,8 @@ static const CuratedEntry CURATED[] = {
 typedef struct {
   const char *id;
   const char *name;
-  const char *providerId; /* TMDB BR watch_provider id */
-  const char *networkIds; /* TMDB TV network id(s) for strict Originals */
+  const char *providerId;
+  const char *networkIds;
   int hasNovelas;
   uint32_t orb0;
   uint32_t orb1;
@@ -255,22 +297,24 @@ typedef struct {
 } StreamCard;
 
 static struct {
+  int mode;      /* ST_MODE_HUB (-1), 0..6 direct platform, ST_MODE_NOVELAS (7) */
   int platIdx;   /* 0..ST_PLAT_N-1 */
-  int filtIdx;   /* 0..4 (or 0..5 on Globoplay) */
-  int zone;      /* 0 = platform bar, 1 = filter bar, 2 = poster grid */
+  int filtIdx;   /* filter index */
+  int zone;      /* 0 = platform bar (HUB only), 1 = filter bar, 2 = poster grid */
   int idx;       /* focused poster index */
-  int usedTmdb;  /* 1 if current items came from TMDB, 0 if zero-key curated */
+  int usedTmdb;
 
-  StreamCard items[ST_MAX_ITEMS];
+  StreamCard *items;
   int n;
+  int cap;
   int page;
   int totalPages;
   int loading;
   int failed;
+  Uint32 lastPageMs;
   unsigned reqGen;
   unsigned activeReq;
 
-  /* IMDb external_ids resolution when user presses OK on TMDB-only items */
   int resolvingIdx;
   unsigned resolveReq;
 
@@ -281,10 +325,38 @@ static struct {
   char bgCur[256];
   char bgPrev[256];
   double bgSwitch;
-} S;
+} S = { .mode = ST_MODE_HUB, .resolvingIdx = -1 };
+
+static int nav_for_mode(void) {
+  if (S.mode == ST_MODE_NOVELAS)
+    return NAV_NOVELAS;
+  if (S.mode >= 0 && S.mode < ST_PLAT_N)
+    return NAV_NETFLIX + S.mode;
+  return NAV_STREAMINGS;
+}
 
 static int filter_count(void) {
+  if (S.mode == ST_MODE_NOVELAS)
+    return 4;
   return PLATS[S.platIdx].hasNovelas ? 6 : 5;
+}
+
+static StreamCard *push_card(void) {
+  if (S.n >= ST_MAX_ITEMS)
+    return NULL;
+  if (S.n >= S.cap) {
+    int nc = S.cap ? S.cap * 2 : 64;
+    if (nc > ST_MAX_ITEMS)
+      nc = ST_MAX_ITEMS;
+    StreamCard *p = realloc(S.items, (size_t)nc * sizeof(StreamCard));
+    if (!p)
+      return NULL;
+    S.items = p;
+    S.cap = nc;
+  }
+  StreamCard *c = &S.items[S.n++];
+  memset(c, 0, sizeof *c);
+  return c;
 }
 
 static void ensure_visible(int snap) {
@@ -292,11 +364,12 @@ static void ensure_visible(int snap) {
     tween_set(&S.gridY, 0);
     return;
   }
+  float gridTop = S.mode == ST_MODE_HUB ? 480.0f : 434.0f;
   int row = S.idx / ST_COLS;
   float rowH = 382.0f + 32.0f;
   float want = row > 0 ? row * rowH - 18.0f : 0.0f;
   int totalRows = (S.n + ST_COLS - 1) / ST_COLS;
-  float visH = SB_H - 506.0f;
+  float visH = SB_H - (gridTop + 26.0f);
   float maxY = totalRows * rowH - visH + 40.0f;
   if (maxY < 0.0f)
     maxY = 0.0f;
@@ -311,9 +384,10 @@ static void ensure_visible(int snap) {
 }
 
 static int cmp_curated_newest(const void *a, const void *b) {
-  const StreamCard *x = (const StreamCard *)a;
-  const StreamCard *y = (const StreamCard *)b;
-  return atoi(y->year) - atoi(x->year);
+  return atoi(((const StreamCard *)b)->year) - atoi(((const StreamCard *)a)->year);
+}
+static int cmp_curated_oldest(const void *a, const void *b) {
+  return atoi(((const StreamCard *)a)->year) - atoi(((const StreamCard *)b)->year);
 }
 
 static void load_curated(void) {
@@ -327,37 +401,53 @@ static void load_curated(void) {
   S.usedTmdb = 0;
   tween_set(&S.gridY, 0);
 
-  for (int i = 0; i < CURATED_N && S.n < ST_MAX_ITEMS; i++) {
+  for (int i = 0; i < CURATED_N; i++) {
     const CuratedEntry *e = &CURATED[i];
-    if (e->plat != S.platIdx)
-      continue;
     int match = 0;
-    if (S.filtIdx == ST_FILT_NOVELAS)
-      match = (e->flags & SF_NOVELA) != 0;
-    else if (S.filtIdx == ST_FILT_ORIGINALS)
-      match = (e->flags & SF_ORIG) != 0;
-    else if (S.filtIdx == ST_FILT_MOVIES)
-      match = !e->isSeries;
-    else if (S.filtIdx == ST_FILT_SERIES)
-      match = e->isSeries && !(e->flags & SF_NOVELA);
-    else /* ST_FILT_TRENDING or ST_FILT_NEW */
-      match = 1;
-
+    if (S.mode == ST_MODE_NOVELAS) {
+      if (!(e->flags & SF_NOVELA))
+        continue;
+      if (S.filtIdx == NV_FILT_CLASSICS)
+        match = (e->flags & SF_CLASSIC) != 0 || e->year <= 2015;
+      else if (S.filtIdx == NV_FILT_RECENT)
+        match = e->year >= 2015;
+      else
+        match = 1;
+    } else {
+      if (e->plat != S.platIdx)
+        continue;
+      if (S.filtIdx == ST_FILT_NOVELAS)
+        match = (e->flags & SF_NOVELA) != 0;
+      else if (S.filtIdx == ST_FILT_ORIGINALS)
+        match = (e->flags & SF_ORIG) != 0;
+      else if (S.filtIdx == ST_FILT_MOVIES)
+        match = !e->isSeries;
+      else if (S.filtIdx == ST_FILT_SERIES)
+        match = e->isSeries && !(e->flags & SF_NOVELA);
+      else
+        match = 1;
+    }
     if (!match)
       continue;
-    StreamCard *c = &S.items[S.n++];
-    memset(c, 0, sizeof *c);
+    StreamCard *c = push_card();
+    if (!c)
+      break;
     c->isSeries = e->isSeries;
     snprintf(c->imdb, sizeof c->imdb, "%s", e->imdb);
     snprintf(c->title, sizeof c->title, "%s", e->title);
     snprintf(c->overview, sizeof c->overview, "%s", e->blurb);
     snprintf(c->year, sizeof c->year, "%d", e->year);
-    snprintf(c->poster, sizeof c->poster, "https://images.metahub.space/poster/medium/%s/img", e->imdb);
+    snprintf(c->poster, sizeof c->poster, "https://images.metahub.space/poster/large/%s/img", e->imdb);
     snprintf(c->backdrop, sizeof c->backdrop, "https://images.metahub.space/background/medium/%s/img", e->imdb);
     snprintf(c->logo, sizeof c->logo, "https://images.metahub.space/logo/medium/%s/img", e->imdb);
   }
-  if (S.filtIdx == ST_FILT_NEW && S.n > 1)
-    qsort(S.items, (size_t)S.n, sizeof S.items[0], cmp_curated_newest);
+  if (S.n > 1) {
+    if ((S.mode == ST_MODE_NOVELAS && S.filtIdx == NV_FILT_RECENT) ||
+        (S.mode != ST_MODE_NOVELAS && S.filtIdx == ST_FILT_NEW))
+      qsort(S.items, (size_t)S.n, sizeof S.items[0], cmp_curated_newest);
+    else if (S.mode == ST_MODE_NOVELAS && S.filtIdx == NV_FILT_CLASSICS)
+      qsort(S.items, (size_t)S.n, sizeof S.items[0], cmp_curated_oldest);
+  }
 }
 
 static void load_page(int page);
@@ -371,7 +461,7 @@ static void on_discover(int st, const unsigned char *body, size_t len, void *ud)
   S.activeReq = 0;
   if (st != 200 || !body) {
     if (S.n == 0)
-      load_curated(); /* Seamless fallback if TMDB temporarily fails */
+      load_curated();
     return;
   }
   cJSON *j = net_json(body);
@@ -382,9 +472,9 @@ static void on_discover(int st, const unsigned char *body, size_t len, void *ud)
     return;
   }
   S.totalPages = (int)js_num(j, "total_pages", 1);
-  if (S.totalPages > 8)
-    S.totalPages = 8;
-  int isMovie = (S.filtIdx == ST_FILT_MOVIES);
+  if (S.totalPages > 500)
+    S.totalPages = 500; /* Full TMDB sustainable deep pagination */
+  int isMovie = (S.mode != ST_MODE_NOVELAS && S.filtIdx == ST_FILT_MOVIES);
   const cJSON *arr = js_arr(j, "results"), *r;
   cJSON_ArrayForEach(r, arr) {
     if (S.n >= ST_MAX_ITEMS)
@@ -402,8 +492,9 @@ static void on_discover(int st, const unsigned char *body, size_t len, void *ud)
     }
     if (dup)
       continue;
-    StreamCard *c = &S.items[S.n++];
-    memset(c, 0, sizeof *c);
+    StreamCard *c = push_card();
+    if (!c)
+      break;
     c->tmdbId = tid;
     c->isSeries = !isMovie;
     const char *nm = isMovie ? js_str(r, "title", "") : js_str(r, "name", "");
@@ -436,6 +527,10 @@ static void load_page(int page) {
     load_curated();
     return;
   }
+  Uint32 nowMs = SDL_GetTicks();
+  if (page > 1 && S.lastPageMs && nowMs - S.lastPageMs < ST_PAGE_COOLDOWN_MS)
+    return;
+  S.lastPageMs = nowMs | 1;
   if (page <= 1) {
     S.reqGen++;
     S.n = 0;
@@ -462,7 +557,24 @@ static void load_page(int page) {
   snprintf(cutDate, sizeof cutDate, "%04d-%02d-%02d", tmCut.tm_year + 1900, tmCut.tm_mon + 1, tmCut.tm_mday);
 
   char path[512];
-  if (S.filtIdx == ST_FILT_NOVELAS) {
+  if (S.mode == ST_MODE_NOVELAS) {
+    if (S.filtIdx == NV_FILT_CLASSICS)
+      snprintf(path, sizeof path,
+               "/discover/tv?language=%s&with_genres=10766&with_origin_country=BR&first_air_date.lte=2015-12-31&sort_by=vote_count.desc&page=%d",
+               lang, S.page);
+    else if (S.filtIdx == NV_FILT_RECENT)
+      snprintf(path, sizeof path,
+               "/discover/tv?language=%s&with_genres=10766&with_origin_country=BR&first_air_date.gte=2018-01-01&sort_by=first_air_date.desc&page=%d",
+               lang, S.page);
+    else if (S.filtIdx == NV_FILT_RATED)
+      snprintf(path, sizeof path,
+               "/discover/tv?language=%s&with_genres=10766&with_origin_country=BR&vote_count.gte=15&sort_by=vote_average.desc&page=%d",
+               lang, S.page);
+    else
+      snprintf(path, sizeof path,
+               "/discover/tv?language=%s&with_genres=10766&with_origin_country=BR&sort_by=popularity.desc&page=%d",
+               lang, S.page);
+  } else if (S.filtIdx == ST_FILT_NOVELAS) {
     snprintf(path, sizeof path,
              "/discover/tv?language=%s&with_genres=10766&with_origin_country=BR&sort_by=popularity.desc&page=%d", lang,
              S.page);
@@ -575,11 +687,32 @@ static void select_filt(int f) {
   }
 }
 
+void streamings_tab_set_mode(int mode) {
+  if (mode < ST_MODE_HUB || mode > ST_MODE_NOVELAS)
+    mode = ST_MODE_HUB;
+  if (S.mode != mode) {
+    S.mode = mode;
+    if (mode >= 0 && mode < ST_PLAT_N)
+      S.platIdx = mode;
+    else if (mode == ST_MODE_NOVELAS)
+      S.platIdx = ST_MODE_GLOBOPLAY;
+    S.filtIdx = 0;
+    S.zone = (mode == ST_MODE_HUB) ? 0 : 1;
+    S.n = 0; /* trigger clean reload on enter */
+  }
+}
+
+int streamings_tab_mode(void) {
+  return S.mode;
+}
+
 /* ---- Screen Lifecycle ---- */
 static void enter(const void *params) {
   (void)params;
   S.resolvingIdx = -1;
   int hasTmdb = tmdb_has_key();
+  if (S.mode != ST_MODE_HUB && S.zone == 0)
+    S.zone = 1;
   if ((S.n == 0 && !S.loading) || (hasTmdb != S.usedTmdb && !S.loading))
     load_page(1);
 }
@@ -593,10 +726,10 @@ static void leave(void) {
 }
 
 static int key(int k) {
-  if (S.zone == 0) { /* Platform segmented bar */
+  if (S.mode == ST_MODE_HUB && S.zone == 0) { /* Platform segmented bar (Hub mode only) */
     if (k == K_UP) {
-      topNav.active = 1;
-      topNav.idx = NAV_STREAMINGS;
+      topNav.idx = nav_for_mode();
+      topnav_focus();
       sound_focus();
       return 1;
     }
@@ -621,8 +754,8 @@ static int key(int k) {
       return 1;
     }
     if (k == K_BACK) {
-      topNav.active = 1;
-      topNav.idx = NAV_STREAMINGS;
+      topNav.idx = nav_for_mode();
+      topnav_focus();
       return 1;
     }
     return 0;
@@ -631,7 +764,12 @@ static int key(int k) {
   if (S.zone == 1) { /* Sub-filter segmented bar */
     int nf = filter_count();
     if (k == K_UP) {
-      S.zone = 0;
+      if (S.mode == ST_MODE_HUB) {
+        S.zone = 0;
+      } else {
+        topNav.idx = nav_for_mode();
+        topnav_focus();
+      }
       sound_focus();
       return 1;
     }
@@ -656,8 +794,13 @@ static int key(int k) {
       return 1;
     }
     if (k == K_BACK) {
-      S.zone = 0;
-      sound_focus();
+      if (S.mode == ST_MODE_HUB) {
+        S.zone = 0;
+        sound_focus();
+      } else {
+        topNav.idx = nav_for_mode();
+        topnav_focus();
+      }
       return 1;
     }
     return 0;
@@ -726,14 +869,20 @@ static void tick(float dt) {
   pill_tick(&S.platPill, dt);
   pill_tick(&S.filtPill, dt);
   orbs_step(&S.orbs, dt, 0, 1.16f, 2.8f);
+  /* Trigger sustainable next page automatically if cooldown elapsed near bottom */
+  if (S.usedTmdb && !S.loading && S.n > 0 && S.page < S.totalPages && S.n < ST_MAX_ITEMS) {
+    int totalRows = (S.n + ST_COLS - 1) / ST_COLS;
+    if ((S.idx / ST_COLS) >= totalRows - 2 && SDL_GetTicks() - S.lastPageMs >= ST_PAGE_COOLDOWN_MS)
+      load_page(S.page + 1);
+  }
 }
 
-static void h_plat_foc(int i, int b) { (void)b; topNav.active = 0; S.zone = 0; select_plat(i); }
-static void h_plat_act(int i, int b) { (void)b; topNav.active = 0; S.zone = 0; select_plat(i); }
-static void h_filt_foc(int i, int b) { (void)b; topNav.active = 0; S.zone = 1; select_filt(i); }
-static void h_filt_act(int i, int b) { (void)b; topNav.active = 0; S.zone = 1; select_filt(i); }
-static void h_card_foc(int i, int b) { (void)b; topNav.active = 0; S.zone = 2; S.idx = i; ensure_visible(0); }
-static void h_card_act(int i, int b) { (void)b; topNav.active = 0; S.zone = 2; activate_item(i); }
+static void h_plat_foc(int i, int b) { (void)b; topnav_leave(); S.zone = 0; select_plat(i); }
+static void h_plat_act(int i, int b) { (void)b; topnav_leave(); S.zone = 0; select_plat(i); }
+static void h_filt_foc(int i, int b) { (void)b; topnav_leave(); S.zone = 1; select_filt(i); }
+static void h_filt_act(int i, int b) { (void)b; topnav_leave(); S.zone = 1; select_filt(i); }
+static void h_card_foc(int i, int b) { (void)b; topnav_leave(); S.zone = 2; S.idx = i; ensure_visible(0); }
+static void h_card_act(int i, int b) { (void)b; topnav_leave(); S.zone = 2; activate_item(i); }
 
 static void draw(void) {
   const StreamPlat *pl = &PLATS[S.platIdx];
@@ -750,8 +899,11 @@ static void draw(void) {
   float k = clampf((float)((app_now() - S.bgSwitch) / 0.45), 0.0f, 1.0f);
   float curAsp = 0.0f, prevAsp = 0.0f;
   GLuint curTex = S.bgCur[0] ? img_get(S.bgCur, 1280, 720, &curAsp) : 0;
-  if (!curTex)
+  if (!curTex) {
+    if (S.bgCur[0])
+      img_urgent(S.bgCur, 1280, 720);
     k = 0.0f;
+  }
   if (k < 1.0f && S.bgPrev[0]) {
     GLuint prevTex = img_get(S.bgPrev, 1280, 720, &prevAsp);
     if (prevTex && prevAsp > 0.1f) {
@@ -774,13 +926,27 @@ static void draw(void) {
   orbs_draw_col(&S.orbs, 0.24f, pl->orb0, pl->orb1);
 
   const float padX = 96.0f;
+  const char *filtLabels[6];
+  if (S.mode == ST_MODE_NOVELAS) {
+    filtLabels[0] = T("Trending");
+    filtLabels[1] = T("Classics");
+    filtLabels[2] = T("New");
+    filtLabels[3] = T("Top Rated");
+    filtLabels[4] = "";
+    filtLabels[5] = "";
+  } else {
+    filtLabels[0] = T("Originals");
+    filtLabels[1] = T("Trending");
+    filtLabels[2] = T("New");
+    filtLabels[3] = T("Movies");
+    filtLabels[4] = T("Series");
+    filtLabels[5] = T("Novelas");
+  }
 
   /* 2) Hero Editorial Typography (with official transparent logo when available) */
-  const char *filtLabels[6] = {
-    T("Originals"), T("Trending"), T("New"), T("Movies"), T("Series"), T("Novelas")
-  };
   char eye[160];
-  snprintf(eye, sizeof eye, "%s  \xc2\xb7  %s", pl->name, filtLabels[S.filtIdx]);
+  snprintf(eye, sizeof eye, "%s  \xc2\xb7  %s", S.mode == ST_MODE_NOVELAS ? T("Novelas") : pl->name,
+           filtLabels[S.filtIdx]);
   text_draw(eye, padX, 108.0f, 15, 600, WHITE_A(160), 2.0f, 640.0f, ALIGN_LEFT);
 
   if (fc) {
@@ -788,8 +954,7 @@ static void draw(void) {
     float logoAsp = 0.0f;
     GLuint logoTex = fc->logo[0] ? img_get(fc->logo, 560, 140, &logoAsp) : 0;
     if (logoTex && logoAsp > 0.2f) {
-      float lh = 66.0f;
-      float lw = lh * logoAsp;
+      float lh = 66.0f, lw = lh * logoAsp;
       if (lw > 420.0f) {
         lw = 420.0f;
         lh = lw / logoAsp;
@@ -800,58 +965,66 @@ static void draw(void) {
       text_draw(fc->title, padX, 144.0f, 46, 700, WHITE_A(255), -1.1f, 1080.0f, ALIGN_LEFT);
       metaY = 208.0f;
     }
-    char meta[192];
+    char meta[220];
+    const char *srcLabel = S.mode == ST_MODE_NOVELAS ? T("Novelas") : pl->name;
     if (fc->vote > 0.1f)
-      snprintf(meta, sizeof meta, "TMDB %.1f   \xc2\xb7   %s   \xc2\xb7   %s   \xc2\xb7   %s", fc->vote,
-               fc->year[0] ? fc->year : "-", T(fc->isSeries ? "Series" : "Movie"), pl->name);
+      snprintf(meta, sizeof meta, "TMDB %.1f   \xc2\xb7   %s   \xc2\xb7   %s   \xc2\xb7   %s   \xc2\xb7   %d+ %s", fc->vote,
+               fc->year[0] ? fc->year : "-", T(fc->isSeries ? "Series" : "Movie"), srcLabel, S.n, T("titles"));
     else
       snprintf(meta, sizeof meta, "%s   \xc2\xb7   %s   \xc2\xb7   %s   \xc2\xb7   %d %s", fc->year[0] ? fc->year : "-",
-               T(fc->isSeries ? "Series" : "Movie"), pl->name, S.n, T("titles"));
-    text_draw(meta, padX, metaY, 20, 500, WHITE_A(205), -0.1f, 960.0f, ALIGN_LEFT);
+               T(fc->isSeries ? "Series" : "Movie"), srcLabel, S.n, T("titles"));
+    text_draw(meta, padX, metaY, 20, 500, WHITE_A(205), -0.1f, 1020.0f, ALIGN_LEFT);
     if (fc->overview[0])
       text_draw_wrapped(fc->overview, padX, metaY + 36.0f, 880.0f, 2, 19, 400, WHITE_A(162), 0, ALIGN_LEFT, 28.0f);
   } else if (S.loading) {
-    text_draw(pl->name, padX, 148.0f, 48, 700, WHITE_A(255), -1.1f, 800.0f, ALIGN_LEFT);
+    text_draw(S.mode == ST_MODE_NOVELAS ? T("Novelas") : pl->name, padX, 148.0f, 48, 700, WHITE_A(255), -1.1f, 800.0f,
+              ALIGN_LEFT);
     text_draw(T("Loading catalogue\xe2\x80\xa6"), padX, 216.0f, 21, 400, WHITE_A(155), 0, 600.0f, ALIGN_LEFT);
   }
 
-  /* 3) Row 1: Unified Floating Apple Liquid Glass Platform Selector (7 Streaming Services) */
-  float pBarY = 342.0f, pBarH = 48.0f;
-  int pFoc = !topNav.active && S.zone == 0;
-  float pw[ST_PLAT_N], px[ST_PLAT_N], pad = 5.0f, gap = 4.0f, totW = pad * 2.0f;
-  for (int i = 0; i < ST_PLAT_N; i++) {
-    pw[i] = text_width(PLATS[i].name, 18, 600, 0) + 34.0f;
-    totW += pw[i] + (i + 1 < ST_PLAT_N ? gap : 0.0f);
-  }
-  float cx = padX + pad;
-  for (int i = 0; i < ST_PLAT_N; i++) {
-    px[i] = cx;
-    cx += pw[i] + gap;
-  }
-  pill_to(&S.platPill, px[S.platIdx], pBarY + 4.0f, pw[S.platIdx], pBarH - 8.0f);
-  lglass_light(0.14f + 0.12f * S.platIdx);
-  lglass_shell(padX, pBarY, totW, pBarH, pBarH * 0.5f, RGBA(14, 15, 22, 170), 0.92f);
-  if (S.platPill.a.v > 0.01f) {
-    float x0 = S.platPill.x.v, y0 = S.platPill.y.v, w0 = S.platPill.w.v, h0 = S.platPill.h.v, a0 = S.platPill.a.v;
-    if (pFoc) {
-      gfx_shadow(x0, y0 + 4.0f, w0, h0, h0 * 0.5f, 16.0f, WHITE_A((int)(34 * a0)));
-      gfx_rrect(x0, y0, w0, h0, h0 * 0.5f, WHITE_A((int)(246 * a0)));
-    } else {
-      gfx_rrect(x0, y0, w0, h0, h0 * 0.5f, WHITE_A((int)(38 * a0)));
-      gfx_ring(x0, y0, w0, h0, h0 * 0.5f, 1.0f, WHITE_A((int)(68 * a0)));
+  float pad = 5.0f, gap = 4.0f;
+  float fBarY = 358.0f;
+
+  /* 3) Row 1 (Hub Mode Only): Unified Floating Apple Liquid Glass Platform Selector */
+  if (S.mode == ST_MODE_HUB) {
+    float pBarY = 342.0f, pBarH = 48.0f;
+    fBarY = 404.0f;
+    int pFoc = !topNav.active && S.zone == 0;
+    float pw[ST_PLAT_N], px[ST_PLAT_N], totW = pad * 2.0f;
+    for (int i = 0; i < ST_PLAT_N; i++) {
+      pw[i] = text_width(PLATS[i].name, 18, 600, 0) + 34.0f;
+      totW += pw[i] + (i + 1 < ST_PLAT_N ? gap : 0.0f);
+    }
+    float cx = padX + pad;
+    for (int i = 0; i < ST_PLAT_N; i++) {
+      px[i] = cx;
+      cx += pw[i] + gap;
+    }
+    pill_to(&S.platPill, px[S.platIdx], pBarY + 4.0f, pw[S.platIdx], pBarH - 8.0f);
+    lglass_light(0.14f + 0.12f * S.platIdx);
+    lglass_shell(padX, pBarY, totW, pBarH, pBarH * 0.5f, RGBA(14, 15, 22, 170), 0.92f);
+    if (S.platPill.a.v > 0.01f) {
+      float x0 = S.platPill.x.v, y0 = S.platPill.y.v, w0 = S.platPill.w.v, h0 = S.platPill.h.v, a0 = S.platPill.a.v;
+      if (pFoc) {
+        gfx_shadow(x0, y0 + 4.0f, w0, h0, h0 * 0.5f, 16.0f, WHITE_A((int)(34 * a0)));
+        gfx_rrect(x0, y0, w0, h0, h0 * 0.5f, WHITE_A((int)(246 * a0)));
+      } else {
+        gfx_rrect(x0, y0, w0, h0, h0 * 0.5f, WHITE_A((int)(38 * a0)));
+        gfx_ring(x0, y0, w0, h0, h0 * 0.5f, 1.0f, WHITE_A((int)(68 * a0)));
+      }
+    }
+    for (int i = 0; i < ST_PLAT_N; i++) {
+      int f = pFoc && S.platIdx == i;
+      int act = (S.platIdx == i);
+      text_draw(PLATS[i].name, px[i] + pw[i] * 0.5f, pBarY + (pBarH - text_line_height(18)) * 0.5f, 18,
+                f || act ? 600 : 500, f ? RGB(10, 11, 16) : act ? WHITE_A(252) : WHITE_A(176), -0.1f, pw[i] - 12.0f,
+                ALIGN_CENTER);
+      hit_add(px[i], pBarY, pw[i], pBarH, h_plat_foc, h_plat_act, i, 0);
     }
   }
-  for (int i = 0; i < ST_PLAT_N; i++) {
-    int f = pFoc && S.platIdx == i;
-    int act = (S.platIdx == i);
-    text_draw(PLATS[i].name, px[i] + pw[i] * 0.5f, pBarY + (pBarH - text_line_height(18)) * 0.5f, 18,
-              f || act ? 600 : 500, f ? RGB(10, 11, 16) : act ? WHITE_A(252) : WHITE_A(176), -0.1f, pw[i] - 12.0f,
-              ALIGN_CENTER);
-    hit_add(px[i], pBarY, pw[i], pBarH, h_plat_foc, h_plat_act, i, 0);
-  }
 
-  /* 4) Row 2: Sub-Filters Segmented Capsule (Originais | Em Alta | Novidades | Filmes | Séries [+ Novelas]) */
-  float fBarY = 404.0f, fBarH = 44.0f;
+  /* 4) Sub-Filters Segmented Capsule */
+  float fBarH = 44.0f;
   int fFoc = !topNav.active && S.zone == 1;
   int nf = filter_count();
   float fw[6], fx[6], fTotW = pad * 2.0f;
@@ -859,7 +1032,7 @@ static void draw(void) {
     fw[i] = text_width(filtLabels[i], 17, 600, 0) + 34.0f;
     fTotW += fw[i] + (i + 1 < nf ? gap : 0.0f);
   }
-  cx = padX + pad;
+  float cx = padX + pad;
   for (int i = 0; i < nf; i++) {
     fx[i] = cx;
     cx += fw[i] + gap;
@@ -885,12 +1058,22 @@ static void draw(void) {
     hit_add(fx[i], fBarY, fw[i], fBarH, h_filt_foc, h_filt_act, i, 0);
   }
 
-  /* Subtle hairline divider */
-  gfx_rrect_h(padX, 466.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(0), WHITE_A(36));
-  gfx_rrect_h(SB_W * 0.5f, 466.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(36), WHITE_A(0));
+  /* Subtle right-aligned hint when zero-key mode is active (optional free TMDB key unlocks infinite live catalog) */
+  if (!S.usedTmdb) {
+    text_draw(T("Add free TMDB key in Web Panel for infinite catalogue"), SB_W - padX,
+              fBarY + (fBarH - text_line_height(15)) * 0.5f, 15, 500, WHITE_A(118), 0, 520.0f, ALIGN_RIGHT);
+  } else if (S.loading && S.n > 0) {
+    text_draw(T("Loading more\xe2\x80\xa6"), SB_W - padX, fBarY + (fBarH - text_line_height(15)) * 0.5f, 15, 500,
+              WHITE_A(148), 0, 260.0f, ALIGN_RIGHT);
+  }
 
-  /* 5) Pure 6-Column 2:3 Poster Shelf */
-  float gridTop = 480.0f;
+  /* Subtle hairline divider */
+  float divY = fBarY + fBarH + 18.0f;
+  gfx_rrect_h(padX, divY, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(0), WHITE_A(36));
+  gfx_rrect_h(SB_W * 0.5f, divY, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(36), WHITE_A(0));
+
+  /* 5) Pure 6-Column 2:3 Poster Shelf (viewport-first priority loading + smooth infinite scroll) */
+  float gridTop = divY + 14.0f;
   float cw = 262.0f, ch = 382.0f, cgap = 30.0f, rgap = 32.0f;
   float gridW = ST_COLS * cw + (ST_COLS - 1) * cgap;
   float gx0 = (SB_W - gridW) * 0.5f, gy0 = gridTop + 24.0f;
@@ -905,11 +1088,13 @@ static void draw(void) {
 
   gfx_clip_push(0, gridTop, SB_W, SB_H - gridTop);
   float scroll = S.gridY.v;
-  int firstRow = (int)(scroll / (ch + rgap)) - 1;
+  int firstRow = (int)(scroll / (ch + rgap));
   if (firstRow < 0)
     firstRow = 0;
-  int startI = firstRow * ST_COLS;
-  int endI = (firstRow + 4) * ST_COLS;
+  int visFirst = firstRow > 0 ? firstRow - 1 : 0;
+  int lastRow = firstRow + 2;
+  int startI = visFirst * ST_COLS;
+  int endI = (lastRow + 1) * ST_COLS;
   if (endI > S.n)
     endI = S.n;
 
@@ -924,9 +1109,11 @@ static void draw(void) {
       if (y + ch < gridTop - 30.0f || y > SB_H + 60.0f)
         continue;
       const StreamCard *it = &S.items[i];
-      unsigned long long lk = lift_key(&S.items[0], i);
+      unsigned long long lk = lift_key(&S.mode, i);
       float lifted = lift_begin_z(lk, foc, 0.0f, x, y, cw, ch, 16.0f, 0.065f);
       GLuint tex = it->poster[0] ? img_get_shaped(it->poster, (int)cw, (int)ch, 16.0f, 1) : 0;
+      if (!tex && it->poster[0] && r <= firstRow + 1)
+        img_urgent_shaped(it->poster, (int)cw, (int)ch, 16.0f, 1);
       if (tex)
         gfx_image(tex, x, y, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
       else {
@@ -934,7 +1121,6 @@ static void draw(void) {
         text_draw_wrapped(it->title, x + 16.0f, y + ch * 0.40f, cw - 32.0f, 4, 19, 600, WHITE_A(195), 0, ALIGN_CENTER,
                           25.0f);
       }
-      /* Subtle Watched check / Trakt rating star on verified IMDb cards */
       if (it->imdb[0]) {
         Item tmp;
         memset(&tmp, 0, sizeof tmp);
@@ -962,11 +1148,20 @@ static void draw(void) {
       hit_add(x, y, cw, ch, h_card_foc, h_card_act, i, 0);
     }
   }
+  /* Preload one row ahead softly in background */
+  int aheadStart = (lastRow + 1) * ST_COLS;
+  int aheadEnd = aheadStart + ST_COLS;
+  if (aheadEnd > S.n)
+    aheadEnd = S.n;
+  for (int i = aheadStart; i < aheadEnd; i++) {
+    if (S.items[i].poster[0])
+      img_ahead_shaped(S.items[i].poster, (int)cw, (int)ch, 16.0f, 1);
+  }
   gfx_clip_pop();
 }
 
 void streamings_tab_from_bar(void) {
-  S.zone = 0;
+  S.zone = (S.mode == ST_MODE_HUB) ? 0 : 1;
 }
 
 Screen streamingsTabScreen = { enter, leave, key, tick, draw, NULL, NULL, NULL, NULL, NULL, NULL, NULL };

@@ -56,20 +56,34 @@ static const SagaTitle S_BARBIE[] = {
   { "tt3921852", "movie", "Barbie e o Portal Secreto", "2014", "Clássico Animado" },
 };
 
-/* 5. Scooby-Doo: Filmes & Séries (Animados e Live-Action) */
+/* 5. Scooby-Doo: Coleção Completa (27 Séries Clássicas, Filmes Animados & Live-Action) */
 static const SagaTitle S_SCOOBY[] = {
-  { "tt0063950", "series", "Scooby-Doo, Cadê Você?", "1969–1978", "Série Clássica · Hanna-Barbera" },
-  { "tt0166792", "movie",  "Scooby-Doo na Ilha dos Zumbis", "1998", "Animação Cult · Clássico" },
+  { "tt0063950", "series", "Scooby-Doo, Cadê Você?", "1969–1978", "Série Original · Hanna-Barbera" },
+  { "tt0068112", "series", "Os Novos Filmes do Scooby-Doo", "1972–1973", "Convidados Especiais · Clássico" },
+  { "tt0074053", "series", "O Show do Scooby-Doo", "1976–1978", "Série Clássica · Hanna-Barbera" },
+  { "tt0083475", "series", "Scooby-Doo e Scooby-Loo", "1979–1982", "Série Clássica" },
+  { "tt0084970", "series", "O Novo Show de Scooby e Scooby-Loo", "1983–1984", "Série Clássica" },
+  { "tt0088628", "series", "Os 13 Fantasmas de Scooby-Doo", "1985", "Série Cult · Vincent Van Ghoul" },
+  { "tt0189070", "movie",  "Scooby-Doo e os Irmãos Boo", "1987", "Filme Clássico · Animação" },
+  { "tt0189071", "movie",  "Scooby-Doo e a Escola Assombrada", "1988", "Filme Clássico · Animação" },
+  { "tt0189072", "movie",  "Scooby-Doo e o Lobisomem", "1988", "Filme Clássico · Animação" },
+  { "tt0094531", "series", "O Pequeno Scooby-Doo", "1988–1991", "Série Clássica · Infância" },
+  { "tt0166792", "movie",  "Scooby-Doo na Ilha dos Zumbis", "1998", "Obra-Prima Cult · Animação" },
   { "tt0196931", "movie",  "Scooby-Doo e o Fantasma da Bruxa", "1999", "Animação · Hex Girls" },
   { "tt0253658", "movie",  "Scooby-Doo e os Invasores Alienígenas", "2000", "Animação Clássica" },
   { "tt0290057", "movie",  "Scooby-Doo e a Caçada Virtual", "2001", "Animação Clássica" },
   { "tt0267913", "movie",  "Scooby-Doo", "2002", "Live-Action · Ilha do Espanto" },
-  { "tt0306274", "series", "O Que Há de Novo, Scooby-Doo?", "2002–2006", "Série Animada" },
+  { "tt0306274", "series", "O Que Há de Novo, Scooby-Doo?", "2002–2006", "Série Animada Clássica" },
   { "tt0331632", "movie",  "Scooby-Doo 2: Monstros à Solta", "2004", "Live-Action · Coolsville" },
+  { "tt0418141", "movie",  "Scooby-Doo e o Monstro do Lago Ness", "2004", "Animação Clássica" },
+  { "tt0433771", "movie",  "Oi, Scooby-Doo! (Aloha)", "2005", "Animação · Havaí" },
+  { "tt1421378", "movie",  "Scooby-Doo e a Espada do Samurai", "2009", "Animação Clássica" },
   { "tt1258157", "movie",  "Scooby-Doo! O Mistério Começa", "2009", "Live-Action · Origem" },
   { "tt1618435", "movie",  "Scooby-Doo! A Maldição do Monstro do Lago", "2010", "Live-Action" },
   { "tt1731767", "movie",  "Scooby-Doo! Acampamento Assustador", "2010", "Animação · Favorito dos Fãs" },
   { "tt1660055", "series", "Scooby-Doo! Mistério S/A", "2010–2013", "Série Animada · Melhor Avaliada" },
+  { "tt4215734", "series", "Que Legal, Scooby-Doo!", "2015–2018", "Série Animada · Comédia" },
+  { "tt8456094", "series", "Scooby-Doo e Convidados", "2019–2021", "Série Animada · Participações" },
   { "tt3152592", "movie",  "Scooby! O Filme", "2020", "Animação 3D · Cinema" },
 };
 
@@ -378,6 +392,157 @@ static const SagaTitle S_KFP[] = {
   { "tt21692408", "movie", "Kung Fu Panda 4", "2024", "A Camaleoa · 4" },
 };
 
+/* 36. Clássicos TV Cultura & TV Futura (18 Clássicos Nostálgicos) */
+static const SagaTitle S_CULTURA[] = {
+  { "tt0100366", "series", "Pingu", "1980–2006", "TV Cultura · Stop-Motion Clássico" },
+  { "tt0156200", "series", "Babar", "1989–2000", "TV Cultura · Clássico Animado" },
+  { "tt0300815", "series", "Mundo da Lua", "1990–1992", "TV Cultura · Lucas Silva e Silva" },
+  { "tt0101084", "series", "Doug", "1991–1994", "TV Cultura · Clássico dos Anos 90" },
+  { "tt0179552", "series", "As Aventuras de Tintim", "1991–1992", "TV Cultura · Clássico Europeu" },
+  { "tt0155445", "series", "Rupert", "1991–1997", "TV Cultura · Clássico Calmo" },
+  { "tt0106367", "series", "O Mundo de Beakman", "1992–1997", "TV Cultura · Ciência Divertida" },
+  { "tt0331732", "series", "Castelo Rá-Tim-Bum", "1994–1997", "TV Cultura · Obra-Prima Brasileira" },
+  { "tt0245637", "series", "O Pequeno Urso", "1995–2003", "TV Cultura · Clássico Acolhedor" },
+  { "tt0473573", "series", "Cocoricó", "1996–2013", "TV Cultura · Fazenda do Júlio" },
+  { "tt0169414", "series", "Arthur", "1996–2022", "TV Cultura · Clássico Educativo" },
+  { "tt0262153", "series", "Caillou", "1997–2010", "TV Cultura · Clássico Infantil" },
+  { "tt5480832", "series", "Turma da Mônica", "1997–", "Clássico Nacional · Mauricio de Sousa" },
+  { "tt0233041", "series", "Clifford, o Gigante Cão Vermelho", "2000–2003", "TV Cultura & Futura" },
+  { "tt0309141", "series", "Cyberchase", "2002–", "TV Cultura · Matemática & Aventura" },
+  { "tt1432142", "series", "Peixonauta", "2009–2015", "Animação Brasileira · Clássico" },
+  { "tt6574360", "series", "Irmão do Jorel", "2012–", "Animação Brasileira · Cult" },
+  { "tt6428704", "series", "O Show da Luna!", "2014–", "Animação Brasileira · Descobertas" },
+};
+
+/* 37. Desenhos Clássicos de Baixo Estímulo (Calmos / Low-Stimulation) */
+static const SagaTitle S_LOWSTIM[] = {
+  { "tt0100366", "series", "Pingu", "1980–2006", "Ritmo Calmo · Stop-Motion" },
+  { "tt0156200", "series", "Babar", "1989–2000", "Ritmo Suave · Aquarela" },
+  { "tt0155445", "series", "Rupert", "1991–1997", "Ritmo Calmo · Histórias Clássicas" },
+  { "tt0245637", "series", "O Pequeno Urso", "1995–2003", "Referência em Baixo Estímulo" },
+  { "tt0203254", "series", "Franklin", "1997–2004", "Ritmo Gentil · Natureza" },
+  { "tt0260628", "series", "Kipper", "1997–2000", "Ultra Calmo · Cores Suaves" },
+  { "tt0173664", "series", "Urso na Casa Azul", "1997–2006", "Acolhedor · Musical Suave" },
+  { "tt1176301", "series", "Maisy", "1999–2007", "Minimalista · Fundo Limpo" },
+  { "tt1614180", "series", "Miffy e Seus Amigos", "2003–2007", "Baixíssimo Estímulo · Stop-Motion" },
+  { "tt0487813", "series", "Charlie e Lola", "2005–2008", "Criativo · Ritmo Gentil" },
+  { "tt2014553", "series", "Daniel Tigre", "2012–", "Educação Emocional · Calmo" },
+  { "tt3070014", "series", "Sarah & Duck", "2013–2017", "Ultra Tranquilo · Poético" },
+  { "tt2948562", "series", "Tumble Leaf", "2013–2019", "Stop-Motion · Descoberta Calma" },
+  { "tt3590338", "series", "Puffin Rock", "2015–2016", "Obra-Prima Calma · Cartoon Saloon" },
+  { "tt7678620", "series", "Bluey", "2018–", "Afetivo · Brincadeira em Família" },
+  { "tt13206602","series", "The Snoopy Show", "2021–", "Clássico Peanuts · Ritmo Suave" },
+  { "tt2197822", "series", "Sapo e Sapão", "2023–", "Aquarela · Baixíssimo Estímulo" },
+};
+
+/* 38. Clássicos Cartoon Network (20 Obras Inesquecíveis) */
+static const SagaTitle S_CN[] = {
+  { "tt0115157", "series", "O Laboratório de Dexter", "1996–2003", "Era de Ouro · Cartoon Cartoons" },
+  { "tt0118360", "series", "Johnny Bravo", "1997–2004", "Era de Ouro · Cartoon Cartoons" },
+  { "tt0118289", "series", "A Vaca e o Frango", "1997–1999", "Era de Ouro · Cartoon Cartoons" },
+  { "tt0175058", "series", "As Meninas Superpoderosas", "1998–2005", "Clássico Absoluto · Townsville" },
+  { "tt0184111", "series", "Du, Dudu e Edu", "1999–2009", "Clássico · Beco sem Saída" },
+  { "tt0220880", "series", "Coragem, o Cão Covarde", "1999–2002", "Clássico Cult · Lugar Nenhum" },
+  { "tt0278238", "series", "Samurai Jack", "2001–2017", "Obra-Prima · Genndy Tartakovsky" },
+  { "tt0292800", "series", "As Terríveis Aventuras de Billy e Mandy", "2001–2007", "Clássico · Comédia Sombria" },
+  { "tt0312109", "series", "KND: A Turma do Bairro", "2002–2008", "Clássico · Aventura" },
+  { "tt0343314", "series", "Os Jovens Titãs", "2003–2006", "Clássico · Ação & Humor" },
+  { "tt0419326", "series", "A Mansão Foster para Amigos Imaginários", "2004–2009", "Clássico · Craig McCracken" },
+  { "tt0760437", "series", "Ben 10 (Clássico)", "2005–2008", "Clássico · Omnitrix" },
+  { "tt1140100", "series", "Chowder", "2007–2010", "Clássico · Comédia Criativa" },
+  { "tt1178180", "series", "As Trapalhadas de Flapjack", "2008–2010", "Clássico Cult · Porto Tempestade" },
+  { "tt1305826", "series", "Hora de Aventura", "2010–2018", "Era Moderna · Terra de Ooo" },
+  { "tt1710308", "series", "Apenas um Show", "2010–2017", "Era Moderna · Mordecai & Rigby" },
+  { "tt1942683", "series", "O Incrível Mundo de Gumball", "2011–2019", "Era Moderna · Comédia Brilhante" },
+  { "tt3061046", "series", "Steven Universo", "2013–2019", "Era Moderna · Crystal Gems" },
+  { "tt3061050", "series", "Clarêncio, o Otimista", "2013–2018", "Era Moderna · Nostalgia Infantil" },
+  { "tt3718778", "series", "O Segredo Além do Jardim", "2014", "Minissérie Obra-Prima" },
+};
+
+/* 39. Clássicos Hanna-Barbera & Animação Retrô (15 Clássicos) */
+static const SagaTitle S_HB[] = {
+  { "tt0184175", "series", "Pica-Pau (Clássico)", "1957–1977", "Clássico Absoluto da TV" },
+  { "tt0053502", "series", "Os Flintstones", "1960–1966", "Hanna-Barbera · Bedrock" },
+  { "tt0054572", "series", "Manda-Chuva", "1961–1962", "Hanna-Barbera · Clássico" },
+  { "tt0255768", "series", "Zé Colmeia", "1961–1962", "Hanna-Barbera · Jellystone" },
+  { "tt0055683", "series", "Os Jetsons", "1962–1987", "Hanna-Barbera · Futuro Retrô" },
+  { "tt37522729","series", "Tom e Jerry", "1965–", "Clássico Imortal" },
+  { "tt0122365", "series", "Corrida Maluca", "1968–1969", "Hanna-Barbera · Dick Vigarista" },
+  { "tt0063939", "series", "A Pantera Cor-de-Rosa", "1969–1976", "Clássico · Humor Visual" },
+  { "tt0081933", "series", "Os Smurfs", "1981–1989", "Hanna-Barbera · Anos 80" },
+  { "tt0085011", "series", "Caverna do Dragão", "1983–1985", "Clássico Lendário no Brasil" },
+  { "tt0126158", "series", "He-Man e os Defensores do Universo", "1983–1985", "Clássico Anos 80 · Eternia" },
+  { "tt0085033", "series", "Inspetor Bugiganga", "1983–1986", "Clássico Anos 80" },
+  { "tt0088631", "series", "ThunderCats", "1985–1989", "Clássico Anos 80 · Terceiro Mundo" },
+  { "tt0092345", "series", "DuckTales (Clássico)", "1987–1990", "Tio Patinhas · Clássico Disney" },
+  { "tt1726839", "series", "O Show dos Looney Tunes", "2011–2014", "Pernalonga & Patolino" },
+};
+
+/* 40. Clássicos Nickelodeon & Disney Channel (14 Séries) */
+static const SagaTitle S_NICK[] = {
+  { "tt0101188", "series", "Rugrats: Os Anjinhos", "1991–2004", "Nickelodeon · Clássico 90s" },
+  { "tt0106115", "series", "A Vida Moderna de Rocko", "1993–1996", "Nickelodeon · Clássico 90s" },
+  { "tt0115200", "series", "Hey Arnold!", "1996–2004", "Nickelodeon · Obra-Prima 90s" },
+  { "tt0126170", "series", "Hora do Recreio (Recess)", "1997–2001", "Disney · Clássico Escolar" },
+  { "tt0154061", "series", "CatDog", "1998–2005", "Nickelodeon · Clássico" },
+  { "tt0206512", "series", "Bob Esponja Calça Quadrada", "1999–", "Nickelodeon · Fenda do Biquíni" },
+  { "tt0235918", "series", "Os Padrinhos Mágicos", "2001–2017", "Nickelodeon · Cosmo & Wanda" },
+  { "tt0320808", "series", "As Aventuras de Jimmy Neutron", "2002–2006", "Nickelodeon · Clássico 2000s" },
+  { "tt0278866", "series", "Kim Possible", "2002–2007", "Disney Channel · Clássico" },
+  { "tt0366005", "series", "Danny Phantom", "2003–2007", "Nickelodeon · Ação Animada" },
+  { "tt0852863", "series", "Phineas e Ferb", "2007–", "Disney Channel · Clássico" },
+  { "tt1865718", "series", "Gravity Falls", "2012–2016", "Disney · Mistério Obra-Prima" },
+  { "tt8050740", "series", "Amphibia", "2019–2022", "Disney · Aventura Moderna" },
+  { "tt8050756", "series", "A Casa Coruja (The Owl House)", "2020–2023", "Disney · Fantasia Moderna" },
+};
+
+/* 41. Clássicos Disney (Animações Clássicas 2D & Musicais) */
+static const SagaTitle S_DISNEY2D[] = {
+  { "tt0097757", "movie", "A Pequena Sereia", "1989", "Renascença Disney" },
+  { "tt0101414", "movie", "A Bela e a Fera", "1991", "Renascença Disney · Obra-Prima" },
+  { "tt0103639", "movie", "Aladdin", "1992", "Renascença Disney" },
+  { "tt0110357", "movie", "O Rei Leão", "1994", "Clássico Absoluto" },
+  { "tt0119282", "movie", "Hércules", "1997", "Renascença Disney" },
+  { "tt0120762", "movie", "Mulan", "1998", "Renascença Disney" },
+  { "tt0120855", "movie", "Tarzan", "1999", "Renascença Disney" },
+  { "tt0120917", "movie", "A Nova Onda do Imperador", "2000", "Comédia Cult Disney" },
+  { "tt0230011", "movie", "Atlantis: O Reino Perdido", "2001", "Aventura 2D" },
+  { "tt0275847", "movie", "Lilo & Stitch", "2002", "Clássico Emocionante" },
+  { "tt0133240", "movie", "Planeta do Tesouro", "2002", "Aventura Sci-Fi 2D" },
+  { "tt0328880", "movie", "Irmão Urso", "2003", "Clássico 2D" },
+  { "tt0780521", "movie", "A Princesa e o Sapo", "2009", "Clássico 2D · Nova Orleans" },
+  { "tt0398286", "movie", "Enrolados", "2010", "Musical Disney" },
+  { "tt2294629", "movie", "Frozen: Uma Aventura Congelante", "2013", "Musical Disney" },
+};
+
+/* 42. Alien: Cronologia Completa */
+static const SagaTitle S_ALIEN[] = {
+  { "tt1446714",  "movie", "Prometheus", "2012", "Ano 2093 · Origem" },
+  { "tt2316204",  "movie", "Alien: Covenant", "2017", "Ano 2104" },
+  { "tt0078748",  "movie", "Alien: O Oitavo Passageiro", "1979", "Ano 2122 · Obra-Prima" },
+  { "tt18412256", "movie", "Alien: Romulus", "2024", "Ano 2142 · Entre Alien 1 e 2" },
+  { "tt0090605",  "movie", "Aliens: O Resgate", "1986", "Ano 2179 · James Cameron" },
+  { "tt0103644",  "movie", "Alien 3", "1992", "Ano 2179 · Fiorina 161" },
+};
+
+/* 43. Rocky & Creed: Saga Completa */
+static const SagaTitle S_ROCKY[] = {
+  { "tt0075148",  "movie", "Rocky: Um Lutador", "1976", "Capítulo 1 · Oscar Melhor Filme" },
+  { "tt0079817",  "movie", "Rocky II: A Revanche", "1979", "Capítulo 2" },
+  { "tt0084602",  "movie", "Rocky III: O Desafio Supremo", "1982", "Capítulo 3" },
+  { "tt0089927",  "movie", "Rocky IV", "1985", "Capítulo 4 · Ivan Drago" },
+  { "tt0479143",  "movie", "Rocky Balboa", "2006", "Capítulo Final de Rocky" },
+  { "tt3076658",  "movie", "Creed: Nascido para Lutar", "2015", "Nova Geração · Adonis Creed" },
+  { "tt6343314",  "movie", "Creed II", "2018", "Creed vs Drago" },
+  { "tt11145118", "movie", "Creed III", "2023", "Capítulo 3" },
+};
+
+/* 44. O Exterminador do Futuro */
+static const SagaTitle S_TERM[] = {
+  { "tt0088247", "movie", "O Exterminador do Futuro", "1984", "Clássico · James Cameron" },
+  { "tt0103064", "movie", "O Exterminador do Futuro 2: O Julgamento Final", "1991", "Obra-Prima Sci-Fi" },
+};
+
 #define ARR_LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 static const SagaDef SAGAS[] = {
@@ -385,7 +550,13 @@ static const SagaDef SAGAS[] = {
   { "hp",       "Mundo Bruxo: Harry Potter",              "Animais Fantásticos e os 8 filmes de Hogwarts em ordem cronológica",        "tt0241527", SAGA_CAT_FANTASY,   ARR_LEN(S_HP),       S_HP },
   { "hg",       "Jogos Vorazes",                          "Da Cantiga dos Pássaros e das Serpentes até a queda da Capital",            "tt1392170", SAGA_CAT_FANTASY,   ARR_LEN(S_HG),       S_HG },
   { "barbie",   "Barbie: Clássicos & Live-Action",        "Barbie (2023) e os 12 filmes clássicos animados mais amados",               "tt1517268", SAGA_CAT_ANIMATION, ARR_LEN(S_BARBIE),   S_BARBIE },
-  { "scooby",   "Scooby-Doo: Filmes & Séries",            "Séries clássicas, Mistério S/A, animações cult e live-actions",             "tt0267913", SAGA_CAT_ANIMATION, ARR_LEN(S_SCOOBY),   S_SCOOBY },
+  { "scooby",   "Scooby-Doo: Coleção Completa",           "27 séries clássicas, filmes animados cult, Mistério S/A e live-actions",    "tt0267913", SAGA_CAT_ANIMATION, ARR_LEN(S_SCOOBY),   S_SCOOBY },
+  { "cultura",  "Clássicos TV Cultura & TV Futura",       "Castelo Rá-Tim-Bum, Mundo da Lua, Cocoricó, Pingu, Doug, Tintim e mais",    "tt0331732", SAGA_CAT_ANIMATION, ARR_LEN(S_CULTURA),  S_CULTURA },
+  { "lowstim",  "Desenhos Clássicos de Baixo Estímulo",   "O Pequeno Urso, Pingu, Franklin, Kipper, Bluey, Puffin Rock e mais",        "tt0245637", SAGA_CAT_ANIMATION, ARR_LEN(S_LOWSTIM),  S_LOWSTIM },
+  { "cn",       "Clássicos Cartoon Network",              "Dexter, Meninas Superpoderosas, Coragem, Ben 10, Hora de Aventura e mais",  "tt0115157", SAGA_CAT_ANIMATION, ARR_LEN(S_CN),       S_CN },
+  { "hb",       "Hanna-Barbera & Animação Retrô",         "Tom e Jerry, Flintstones, Jetsons, Pica-Pau, Caverna do Dragão e Smurfs",   "tt0053502", SAGA_CAT_ANIMATION, ARR_LEN(S_HB),       S_HB },
+  { "nick",     "Clássicos Nickelodeon & Disney Channel", "Bob Esponja, Rugrats, Hey Arnold!, Padrinhos Mágicos, Phineas e Gravity",   "tt0206512", SAGA_CAT_ANIMATION, ARR_LEN(S_NICK),     S_NICK },
+  { "disney2d", "Clássicos Disney (Animações 2D)",        "O Rei Leão, A Bela e a Fera, Aladdin, Mulan, Tarzan, Lilo & Stitch e mais", "tt0110357", SAGA_CAT_ANIMATION, ARR_LEN(S_DISNEY2D), S_DISNEY2D },
   { "snyder",   "DC: Snyderverse (DCEU)",                 "Homem de Aço, Batman vs Superman, Snyder Cut, Mulher-Maravilha e Aquaman",  "tt12361974",SAGA_CAT_ACTION,    ARR_LEN(S_SNYDER),   S_SNYDER },
   { "dcu",      "DCU: Novo Universo (James Gunn)",        "Comando das Criaturas, Superman (2025), O Esquadrão Suicida e Pacificador",   "tt5950044", SAGA_CAT_ACTION,    ARR_LEN(S_DCU),      S_DCU },
   { "gotham",   "DC: Cavaleiro das Trevas & Gotham",      "Trilogia Nolan, The Batman, Pinguim e Coringa",                             "tt0468569", SAGA_CAT_ACTION,    ARR_LEN(S_GOTHAM),   S_GOTHAM },
@@ -400,6 +571,9 @@ static const SagaDef SAGAS[] = {
   { "mi",       "Missão: Impossível",                     "Todas as missões de Ethan Hunt de 1996 até O Acerto Final",                 "tt4912910", SAGA_CAT_ACTION,    ARR_LEN(S_MI),       S_MI },
   { "jw",       "John Wick",                              "Os 4 capítulos de Baba Yaga + Bailarina no universo Continental",           "tt10366206",SAGA_CAT_ACTION,    ARR_LEN(S_JW),       S_JW },
   { "matrix",   "Matrix",                                 "A quadrilogia cyberpunk que redefiniu a ficção científica",                 "tt0133093", SAGA_CAT_ACTION,    ARR_LEN(S_MAT),      S_MAT },
+  { "alien",    "Alien: Cronologia Completa",             "De Prometheus e Covenant até Alien, Romulus e Aliens em ordem cronológica", "tt0078748", SAGA_CAT_ACTION,    ARR_LEN(S_ALIEN),    S_ALIEN },
+  { "term",     "O Exterminador do Futuro",               "Os dois clássicos definitivos de ficção científica de James Cameron",       "tt0103064", SAGA_CAT_ACTION,    ARR_LEN(S_TERM),     S_TERM },
+  { "rocky",    "Rocky & Creed: Saga Completa",           "A jornada inspiradora de Rocky Balboa até a trilogia Creed",                "tt0075148", SAGA_CAT_CLASSICS,  ARR_LEN(S_ROCKY),    S_ROCKY },
   { "bttf",     "De Volta para o Futuro",                 "A trilogia definitiva de viagens no tempo com Marty e Doc Brown",           "tt0088763", SAGA_CAT_CLASSICS,  ARR_LEN(S_BTTF),     S_BTTF },
   { "ij",       "Indiana Jones",                          "As 5 aventuras arqueológicas do Dr. Jones em ordem cronológica",            "tt0082971", SAGA_CAT_CLASSICS,  ARR_LEN(S_IJ),       S_IJ },
   { "007",      "007 — Era Daniel Craig",                 "O arco contínuo completo de James Bond de Cassino Royale a Sem Tempo",      "tt1074638", SAGA_CAT_ACTION,    ARR_LEN(S_007),      S_007 },
@@ -438,7 +612,7 @@ void saga_title_to_item(const SagaTitle *t, Item *out) {
   snprintf(out->type, sizeof out->type, "%s", t->type);
   snprintf(out->name, sizeof out->name, "%s", t->title);
   snprintf(out->metaLine, sizeof out->metaLine, "%s · %s", t->year, t->note);
-  snprintf(out->poster, sizeof out->poster, "https://images.metahub.space/poster/medium/%s/img", t->imdb);
+  snprintf(out->poster, sizeof out->poster, "https://images.metahub.space/poster/large/%s/img", t->imdb);
   snprintf(out->background, sizeof out->background, "https://images.metahub.space/background/medium/%s/img", t->imdb);
   snprintf(out->logo, sizeof out->logo, "https://images.metahub.space/logo/medium/%s/img", t->imdb);
 }

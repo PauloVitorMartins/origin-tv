@@ -142,7 +142,7 @@ void mcu_entry_to_item(const McuEntry *e, Item *out) {
   snprintf(out->type, sizeof out->type, "%s", e->type);
   snprintf(out->name, sizeof out->name, "%s", e->title);
   snprintf(out->metaLine, sizeof out->metaLine, "%s · %s", e->timelineYear, e->universe);
-  snprintf(out->poster, sizeof out->poster, "https://images.metahub.space/poster/medium/%s/img", e->imdb);
+  snprintf(out->poster, sizeof out->poster, "https://images.metahub.space/poster/large/%s/img", e->imdb);
   snprintf(out->background, sizeof out->background, "https://images.metahub.space/background/medium/%s/img", e->imdb);
   snprintf(out->logo, sizeof out->logo, "https://images.metahub.space/logo/medium/%s/img", e->imdb);
 }

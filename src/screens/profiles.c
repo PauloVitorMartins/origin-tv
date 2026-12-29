@@ -123,6 +123,7 @@ static struct {
 static Screen overlay;
 static void kids_applied(int id);
 static void kids_submit(int index, const char *pin, NvDoneCb done, void *ud);
+static void avatar_release_tab_textures(void);
 
 int profiles_is_open(void) {
   return P.open;
@@ -136,6 +137,7 @@ static void close_now(void) {
   P.holdOk = 0;
   PE.mode = 0;
   PE.reqGen++;
+  avatar_release_tab_textures();
   free(PE.items);
   PE.items = NULL;
   PE.nItems = 0;
@@ -254,11 +256,30 @@ static void on_avatar_items(int st, const unsigned char *body, size_t len, void 
   net_json_free(j);
 }
 
+/* CUSTOM_FORK: Free loaded avatar textures from previous category/tab to prevent RAM spikes on TVs */
+static void avatar_release_tab_textures(void) {
+  if (!PE.items || PE.nItems <= 0)
+    return;
+  int ph = form_touch();
+  int cols = ph ? 3 : AV_COLS;
+  float padX = ph ? 18.0f : 90.0f;
+  float gap = ph ? 14.0f : 34.0f;
+  float cell = ph ? (SB_W - padX * 2.0f - gap * (cols - 1)) / cols : 206.0f;
+  float rad = cell * 0.21f;
+  int reqD = (int)(cell + 0.5f);
+  for (int i = 0; i < PE.nItems; i++) {
+    if (PE.items[i].url[0])
+      img_drop_shaped(PE.items[i].url, reqD, reqD, rad, 1);
+  }
+  img_release_unused(img_budget_mb() / 2);
+}
+
 static void avatar_load_cat(int catIdx, int page) {
   if (catIdx < 0 || catIdx >= PE.nCats || !strcmp(PE.cats[catIdx].id, "__url"))
     return;
   PE.catIdx = catIdx;
   if (page == 0) {
+    avatar_release_tab_textures();
     PE.reqGen++;
     PE.nItems = 0;
     PE.totalItems = PE.cats[catIdx].count;
@@ -1357,9 +1378,11 @@ static int key(int k) {
     if (P.mode == PF_SIGNIN) {
       close_now();
       login_back_to_form();
-    } else if (P.mode == PF_START && current_locked()) {
+    } else if (P.mode == PF_EXIT || (P.mode == PF_START && current_locked())) {
 #if !SB_MAC_UI && !SB_WINDOWED && !SB_NO_SELF_QUIT
-      app_quit(); /* (tvOS: the remote's Menu goes to the system first, remote_tvos.m; a keyboard's Escape: nothing) */
+      app_quit(); /* CUSTOM_FORK: after double-back -> Profiles, Back exits cleanly */
+#else
+      close_now();
 #endif
     } else
       close_now();

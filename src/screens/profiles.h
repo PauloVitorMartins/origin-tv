@@ -5,7 +5,8 @@
 enum {
   PF_START,
   PF_SIGNIN,
-  PF_SWITCH
+  PF_SWITCH,
+  PF_EXIT /* CUSTOM_FORK: double-back from Home opens profile switcher before quitting */
 }; /* at launch (Home ready behind it), right after signing in, from the top bar or Settings */
 void profiles_open(int mode);
 int profiles_back_leaves(void); /* 1 when Back now would close the app (a locked profile asked for at the start) */

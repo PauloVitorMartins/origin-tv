@@ -319,6 +319,7 @@ static int vsyncOn
 #include "screens/discover.h" /* CUSTOM_FORK */
 #include "screens/collections_tab.h" /* CUSTOM_FORK */
 #include "screens/streamings_tab.h" /* CUSTOM_FORK */
+#include "screens/history_tab.h" /* CUSTOM_FORK */
 #include "screens/mcu_prime.h" /* CUSTOM_FORK */
 #include "screens/similar.h"
 #include "screens/catgrid.h"
@@ -1107,6 +1108,7 @@ int main(int argc, char **argv) {
   app_register(SCR_DISCOVER, &discoverScreen); /* CUSTOM_FORK */
   app_register(SCR_COLLECTIONS, &collectionsTabScreen); /* CUSTOM_FORK */
   app_register(SCR_STREAMINGS, &streamingsTabScreen); /* CUSTOM_FORK */
+  app_register(SCR_HISTORY, &historyTabScreen); /* CUSTOM_FORK */
   app_register(SCR_MCU, &mcuPrimeScreen); /* CUSTOM_FORK */
   app_register(SCR_SEARCH, &searchScreen);
   app_register(SCR_SET, &setScreen);
