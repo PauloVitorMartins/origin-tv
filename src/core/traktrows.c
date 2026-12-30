@@ -59,6 +59,7 @@ typedef struct {
 
 typedef struct {
   char imdb[24];
+  int tmdbId;
   TraktWatchedEp *eps;
   int neps;
   int fullyWatched; /* 1 when aired_episodes > 0 && watched >= aired_episodes */
@@ -67,11 +68,13 @@ typedef struct {
 
 typedef struct {
   char imdb[24];
+  int tmdbId;
   double atSec;
 } TraktWatchedMovie;
 
 typedef struct {
   char imdb[24];
+  int tmdbId;
   int scope; /* TRAKT_SCOPE_MOVIE..TRAKT_SCOPE_EPISODE */
   int season;
   int episode;
@@ -154,7 +157,7 @@ static void ratings_clear(void) {
   ratingsLoading = 0;
 }
 
-static void ratings_upsert(const char *imdb, int scope, int season, int episode, int rating) {
+static void ratings_upsert_tmdb(const char *imdb, int tmdbId, int scope, int season, int episode, int rating) {
   if (!imdb || !*imdb)
     return;
   if (scope == TRAKT_SCOPE_MOVIE || scope == TRAKT_SCOPE_SHOW)
@@ -166,6 +169,8 @@ static void ratings_upsert(const char *imdb, int scope, int season, int episode,
         !strcmp(traktRatings[i].imdb, imdb)) {
       if (rating >= 1 && rating <= 10) {
         traktRatings[i].rating = rating;
+        if (tmdbId > 0)
+          traktRatings[i].tmdbId = tmdbId;
       } else {
         traktRatings[i] = traktRatings[nTraktRatings - 1];
         nTraktRatings--;
@@ -188,11 +193,37 @@ static void ratings_upsert(const char *imdb, int scope, int season, int episode,
   }
   TraktRatingEntry *e = &traktRatings[nTraktRatings++];
   snprintf(e->imdb, sizeof e->imdb, "%s", imdb);
+  e->tmdbId = tmdbId;
   e->scope = scope;
   e->season = season;
   e->episode = episode;
   e->rating = rating;
   watchedVersion++;
+}
+
+static void ratings_upsert(const char *imdb, int scope, int season, int episode, int rating) {
+  ratings_upsert_tmdb(imdb, 0, scope, season, episode, rating);
+}
+
+const char *traktrows_imdb_for_tmdb(int tmdbId, int isSeries) {
+  if (tmdbId <= 0 || !traktrows_available())
+    return NULL;
+  if (isSeries) {
+    for (int i = 0; i < nWsList; i++)
+      if (wsList[i].tmdbId == tmdbId && wsList[i].imdb[0])
+        return wsList[i].imdb;
+    for (int i = 0; i < nTraktRatings; i++)
+      if (traktRatings[i].tmdbId == tmdbId && traktRatings[i].scope != TRAKT_SCOPE_MOVIE && traktRatings[i].imdb[0])
+        return traktRatings[i].imdb;
+  } else {
+    for (int i = 0; i < nWatchedMovies; i++)
+      if (watchedMovies[i].tmdbId == tmdbId && watchedMovies[i].imdb[0])
+        return watchedMovies[i].imdb;
+    for (int i = 0; i < nTraktRatings; i++)
+      if (traktRatings[i].tmdbId == tmdbId && traktRatings[i].scope == TRAKT_SCOPE_MOVIE && traktRatings[i].imdb[0])
+        return traktRatings[i].imdb;
+  }
+  return NULL;
 }
 
 int traktrows_rating_of(const char *imdb, int scope, int season, int episode) {
@@ -910,6 +941,7 @@ static void parse_watched_shows_into_cache(const cJSON *arr, unsigned gen, Trakt
             }
           }
           snprintf(nws[nW].imdb, sizeof nws[0].imdb, "%s", imdb);
+          nws[nW].tmdbId = (int)js_num(js_obj(show, "ids"), "tmdb", 0);
           nws[nW].eps = eps;
           nws[nW].neps = ei;
           int aired = (int)js_num(show, "aired_episodes", 0);
@@ -1712,9 +1744,11 @@ static void on_warm_wm(int st, const unsigned char *body, size_t len, void *ud) 
     cJSON_ArrayForEach(entry, arr) {
       if (nWatchedMovies >= MAX_WATCHED_MOVIES)
         break;
-      const char *imdb = js_str(js_obj(js_obj(entry, "movie"), "ids"), "imdb", "");
+      const cJSON *mIds = js_obj(js_obj(entry, "movie"), "ids");
+      const char *imdb = js_str(mIds, "imdb", "");
       if (*imdb) {
         snprintf(watchedMovies[nWatchedMovies].imdb, sizeof watchedMovies[0].imdb, "%s", imdb);
+        watchedMovies[nWatchedMovies].tmdbId = (int)js_num(mIds, "tmdb", 0);
         watchedMovies[nWatchedMovies].atSec = iso_to_epoch_ms(js_str(entry, "last_watched_at", "")) / 1000.0;
         nWatchedMovies++;
       }
@@ -1748,25 +1782,29 @@ static void on_warm_ratings(int st, const unsigned char *body, size_t len, void 
         continue;
       const char *t = js_str(entry, "type", "");
       if (!strcmp(t, "movie")) {
-        const char *im = js_str(js_obj(js_obj(entry, "movie"), "ids"), "imdb", "");
+        const cJSON *ids = js_obj(js_obj(entry, "movie"), "ids");
+        const char *im = js_str(ids, "imdb", "");
         if (*im)
-          ratings_upsert(im, TRAKT_SCOPE_MOVIE, 0, 0, rt);
+          ratings_upsert_tmdb(im, (int)js_num(ids, "tmdb", 0), TRAKT_SCOPE_MOVIE, 0, 0, rt);
       } else if (!strcmp(t, "show")) {
-        const char *im = js_str(js_obj(js_obj(entry, "show"), "ids"), "imdb", "");
+        const cJSON *ids = js_obj(js_obj(entry, "show"), "ids");
+        const char *im = js_str(ids, "imdb", "");
         if (*im)
-          ratings_upsert(im, TRAKT_SCOPE_SHOW, 0, 0, rt);
+          ratings_upsert_tmdb(im, (int)js_num(ids, "tmdb", 0), TRAKT_SCOPE_SHOW, 0, 0, rt);
       } else if (!strcmp(t, "season")) {
-        const char *im = js_str(js_obj(js_obj(entry, "show"), "ids"), "imdb", "");
+        const cJSON *ids = js_obj(js_obj(entry, "show"), "ids");
+        const char *im = js_str(ids, "imdb", "");
         int se = (int)js_num(js_obj(entry, "season"), "number", 0);
         if (*im && se > 0)
-          ratings_upsert(im, TRAKT_SCOPE_SEASON, se, 0, rt);
+          ratings_upsert_tmdb(im, (int)js_num(ids, "tmdb", 0), TRAKT_SCOPE_SEASON, se, 0, rt);
       } else if (!strcmp(t, "episode")) {
-        const char *im = js_str(js_obj(js_obj(entry, "show"), "ids"), "imdb", "");
+        const cJSON *ids = js_obj(js_obj(entry, "show"), "ids");
+        const char *im = js_str(ids, "imdb", "");
         const cJSON *ep = js_obj(entry, "episode");
         int se = (int)js_num(ep, "season", 0);
         int en = (int)js_num(ep, "number", 0);
         if (*im && se > 0 && en > 0)
-          ratings_upsert(im, TRAKT_SCOPE_EPISODE, se, en, rt);
+          ratings_upsert_tmdb(im, (int)js_num(ids, "tmdb", 0), TRAKT_SCOPE_EPISODE, se, en, rt);
       }
     }
     ratingsLoaded = 1;

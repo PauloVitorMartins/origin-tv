@@ -6,6 +6,7 @@
 #include "core/best.h"
 #include "core/stremio.h"
 #include "core/subsync.h"
+#include "core/subtrans.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -311,10 +312,50 @@ static void run_audio_vad_tests(void) {
   check("audio-vad pure random noise: rejects false match cleanly (returns 0)", ok4 == 0);
 }
 
+/* ---- 4) Native Subtitle Translator unit tests (subtrans) ---- */
+static void run_subtrans_tests(void) {
+  char tl[16];
+  check("subtrans target: pob -> pt-BR", subtrans_target_code("pob", tl, sizeof tl) && !strcmp(tl, "pt-BR"));
+  check("subtrans target: por -> pt", subtrans_target_code("por", tl, sizeof tl) && !strcmp(tl, "pt"));
+  check("subtrans target: eng -> en", subtrans_target_code("eng", tl, sizeof tl) && !strcmp(tl, "en"));
+  check("subtrans target: spl -> es", subtrans_target_code("spl", tl, sizeof tl) && !strcmp(tl, "es"));
+  check("subtrans target: empty rejected", !subtrans_target_code("", tl, sizeof tl));
+
+  Cue cues[3] = {
+    { 1.0, 3.0, "Kids Next Door,\nbattle stations!" },
+    { 4.0, 6.0, "Numbuh One!" },
+    { 7.0, 9.5, "Line one\nLine two" },
+  };
+  int idxs[3] = { 0, 1, 2 };
+  char *batch = subtrans_build_batch(cues, idxs, 3);
+  check("subtrans batch builder: preserves markers and multiline token",
+        batch && strstr(batch, "[#0] Kids Next Door, \xE2\x8F\x8E battle stations!") &&
+            strstr(batch, "\n[#1] Numbuh One!") && strstr(batch, "\n[#2] Line one \xE2\x8F\x8E Line two"));
+  free(batch);
+
+  const char *mockJson =
+      "[[[\"[#0] Turma do Bairro, \xE2\x8F\x8E postos de batalha!\\n\",\"orig\",null,null],"
+      "[\"[ # 1 ] Número Um!\\n\",\"orig\",null,null],"
+      "[\"[#2] Linha um \xE2\x8F\x8E Linha dois\",\"orig\",null,null]],null,\"en\"]";
+  char *outs[3] = { 0 };
+  int parsed = subtrans_parse_response(mockJson, 3, outs);
+  check("subtrans parser: parses all 3 cues including spaced marker [ # 1 ]", parsed == 3);
+  check("subtrans parser: restores newline cleanly in cue 0",
+        outs[0] && !strcmp(outs[0], "Turma do Bairro,\npostos de batalha!"));
+  check("subtrans parser: cue 1 text exact", outs[1] && !strcmp(outs[1], "Número Um!"));
+  check("subtrans parser: cue 2 multiline exact", outs[2] && !strcmp(outs[2], "Linha um\nLinha dois"));
+  for (int i = 0; i < 3; i++)
+    free(outs[i]);
+
+  char *badOuts[2] = { 0 };
+  check("subtrans parser: malformed JSON returns 0 safely", subtrans_parse_response("{bad", 2, badOuts) == 0);
+}
+
 int main(void) {
   run_history_grouping_tests();
   run_autoplay_tests();
   run_audio_vad_tests();
+  run_subtrans_tests();
   printf("cinepaulo_test: %d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;
 }

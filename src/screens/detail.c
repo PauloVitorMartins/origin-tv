@@ -435,6 +435,36 @@ static int select_episode(const char *vid, int focus) {
 static int unreleased(const cJSON *v) {
   return sb_video_unreleased(v);
 }
+/* CUSTOM_FORK: Detect unreleased movie/series so Details shows a clean "Coming soon" badge */
+static int title_is_unreleased(void) {
+  if (D.meta && sb_video_unreleased(D.meta))
+    return 1;
+  if (is_series() && D.nseasons > 0) {
+    int tot = 0, aired = 0;
+    for (int s = 0; s < D.nseasons; s++) {
+      if (D.seasons[s].n <= 0)
+        continue;
+      for (int e = 0; e < D.seasons[s].neps; e++) {
+        tot++;
+        if (!unreleased(D.seasons[s].eps[e]))
+          aired++;
+      }
+    }
+    if (tot > 0 && aired == 0)
+      return 1;
+  }
+  const char *rel = D.meta ? js_str(D.meta, "releaseInfo", js_str(D.meta, "year", "")) : D.p.it.metaLine;
+  if (rel && rel[0] >= '1' && rel[0] <= '2' && rel[1] >= '0' && rel[1] <= '9' && rel[2] >= '0' && rel[2] <= '9' &&
+      rel[3] >= '0' && rel[3] <= '9') {
+    int yr = atoi(rel);
+    time_t now = time(NULL);
+    struct tm tmNow;
+    gmtime_r(&now, &tmNow);
+    if (yr > tmNow.tm_year + 1900)
+      return 1;
+  }
+  return 0;
+}
 static void rel_date(const cJSON *v, char *out, size_t cap) {
   out[0] = 0;
   const char *r = js_str(v, "released", NULL);
@@ -4469,6 +4499,19 @@ static void draw(void) {
   y += 22;
   meta_draw_p(&DC.mp[drewLogo ? 1 : 0], lx, y, WHITE_A(230), al);
   y += text_line_height(27);
+  /* CUSTOM_FORK: Clean Liquid Glass "Coming soon" pill for unreleased titles */
+  if (title_is_unreleased()) {
+    y += 10;
+    const char *cs = T("Coming soon");
+    float pw = text_width(cs, 17, 700, 0.4f) + 34.0f, ph = 32.0f;
+    float px = rtl ? lx - pw : lx;
+    gfx_rrect(px, y, pw, ph, ph * 0.5f, RGBA(245, 185, 66, 38));
+    gfx_ring(px, y, pw, ph, ph * 0.5f, 1.0f, RGBA(245, 197, 88, 138));
+    gfx_rrect(px + 13.0f, y + (ph - 7.0f) * 0.5f, 7.0f, 7.0f, 3.5f, RGB(252, 214, 118));
+    text_draw(cs, px + 26.0f, y + (ph - text_line_height(17)) * 0.5f, 17, 700, RGB(252, 214, 118), 0.4f, 0,
+              ALIGN_LEFT);
+    y += ph + 4.0f;
+  }
   /* the facts: the awards in gold, the country */
   if (D.nfacts) {
     y += 12;

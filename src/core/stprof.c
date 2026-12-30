@@ -24,11 +24,12 @@ static const char *const KEYS[] = {
   /* Recommendations & language */
   "recsOn", "recsPaused", "recsHideCinema", "recsNoAnime", "recsRegion", "recsLangs",
   /* Subtitles */
-  "subsLang", "subsLang2", "subtitleSize", "subsPos", "subsColor", "subsBgStyle", "subsEdge", "subsFont",
+  "subsLang", "subsLang2", "subsLang3", "subtitleSize", "subsPos", "subsColor", "subsBgStyle", "subsEdge", "subsFont",
   "subsFontName", "subsFontPath", "subsOpacity", "subsOutlineColor", "subsHdrOpacity", "subsAssStyle",
-  "subsAutoSync", "subsFileFirst", "subsForced", "subsOpenSubtitles", "subsProvider", "subsShown",
+  "subsAutoSync", "subsAutoTranslate", "subsFileFirst", "subsForced", "subsOpenSubtitles", "subsProvider", "subsShown",
+  "subsShownLanguages",
   /* Audio */
-  "defaultAudioTrack", "enableDefaultAudioTrack", "forceOrigAudio", "origLangs", "audioStereo", "audioDelay",
+  "langUnified", "defaultAudioTrack", "audioLang2", "audioLang3", "enableDefaultAudioTrack", "forceOrigAudio", "origLangs", "audioStereo", "audioDelay",
   "dtsMode", "truehdMode", "playerVol",
   /* Player & Autoplay */
   "seekStep", "instantSeek", "seekPreview", "bingeWatch", "enableNextVideo", "autoSkipIntro", "bufferAhead",

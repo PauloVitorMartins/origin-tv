@@ -16,6 +16,8 @@
 #include "core/httpd.h"
 #include "core/tmdb.h"
 #include "core/tmcol.h"
+#include "core/traktrows.h"
+#include "core/json.h"
 #include "ui/qr.h"
 #include "core/net.h"
 #include "core/store.h"
@@ -92,8 +94,8 @@ static struct {
   char sug[6][128];
   int nsug, recent; /* recent: they are the last searches (the box is empty), and the last one is Clear */
   int loading, final;
-  ItemList top, cat[NCAT], col; /* IMDb's, the catalogs', and the TMDB collections whose name fits (cards, first) */
-  int colDone;
+  ItemList top, cat[NCAT], col, tmdb; /* IMDb's, catalogs', TMDB collections, and localized TMDB /search/multi */
+  int colDone, tmdbDone;
   int topDone, ncat, catDone[NCAT], topFail, catFail[NCAT], allFailed;
   double liveAt, catAt;
   int livePending, catPending;
@@ -113,8 +115,10 @@ static struct {
   double qrAt, typedAt;
   int seq, seqKnown, phone; /* typing on the phone */
   char pu[SMAX][512]; /* each result's poster address, resolved when the results change */
-  unsigned reqSug, reqCol,
+  unsigned reqSug, reqCol, reqTmdb, reqOpen,
       reqCat[NCAT]; /* the requests out for the query asked (dropped from their queues when a newer one is asked) */
+  Item pendingOpen;
+  unsigned openGen;
   char askedQ[48]; /* the query those answers are for */
   int catGone; /* its catalogs were asked (until then it is not whole) */
   int catCine[NCAT]; /* the catalog is Cinemeta's (English): the same title from another addon is shown as that one has
@@ -319,6 +323,9 @@ static void cancel_asked(void) {
   if (S.reqCol)
     net_cancel_queued(S.reqCol);
   S.reqCol = 0;
+  if (S.reqTmdb)
+    net_cancel_queued(S.reqTmdb);
+  S.reqTmdb = 0;
   for (int c = 0; c < S.ncat && c < NCAT; c++) {
     if (S.reqCat[c])
       net_cancel_queued(S.reqCat[c]);
@@ -330,6 +337,7 @@ static void drop_asked(void) { /* nothing asked or answered stays: its token is 
   S.tok++;
   itemlist_clear(&S.top);
   itemlist_clear(&S.col);
+  itemlist_clear(&S.tmdb);
   for (int c = 0; c < S.ncat; c++)
     itemlist_clear(&S.cat[c]);
   S.ncat = 0;
@@ -353,6 +361,7 @@ static int from_memory(void) {
   snprintf(S.askedQ, sizeof S.askedQ, "%s", S.q);
   S.topDone = 1;
   S.colDone = 1;
+  S.tmdbDone = 1;
   S.topFail = 0;
   S.allFailed = 0;
   S.final = 1;
@@ -641,6 +650,8 @@ static void merge(void) {
   } while (0)
   for (int i = 0; i < S.col.n && n < SMAX; i++)
     ADD(&S.col.items[i], 0); /* a collection card goes first; the titles stay as they were */
+  for (int i = 0; i < S.tmdb.n && n < SMAX; i++)
+    ADD(&S.tmdb.items[i], 0); /* CUSTOM_FORK: localized TMDB /search/multi hits (PT-BR titles, novelas, etc.) */
   for (int i = 0; i < S.top.n && n < SMAX; i++)
     ADD(&S.top.items[i], 0);
   for (int j = 0; j < 40 && n < SMAX; j++)
@@ -694,7 +705,7 @@ static void merge(void) {
         S.tImdb, S.tFirst, S.ncat, S.tCats, S.nEmpty, S.tSlow, S.slowC, n, plat_mem_total_mb());
   }
   /* (the collections are an extra: kept once they answered, never waited for) */
-  if (mine && all && S.colDone && !S.topFail)
+  if (mine && all && S.colDone && S.tmdbDone && !S.topFail)
     smem_put(S.q, &S.items);
   int failed = all && (S.topFail || !sb_search_imdb());
   for (int c = 0; c < S.ncat; c++)
@@ -751,6 +762,110 @@ static void on_col(ItemList *l, void *ud) {
   S.colDone = 1;
   merge();
 }
+/* CUSTOM_FORK: Localized TMDB /search/multi callback (enables Portuguese queries like "Residência Hill", "O Cravo e a Rosa") */
+static void on_tmdb_multi(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if ((unsigned)(uintptr_t)ud != S.tok)
+    return;
+  S.reqTmdb = 0;
+  itemlist_clear(&S.tmdb);
+  if (st == 200 && body) {
+    cJSON *j = net_json(body);
+    const cJSON *res = js_arr(j, "results");
+    int count = res ? cJSON_GetArraySize(res) : 0;
+    if (count > 16)
+      count = 16;
+    if (count > 0) {
+      Item *arr = calloc((size_t)count, sizeof *arr);
+      int k = 0;
+      const cJSON *r;
+      cJSON_ArrayForEach(r, res) {
+        if (k >= count)
+          break;
+        const char *mt = js_str(r, "media_type", "");
+        int isTv = !strcmp(mt, "tv");
+        if (!isTv && strcmp(mt, "movie"))
+          continue;
+        int tid = (int)js_num(r, "id", 0);
+        const char *name = isTv ? js_str(r, "name", "") : js_str(r, "title", "");
+        const char *pp = js_str(r, "poster_path", "");
+        if (tid <= 0 || !*name || !*pp)
+          continue;
+        Item *it = &arr[k++];
+        const char *knownIm = traktrows_imdb_for_tmdb(tid, isTv);
+        if (knownIm && *knownIm)
+          snprintf(it->id, sizeof it->id, "%s", knownIm);
+        else
+          snprintf(it->id, sizeof it->id, "tmdb:%d", tid);
+        snprintf(it->type, sizeof it->type, "%s", isTv ? "series" : "movie");
+        snprintf(it->name, sizeof it->name, "%s", name);
+        const char *dt = isTv ? js_str(r, "first_air_date", "") : js_str(r, "release_date", "");
+        double vote = js_num(r, "vote_average", 0.0);
+        if (strlen(dt) >= 4 && vote > 0.1)
+          snprintf(it->metaLine, sizeof it->metaLine, "%.4s  \xc2\xb7  TMDB %.1f", dt, vote);
+        else if (strlen(dt) >= 4)
+          snprintf(it->metaLine, sizeof it->metaLine, "%.4s", dt);
+        snprintf(it->poster, sizeof it->poster, "https://image.tmdb.org/t/p/w342%s", pp);
+        const char *bp = js_str(r, "backdrop_path", "");
+        if (*bp)
+          snprintf(it->background, sizeof it->background, "https://image.tmdb.org/t/p/w1280%s", bp);
+        snprintf(it->description, sizeof it->description, "%s", js_str(r, "overview", ""));
+      }
+      if (k > 0) {
+        S.tmdb.items = arr;
+        S.tmdb.n = k;
+      } else {
+        free(arr);
+      }
+    }
+    net_json_free(j);
+  }
+  S.tmdbDone = 1;
+  merge();
+}
+
+static void on_open_tmdb_ext(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned g = (unsigned)(uintptr_t)ud;
+  S.reqOpen = 0;
+  if (g != S.openGen || SCR != SCR_SEARCH)
+    return;
+  Item it = S.pendingOpen;
+  if (st == 200 && body) {
+    cJSON *j = net_json(body);
+    const char *im = js_str(j, "imdb_id", "");
+    if (*im) {
+      snprintf(it.id, sizeof it.id, "%s", im);
+      snprintf(it.logo, sizeof it.logo, "https://images.metahub.space/logo/medium/%s/img", im);
+    }
+    net_json_free(j);
+  }
+  app_open_item(&it);
+}
+
+static void open_result_item(const Item *it) {
+  if (!it)
+    return;
+  if (strncmp(it->id, "tmdb:", 5) != 0 || !tmdb_has_key()) {
+    app_open_item(it);
+    return;
+  }
+  int tid = atoi(it->id + 5);
+  if (tid <= 0) {
+    app_open_item(it);
+    return;
+  }
+  if (S.reqOpen)
+    net_cancel_queued(S.reqOpen);
+  S.openGen++;
+  S.pendingOpen = *it;
+  char path[96];
+  snprintf(path, sizeof path, "/%s/%d/external_ids", !strcmp(it->type, "series") ? "tv" : "movie", tid);
+  S.reqOpen = tmdb_request(path, on_open_tmdb_ext, (void *)(uintptr_t)S.openGen);
+  if (!S.reqOpen)
+    app_open_item(it);
+}
+
 /* a catalog's answer: the query's token above, the catalog's place in the low 5 bits */
 static void on_cat(ItemList *l, int cached, void *ud) {
   (void)cached;
@@ -821,7 +936,9 @@ static void live(void) {
   S.topFail = 0;
   S.allFailed = 0;
   S.colDone = 1;
+  S.tmdbDone = 1;
   itemlist_clear(&S.col);
+  itemlist_clear(&S.tmdb);
   for (int c = 0; c < S.ncat; c++) {
     S.catDone[c] = 0;
     S.catFail[c] = 0;
@@ -853,6 +970,16 @@ static void live(void) {
     if (tmdb_has_key() && !form_touch()) {
       S.reqCol = tmcol_search(p, i18n_lang(), on_col, (void *)(uintptr_t)S.tok);
       S.colDone = S.reqCol == 0;
+    }
+    if (tmdb_has_key()) {
+      char enc[200], tpath[320];
+      urlenc(p, enc, sizeof enc);
+      const char *lang = !strncmp(i18n_lang(), "pt", 2) ? "pt-BR" : i18n_lang();
+      if (!lang || !*lang || !strcmp(lang, "auto"))
+        lang = "pt-BR";
+      snprintf(tpath, sizeof tpath, "/search/multi?language=%s&query=%s&include_adult=false&page=1", lang, enc);
+      S.reqTmdb = tmdb_request(tpath, on_tmdb_multi, (void *)(uintptr_t)S.tok);
+      S.tmdbDone = S.reqTmdb == 0;
     }
   }
   S.catAt = qAt + CAT_PAUSE;
@@ -1221,7 +1348,7 @@ static int key(int k) {
       else if (r < (S.items.n - 1) / C)
         S.ri = S.items.n - 1;
     } else if (k == K_OK) {
-      app_open_item(&S.items.items[S.ri]);
+      open_result_item(&S.items.items[S.ri]);
       return 1;
     } else if (k == K_BACK) {
       S.zone = 0;

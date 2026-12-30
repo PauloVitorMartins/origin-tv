@@ -30,6 +30,8 @@ int traktrows_rating_of(const char *imdb, int scope, int season, int episode); /
    - Season: season rating (isAvg=0) -> avg of rated episodes in that season (isAvg=1) */
 int traktrows_effective_rating(const char *imdb, int isSeries, int *isAvgOut);
 int traktrows_effective_season_rating(const char *imdb, int season, int *isAvgOut);
+/* CUSTOM_FORK: Instant TMDB ID -> IMDb lookup from cached Trakt watched & ratings lists (0 extra API calls) */
+const char *traktrows_imdb_for_tmdb(int tmdbId, int isSeries);
 void traktrows_list_add(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_list_remove(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud);
 void traktrows_list_create(const char *name, const char *privacy, void (*cb)(int ok, const char *slug, void *ud), void *ud);

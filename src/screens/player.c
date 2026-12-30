@@ -70,6 +70,7 @@
 #include "core/addons.h"
 #include "core/sleeptimer.h"
 #include "core/subsync.h"
+#include "core/subtrans.h" /* CUSTOM_FORK: Native on-the-fly subtitle translator */
 #include "core/clockfmt.h"
 #include "core/epid.h"
 #include "ui/asssubs.h"
@@ -1599,14 +1600,44 @@ static void tm_note_sub(const TmPick *p) {
 static const char *want_sub(void) {
   return store_get("subsLang", "eng");
 }
-/* Settings > Subtitles > "Subtitles shown": All lists every language; "My languages" lists the languages this viewer
-   reads: the subtitle language, the audio language (when it is picked by itself) and the app's own. A track with no
-   language is always listed, and so is the one that is playing (tray_data keeps its row). With none of the three set,
-   everything is listed rather than nothing */
+/* CUSTOM_FORK: Build ordered 1st / 2nd / 3rd preferred subtitle languages (with regional fallbacks e.g. pob -> por) */
+static int want_sub_order(const char *out[6]) {
+  const char *raw[3] = {
+    store_get("subsLang", "eng"),
+    store_get("subsLang2", ""),
+    store_get("subsLang3", "")
+  };
+  int n = 0;
+  for (int i = 0; i < 3; i++) {
+    if (!raw[i] || !*raw[i])
+      continue;
+    int dup = 0;
+    for (int j = 0; j < n; j++)
+      if (!strcmp(out[j], raw[i]))
+        dup = 1;
+    if (!dup && n < 6)
+      out[n++] = raw[i];
+    const char *fb = subs_lang_fallback(raw[i]);
+    if (fb && *fb && n < 6) {
+      int fdup = 0;
+      for (int j = 0; j < n; j++)
+        if (!strcmp(out[j], fb))
+          fdup = 1;
+      if (!fdup)
+        out[n++] = fb;
+    }
+  }
+  return n;
+}
+/* CUSTOM_FORK: Settings > Preferences/Subtitles > "Subtitles shown":
+   - "mine" (default): strictly shows ONLY the user's 1st/2nd/3rd preferred subtitle languages (+ regional partner),
+     never silently falling back to all languages!
+   - "custom": shows ticked languages from subsShownLanguages (synced per profile in Cloud Sync).
+   - "all": lists every language. */
 static int sub_lang_shown(const char *lang) {
   if (!lang || !*lang)
     return 1;
-  const char *mode = store_get("subsShown", "all");
+  const char *mode = store_get("subsShown", "mine");
   if (!strcmp(mode, "custom")) {
     const cJSON *list = store_node("subsShownLanguages"), *entry;
     int any = 0;
@@ -1617,24 +1648,27 @@ static int sub_lang_shown(const char *lang) {
       if (subs_lang_match(lang, entry->valuestring))
         return 1;
     }
-    return !any;
+    if (any)
+      return 0;
+    /* Fallback to user's preferred languages if custom list is empty, NOT all languages! */
+    mode = "mine";
   }
   if (strcmp(mode, "mine"))
     return 1;
-  const char *mine[3] = { want_sub(),
-                          !strcmp(store_get("enableDefaultAudioTrack", "true"), "true")
-                              ? store_get("defaultAudioTrack", "")
-                              : "",
-                          i18n_lang() };
-  int any = 0;
-  for (int i = 0; i < 3; i++) {
-    if (!mine[i] || !*mine[i])
-      continue;
-    any = 1;
+  const char *mine[6];
+  int nm = want_sub_order(mine);
+  for (int i = 0; i < nm; i++) {
     if (subs_lang_match(lang, mine[i]))
       return 1;
   }
-  return !any;
+  /* If user turned off all 3 subtitle slots, fall back to UI language so list isn't empty */
+  if (nm == 0) {
+    const char *ui = i18n_lang();
+    if (ui && *ui)
+      return subs_lang_match(lang, ui);
+    return 1;
+  }
+  return 0;
 }
 static int size_idx(void) {
   return subsize_id(store_get("subtitleSize", "2"));
@@ -1704,6 +1738,9 @@ static void refresh_tray(int kind) {
     render_tray(0);
 }
 static void sync_stop(int keepTimes);
+static void subtrans_stop(void);
+static void subtrans_run(int quiet);
+static void subtrans_tick(void);
 static int sync_carry(Cue *cues, int n);
 static void sync_auto_follow(unsigned was);
 static void sync_restart(int was);
@@ -1719,6 +1756,16 @@ static struct {
   double retryAt, nativeAt;
   int nativeRejected;
 } SL;
+/* CUSTOM_FORK: On-the-fly native subtitle translator state */
+static struct {
+  SubTrans *job;
+  char st[120];
+  char targetLang[16];
+  int active, autoArmed, mkvPending, mkvActive, mkvTrack;
+  int quiet;
+  double mkvWaitT0;
+  int done, total;
+} ST;
 static int embKind[EMB_MAX]; /* the listed embedded tracks: 1 plain text, 2 SubStation, 0 unknown (the TV's list) */
 /* an embedded track's name in the lists: its own title, else its language, else "Track 3" and what it is (some files
    name and tag none of their tracks: a bare "#" said nothing) */
@@ -1778,6 +1825,7 @@ static int tv_has_text(int n) {
 static void subs_off(void) {
   P.subMode = SUB_MANUAL;
   sync_stop(0);
+  subtrans_stop();
   snprintf(P.curSub, sizeof P.curSub, "off");
   subs_free(P.cues, P.ncues);
   P.cues = NULL;
@@ -1811,6 +1859,10 @@ static void on_sub_cues(int status_, Cue *cues, int n, void *ud) {
     SL.wait = 0;
     sync_restart(was);
     fprintf(stderr, "[subs] external: %d lines read in %.1f s\n", n, now_() - SL.at);
+    if (ST.autoArmed) {
+      ST.autoArmed = 0;
+      subtrans_run(1);
+    }
     refresh_tray(4);
     return;
   }
@@ -1884,6 +1936,7 @@ static void set_ext_sub(int list, const SubEntry *e, int automatic) {
   }
   P.subMode = automatic ? SUB_AUTO_PICKED : SUB_MANUAL;
   sync_stop(0);
+  subtrans_stop();
   snprintf(P.curSub, sizeof P.curSub, "ext:%s", u);
   P.curSubTrusted = (e->hm || e->from == SUB_STREAM) ? 1 : 0;
   P.subEnc = SUBS_CS_1252;
@@ -1929,6 +1982,7 @@ static void set_sub_enc(int enc) {
 static void set_emb_sub(int n, int mode) {
   P.subMode = mode;
   sync_stop(0);
+  subtrans_stop();
   snprintf(P.curSub, sizeof P.curSub, "emb:%d", n);
   subs_free(P.cues, P.ncues);
   P.cues = NULL;
@@ -2392,23 +2446,27 @@ static void auto_sub(void) {
     return;
   if (tm_auto_sub())
     return;
-  const char *want = want_sub();
-  if (!*want) {
+  const char *wants[6];
+  int nWants = want_sub_order(wants);
+  if (nWants <= 0) {
     auto_forced_sub();
     return;
   }
-  /* "Subtitles in the file first": the file's own track in the language wins over any add-on */
+  /* "Subtitles in the file first": the file's own track in the preferred language wins over any add-on */
   int fileFirst = !strcmp(store_get("subsFileFirst", "false"), "true");
   if (fileFirst) {
-    const VidTrack *track = file_first_track(P.emb, P.nEmb, want);
-    if (track) {
-      set_emb_sub(track->idx, SUB_AUTO_PICKED);
-      return;
+    for (int wi = 0; wi < nWants; wi++) {
+      const VidTrack *track = file_first_track(P.emb, P.nEmb, wants[wi]);
+      if (track) {
+        set_emb_sub(track->idx, SUB_AUTO_PICKED);
+        return;
+      }
+      if (wi == 0 && (wait_for_embedded_sub(!P.embMayGrow) || P.subMode == SUB_INTERIM))
+        return;
     }
-    if (wait_for_embedded_sub(!P.embMayGrow) || P.subMode == SUB_INTERIM)
-      return;
   }
-  for (const char *w = want; w; w = w == want ? subs_lang_fallback(want) : NULL) {
+  for (int wi = 0; wi < nWants; wi++) {
+    const char *w = wants[wi];
     if (P.adxUsePreference && auto_preferred(w))
       return;
     /* Only pause for SUB_INTERIM when waiting on preferred add-on over an embedded track;
@@ -2456,12 +2514,57 @@ static void auto_sub(void) {
         return;
       }
     }
-    /* Pending lists can still supply the exact regional match. */
+    /* Pending lists can still supply a higher-priority preferred language. */
     if ((P.adxLoading && !P.adxRetryAt) || (P.extLoading && !P.extRetryAt))
       return;
   }
-  if (P.subMode == SUB_SEARCH && !P.adxRetryAt && !P.extRetryAt) /* (a list asked again may still have the language) */
+  if (P.subMode == SUB_SEARCH && !P.adxRetryAt && !P.extRetryAt) {
+    /* CUSTOM_FORK: Auto-translate fallback when ZERO subtitles exist in 1st/2nd/3rd preferred languages */
+    if (!strcmp(store_get("subsAutoTranslate", "true"), "true") && !P.adxLoading && !P.extLoading &&
+        (!mkv || P.embKnown)) {
+      static const char *const srcFallbacks[] = { "eng", "spa", "fre", "ita" };
+      for (int fi = 0; fi < 4; fi++) {
+        const char *fb = srcFallbacks[fi];
+        /* Skip if fb is already one of our preferred languages */
+        int alreadyWanted = 0;
+        for (int wi = 0; wi < nWants; wi++)
+          if (subs_lang_match(fb, wants[wi]))
+            alreadyWanted = 1;
+        if (alreadyWanted)
+          continue;
+        /* Prefer embedded MKV text track (100% in sync!) when mkv harvesting is active */
+        if (mkv && P.mkvTracksOk) {
+          const VidTrack *track = find_embedded_sub(P.emb, P.nEmb, fb);
+          if (track) {
+            fprintf(stderr, "[subs] auto-translate: picked embedded/%s -> %s\n", track->lang, wants[0]);
+            set_emb_sub(track->idx, SUB_AUTO_PICKED);
+            subtrans_run(1);
+            return;
+          }
+        }
+        const SubEntry *bestExt = pick_best_ext_sub_excl(P.ext, P.nExt, fb, P.subSyncFailedUrl);
+        const SubEntry *bestAdx = pick_best_ext_sub_excl(P.adx, P.nAdx, fb, P.subSyncFailedUrl);
+        int scExt = bestExt ? score_ext_sub(bestExt) : -10000;
+        int scAdx = bestAdx ? score_ext_sub(bestAdx) : -10000;
+        const SubEntry *win = NULL;
+        int winList = 0;
+        if (bestAdx && (!bestExt || scAdx >= scExt)) {
+          win = bestAdx;
+          winList = 2;
+        } else if (bestExt) {
+          win = bestExt;
+          winList = 1;
+        }
+        if (win) {
+          fprintf(stderr, "[subs] auto-translate: picked external %s/%s -> %s\n", win->addon, win->lang, wants[0]);
+          auto_external(winList, win, "auto-translate fallback");
+          ST.autoArmed = 1;
+          return;
+        }
+      }
+    }
     auto_forced_sub();
+  }
 }
 /* a trailer's captions (IMDb's or YouTube's): handed over with the trailer, read when the CC button turns them on */
 static TrailerSub trSubs[TRAILER_MAX_SUBS], trNext[TRAILER_MAX_SUBS];
@@ -2976,6 +3079,173 @@ static void sync_auto_tick(void) {
     mkv_sync_want(mkv, 1);
   fprintf(stderr, "[sync] checking the subtitle chosen at the start, by itself (at %.0f s)\n", SY.center);
 }
+static void subtrans_stop(void) {
+  if (ST.job)
+    subtrans_drop(ST.job);
+  if (ST.mkvPending && mkv)
+    mkv_sync_want(mkv, 0);
+  memset(&ST, 0, sizeof ST);
+}
+
+static void subtrans_begin_cues(const char *tl, int quiet) {
+  if (!P.cues || P.ncues <= 0)
+    return;
+  if (ST.job) {
+    subtrans_drop(ST.job);
+    ST.job = NULL;
+  }
+  ST.job = subtrans_start(P.cues, P.ncues, tl, video_time());
+  if (!ST.job) {
+    snprintf(ST.st, sizeof ST.st, "%s", T("Couldn’t translate"));
+    if (!quiet)
+      toast(T("Couldn’t translate subtitles"), 3000, NULL);
+    refresh_tray(4);
+    return;
+  }
+  ST.active = 1;
+  ST.quiet = quiet;
+  ST.done = 0;
+  ST.total = P.ncues;
+  snprintf(ST.targetLang, sizeof ST.targetLang, "%s", tl);
+  snprintf(ST.st, sizeof ST.st, "%s", T("Translating…"));
+  const char *ln = lang_name(tl);
+  char msg[160];
+  if (quiet)
+    snprintf(msg, sizeof msg, T("Auto-translating subtitles to %s…"), ln && *ln ? ln : tl);
+  else
+    snprintf(msg, sizeof msg, T("Translating subtitles to %s…"), ln && *ln ? ln : tl);
+  toast(msg, 3500, NULL);
+  refresh_tray(4);
+}
+
+static void subtrans_run(int quiet) {
+  if (P.isTrailer || !strcmp(P.curSub, "off"))
+    return;
+  const char *tl = want_sub();
+  if (!tl || !*tl)
+    tl = i18n_lang();
+  if (!tl || !*tl || !strcmp(tl, "auto"))
+    tl = "pob";
+  if (!strncmp(P.curSub, "ext:", 4)) {
+    if (P.ncues > 0) {
+      subtrans_begin_cues(tl, quiet);
+    } else if (SL.wait) {
+      ST.autoArmed = 1;
+      ST.quiet = quiet;
+      snprintf(ST.st, sizeof ST.st, "%s", T("Translating…"));
+      refresh_tray(4);
+    } else if (!quiet) {
+      toast(T("No subtitles loaded yet"), 2500, NULL);
+    }
+    return;
+  }
+  if (!strncmp(P.curSub, "emb:", 4)) {
+    if (ST.mkvActive && P.ncues > 0) {
+      subtrans_begin_cues(tl, quiet);
+      return;
+    }
+    if (mkv && SL.mkv) {
+      if (ST.job) {
+        subtrans_drop(ST.job);
+        ST.job = NULL;
+      }
+      ST.mkvTrack = atoi(P.curSub + 4);
+      ST.mkvPending = 1;
+      ST.quiet = quiet;
+      ST.mkvWaitT0 = now_();
+      snprintf(ST.targetLang, sizeof ST.targetLang, "%s", tl);
+      snprintf(ST.st, sizeof ST.st, "%s", T("Translating…"));
+      mkv_sync_want(mkv, 1);
+      refresh_tray(4);
+      return;
+    }
+    if (!quiet)
+      toast(T("Choose an external or MKV subtitle to translate"), 3500, NULL);
+  }
+}
+
+static void subtrans_tick(void) {
+  if (ST.mkvPending) {
+    if (!mkv || strncmp(P.curSub, "emb:", 4) || atoi(P.curSub + 4) != ST.mkvTrack) {
+      ST.mkvPending = 0;
+      return;
+    }
+    int total = mkv_lines_in(mkv, ST.mkvTrack, 0.0, 86400.0, NULL, 0, NULL, 0);
+    double elapsed = now_() - ST.mkvWaitT0;
+    int status = mkv_track_status(mkv, ST.mkvTrack);
+    /* Wait briefly for MKV harvester to collect lines around the playhead (or full track) */
+    if ((total >= 40 && elapsed >= 1.5) || (total > 0 && (status == 1 || elapsed >= 4.0))) {
+      int cap = total < 4000 ? total : 4000;
+      int tcap = cap * 128;
+      MkvLine *ml = malloc((size_t)cap * sizeof *ml);
+      char *tb = malloc((size_t)tcap);
+      if (ml && tb) {
+        int k = mkv_lines_in(mkv, ST.mkvTrack, 0.0, 86400.0, ml, cap, tb, tcap);
+        if (k > cap)
+          k = cap;
+        if (k > 0) {
+          Cue *cues = calloc((size_t)k, sizeof *cues);
+          if (cues) {
+            for (int i = 0; i < k; i++) {
+              cues[i].s = ml[i].s;
+              cues[i].e = ml[i].e;
+              cues[i].t = strdup(ml[i].t ? ml[i].t : "");
+            }
+            subs_free(P.cues, P.ncues);
+            P.cues = cues;
+            P.ncues = k;
+            cueTimesGen++;
+            ST.mkvActive = 1;
+            ST.mkvPending = 0;
+            mkv_sync_want(mkv, 0);
+            fprintf(stderr, "[subtrans] extracted %d MKV lines from track #%d\n", k, ST.mkvTrack);
+            subtrans_begin_cues(ST.targetLang, ST.quiet);
+          }
+        }
+      }
+      free(ml);
+      free(tb);
+    } else if (elapsed > 8.0) {
+      ST.mkvPending = 0;
+      mkv_sync_want(mkv, 0);
+      snprintf(ST.st, sizeof ST.st, "%s", T("Couldn’t translate"));
+      if (!ST.quiet)
+        toast(T("Couldn’t translate subtitles"), 3000, NULL);
+      refresh_tray(4);
+    }
+    return;
+  }
+  if (!ST.job)
+    return;
+  int done = 0, tot = 0, patched = 0;
+  int rc = subtrans_poll(ST.job, P.cues, P.ncues, &done, &tot, &patched);
+  if (patched > 0)
+    cueTimesGen++;
+  if (rc == 0) {
+    if (done != ST.done || tot != ST.total) {
+      ST.done = done;
+      ST.total = tot;
+      snprintf(ST.st, sizeof ST.st, "%s %d/%d", T("Translating…"), done, tot);
+      if (P.tray.kind == 4)
+        refresh_tray(4);
+    }
+    return;
+  }
+  subtrans_drop(ST.job);
+  ST.job = NULL;
+  ST.active = 0;
+  if (rc > 0) {
+    const char *ln = lang_name(ST.targetLang);
+    snprintf(ST.st, sizeof ST.st, "%s (%s)", T("Translated"), ln && *ln ? ln : ST.targetLang);
+    toast(T("Subtitles translated"), 2800, NULL);
+  } else {
+    snprintf(ST.st, sizeof ST.st, "%s", T("Couldn’t translate"));
+    if (!ST.quiet)
+      toast(T("Couldn’t translate subtitles"), 3000, NULL);
+  }
+  refresh_tray(4);
+}
+
 static void sync_tick(void) {
   sync_auto_tick();
   if (!SY.phase)
@@ -3342,23 +3612,32 @@ static void audio_read(AudioTracks *a) {
   audio_map_languages(a);
 #endif
 }
-/* the languages to look for among the file's tracks, best first: the wanted one, its Portuguese partner (pob / por),
-   the next one (Force original language: the default), its partner. Fixed for this playback the first time asked, so
-   an original language that comes in later never switches the sound mid-film */
-static int want_order(const char *out[4]) {
+/* CUSTOM_FORK: 1st / 2nd / 3rd preferred audio languages (plus Force Original + regional partners) */
+static int want_order(const char *out[8]) {
   if (!P.langsSet) {
     audiolang_for(P.type, P.id, P.langPri, P.langFb);
     P.langsSet = 1;
   }
   int n = 0;
-  const char *two[2] = { P.langPri, P.langFb };
-  for (int k = 0; k < 2; k++) {
-    if (!two[k][0])
+  const char *cands[4] = { P.langPri, P.langFb, store_get("audioLang2", ""), store_get("audioLang3", "") };
+  for (int k = 0; k < 4; k++) {
+    if (!cands[k] || !cands[k][0])
       continue;
-    out[n++] = two[k];
-    const char *f = subs_lang_fallback(two[k]);
-    if (f)
-      out[n++] = f;
+    int dup = 0;
+    for (int j = 0; j < n; j++)
+      if (!strcmp(out[j], cands[k]))
+        dup = 1;
+    if (!dup && n < 8)
+      out[n++] = cands[k];
+    const char *f = subs_lang_fallback(cands[k]);
+    if (f && *f && n < 8) {
+      int fdup = 0;
+      for (int j = 0; j < n; j++)
+        if (!strcmp(out[j], f))
+          fdup = 1;
+      if (!fdup)
+        out[n++] = f;
+    }
   }
   return n;
 }
@@ -3371,14 +3650,14 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
   const TmCand candidate = { lang, name, NULL, 0 };
   int own = P.tm.aOn ? tm_match_score(&P.tm.a, &candidate) : 0;
   if (own)
-    return 10 + 2 * (own - 1) + def;
+    return 24 + 2 * (own - 1) + def;
   for (int k = 0; k < nw; k++)
     if (lang_match(lang, want[k]))
-      return 2 * (4 - k) + def;
+      return 2 * (8 - k) + def;
   return def;
 }
 static int audio_file_default(const AudioTracks *a) {
-  const char *want[4];
+  const char *want[8];
   int nw = want_order(want);
   int pick = 0, score = -1;
   for (int i = 0; i < a->nFile; i++) {
@@ -3446,7 +3725,7 @@ static void auto_audio(void) {
     return;
   if (!SB_WINDOWED && (video_audio_unsupported() || (mkv && (mkv_listed(mkv) || mkv_state(mkv) != MKV_FALLBACK))))
     return; /* dts_tick uses the file's tracks, including any the TV omits */
-  const char *want[4];
+  const char *want[8];
   int nw = automatic ? want_order(want) : 0; /* (Auto audio track off: only this series' own track is chosen) */
   if (!nw && !P.tm.aOn)
     return;
@@ -3683,7 +3962,7 @@ static void dts_fallback_native(int reload, double at, const char *why) {
 /* after a fallback, when the file's tracks aren't read: the TV's own track that isn't DTS or TrueHD, in the wanted
    language first; its idx, or -1 */
 static int audio_native_playable(const AudioTracks *a) {
-  const char *want[4];
+  const char *want[8];
   int nw = want_order(want), pick = -1, score = -1;
   for (int i = 0; i < a->nNative; i++) {
     if (!a->native[i].codec[0] || aud_kind(a->native[i].codec))
@@ -3698,7 +3977,7 @@ static int audio_native_playable(const AudioTracks *a) {
 }
 /* after a fallback: the file's track the TV plays (not DTS or TrueHD) in the wanted language first; -1 if none */
 static int audio_file_playable(const AudioTracks *a) {
-  const char *want[4];
+  const char *want[8];
   int nw = want_order(want), pick = -1, score = -1;
   for (int i = 0; i < a->nFile; i++) {
     if (aud_kind(a->file[i].codec) || a->map[i] < 0)
@@ -6607,6 +6886,16 @@ static void tray_data(void) {
       snprintf(x->vl, 48, "%d", enc_page(P.subEnc)); /* the page for text that shows as the wrong letters */
       snprintf(x->u, 1024, "enc");
     } /* a downloaded subtitle: lined up with the file's own */
+    if (!P.isTrailer && strcmp(P.curSub, "off") &&
+        (!strncmp(P.curSub, "ext:", 4) || (!strncmp(P.curSub, "emb:", 4) && SL.mkv && mkv))) {
+      const char *tl = want_sub();
+      const char *tln = tl && *tl ? lang_name(tl) : NULL;
+      x = col_add(c4, 4);
+      x->tool = 1;
+      snprintf(x->lb, 200, "%s", T("Translate"));
+      snprintf(x->sub, 120, "%s", ST.st[0] ? ST.st : (tln && *tln ? tln : T("To my language")));
+      snprintf(x->u, 1024, "translate");
+    }
     x = col_add(c4, 4);
     x->tool = 1;
     snprintf(x->lb, 200, "%s", T("Adjust"));
@@ -7078,6 +7367,8 @@ static void choose(TItem *it) {
       }
       if (!strcmp(it->u, "sync"))
         sync_run();
+      else if (!strcmp(it->u, "translate"))
+        subtrans_run(0);
       else if (!strcmp(it->u, "enc")) {
         set_sub_enc(P.subEnc == SUBS_CS_1250 ? SUBS_CS_1251 : P.subEnc == SUBS_CS_1251 ? SUBS_CS_1252 : SUBS_CS_1250);
         render_tray(0);
@@ -8582,6 +8873,7 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
   snprintf(v, sizeof v, "%s", vid && *vid ? vid : id);
   int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
   sync_stop(0);
+  subtrans_stop();
   memset(&P, 0, sizeof P);
   P.rateI = keepRate;
   ph_rate_sync(); /* (the player's side agrees: load() reapplies what it holds) */
@@ -9466,6 +9758,7 @@ int player_window_title(char *out, int cap) {
 static void finish_close(void) {
   shuffle_clear();
   sync_stop(0);
+  subtrans_stop();
   gfx_target_free(&handSnap);
   gfx_layer_free(&subLayer);
   mo_set(&handA, 0);
@@ -10193,6 +10486,7 @@ void player_tick(float dt) {
     return;
   conv_watch(); /* (a reload the pump just sent restarts the converted stream's wait for a picture) */
   sync_tick();
+  subtrans_tick();
   css();
   if (P.failed && !P.closing && P.autoNextAt && now_() >= P.autoNextAt) {
     try_next(); /* an auto-picked stream that failed: the next one, nobody pressing OK */
@@ -11129,7 +11423,7 @@ static void draw_subs(void) {
     bottom = fmaxf(sub_rest(), SB_H - py - ph + ph * 0.05f);
   }
 #endif
-  if (asssubs_on()) {
+  if (asssubs_on() && !ST.mkvActive) {
     const char *hdr = hdr_sub_opacity();
     if (hdr)
       gfx_opacity_push(SUB_OPS[op_idx()] / 100.0f);
@@ -11138,7 +11432,7 @@ static void draw_subs(void) {
       gfx_opacity_pop();
     return;
   } /* styled (libass) */
-  if (!strncmp(P.curSub, "emb:", 4) && SL.mkv && !SL.tv &&
+  if (!strncmp(P.curSub, "emb:", 4) && SL.mkv && !SL.tv && !ST.mkvActive &&
       mkv) { /* the file's own lines (the TV draws them while it holds the track) */
     MkvLine ls[8];
     static char tb[4096];
@@ -11190,7 +11484,7 @@ static void draw_subs(void) {
     sub_layer_end(sst, lr);
     return;
   }
-  if (!P.ncues || !strncmp(P.curSub, "emb", 3))
+  if (!P.ncues || (!strncmp(P.curSub, "emb", 3) && !ST.mkvActive))
     return;
   double t = video_time() - P.subDelay;
   const Cue *show[2];

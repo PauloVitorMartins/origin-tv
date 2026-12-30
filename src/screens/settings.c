@@ -124,7 +124,7 @@ static const Opt OO[] = { { "true", "On" }, { "false", "Off" } };
 static int motion_reduced(void) { /* Appearance > Reduce motion (unset: the system's own setting) */
   return app_motion_reduced();
 }
-static const Opt SHOWO[] = { { "all", "All" }, { "mine", "My languages" } };
+static const Opt SHOWO[] = { { "all", "All" }, { "mine", "My preferred languages" } };
 static const Opt ONLYO[] = { { "all", "Off" } }; /* Sources in these languages only: off, or the languages ticked */
 /* a desktop (#44): how far the player reads ahead, and the interface's size */
 static const Opt BUFA[] = { { "0", "Standard" }, { "300", "Up to 5 minutes" }, { "600", "Up to 10 minutes" } };
@@ -254,8 +254,9 @@ static int is_font_row(const Setting *o) { /* Subtitle font: its list holds the 
   return !strcmp(o->k, "subsFont") && sysfont_supported();
 }
 static int is_track_language(const Setting *o) {
-  return !strcmp(o->k, "subsLang") || !strcmp(o->k, "defaultAudioTrack") || !strcmp(o->k, "trailerLang") ||
-         is_lang_filter(o);
+  return !strcmp(o->k, "subsLang") || !strcmp(o->k, "subsLang2") || !strcmp(o->k, "subsLang3") ||
+         !strcmp(o->k, "defaultAudioTrack") || !strcmp(o->k, "audioLang2") || !strcmp(o->k, "audioLang3") ||
+         !strcmp(o->k, "trailerLang") || is_lang_filter(o);
 }
 static int filter_language_selected(const Setting *o, const char *code) {
   const cJSON *list = store_node(filter_list_key(o)), *entry;
@@ -507,8 +508,25 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
 #define NCAT 19 /* CUSTOM_FORK: separate Profiles, Trakt & Cloud Sync, and Stremio Account categories */
-/* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
-enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
+/* CUSTOM_FORK: Preferences with unified Audio+Subtitles mode OR independent 1st/2nd/3rd Audio + 1st/2nd/3rd Subtitles */
+enum {
+  PB_UNIFIED,
+  PB_AUTO,
+  PB_LANG,
+  PB_LANG2,
+  PB_LANG3,
+  PB_BEST,
+  PB_ORIG,
+  PB_SUBS,
+  PB_SUBS2,
+  PB_SUBS3,
+  PB_SUBSHOWN,
+  PB_RES,
+  PB_QUAL,
+  PB_TYPE,
+  PB_ONLY,
+  PB_N
+};
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_ADDONS, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
@@ -523,7 +541,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
 static Setting playBase[22], playS[23]; /* (and the Trailer row) */
-static Setting subsS[16];
+static Setting subsS[18];
 static Setting audS[5];
 static Setting
     lookS[16]; /* CUSTOM_FORK: room for highQualityArt + seasonalTheme */
@@ -1806,7 +1824,8 @@ static int rank_refresh(void) {
 static void play_layout(void) {
   int on = strcmp(store_get("bgTrailer", bgt_default_on()), "false") != 0, n = 0;
   char held[sizeof playS[0].k] = ""; /* (the row the focus is on, kept when a row above it goes or comes back) */
-  if (ncat > 0 && S.cat >= 0 && S.cat < ncat && (cats[S.cat].opts == playS || cats[S.cat].opts == autoS) && S.idx >= 0 &&
+  if (ncat > 0 && S.cat >= 0 && S.cat < ncat &&
+      (cats[S.cat].opts == playS || cats[S.cat].opts == autoS || cats[S.cat].opts == prefS) && S.idx >= 0 &&
       S.idx < cats[S.cat].n)
     snprintf(held, sizeof held, "%s", cats[S.cat].opts[S.idx].k);
   rank_refresh();
@@ -1870,11 +1889,41 @@ static void play_layout(void) {
   playS[n++] = playBase[5];
 #endif
   int lw = rank_lang_wanted(), np = 0, na = 0;
+  int unified = !strcmp(store_get("langUnified", "false"), "true");
+  /* CUSTOM_FORK: Clean unified (Audio + Subtitles together) vs independent (Audio 1/2/3 + Subtitles 1/2/3) layout */
+  prefS[np++] = prefBase[PB_UNIFIED];
   prefS[np++] = prefBase[PB_AUTO];
-  prefS[np++] = prefBase[PB_LANG];
+  prefS[np] = prefBase[PB_LANG];
+  if (unified) {
+    snprintf(prefS[np].lb, sizeof prefS[np].lb, "%s", T("1st language (Audio & Subtitles)"));
+    snprintf(prefS[np].ds, sizeof prefS[np].ds, "%s", T("Primary language used for both audio tracks and subtitles"));
+    prefS[np].raw = 1;
+  }
+  np++;
+  prefS[np] = prefBase[PB_LANG2];
+  if (unified) {
+    snprintf(prefS[np].lb, sizeof prefS[np].lb, "%s", T("2nd language (Audio & Subtitles)"));
+    snprintf(prefS[np].ds, sizeof prefS[np].ds, "%s", T("Fallback language if the 1st is unavailable"));
+    prefS[np].raw = 1;
+  }
+  np++;
+  prefS[np] = prefBase[PB_LANG3];
+  if (unified) {
+    snprintf(prefS[np].lb, sizeof prefS[np].lb, "%s", T("3rd language (Audio & Subtitles)"));
+    snprintf(prefS[np].ds, sizeof prefS[np].ds, "%s", T("Third priority language for audio and subtitles"));
+    prefS[np].raw = 1;
+  }
+  np++;
   if (lw && !rank_custom())
     prefS[np++] = prefBase[PB_BEST]; /* (Custom has its own order: the Advanced ranking row says so) */
-  for (int i = PB_ORIG; i < PB_N; i++)
+  prefS[np++] = prefBase[PB_ORIG];
+  if (!unified) {
+    prefS[np++] = prefBase[PB_SUBS];
+    prefS[np++] = prefBase[PB_SUBS2];
+    prefS[np++] = prefBase[PB_SUBS3];
+  }
+  prefS[np++] = prefBase[PB_SUBSHOWN];
+  for (int i = PB_RES; i < PB_N; i++)
     prefS[np++] = prefBase[i];
   autoS[na++] = autoBase[AB_ON]; /* the best stream first */
   if (best_switch_on()) {
@@ -2194,18 +2243,21 @@ static void build(void) {
         "Lines up a downloaded subtitle that is out of time with the film. Off keeps the timing it comes with, for "
         "add-ons that already sync theirs. You can still sync by hand in the player",
         OO, 2, "true");
-  set_s(&subsS[10], "subsShown", "Subtitles shown",
-        "Choose My languages or tick the languages to show. The one playing is always listed",
-        SHOWO, 2, "all");
-  set_s(&subsS[11], "subsEdge", "Text edge", "Outline and drop shadow are drawn in the Outline colour", EDGE,
+  set_s(&subsS[10], "subsAutoTranslate", "Auto-translate missing subtitles",
+        "When no subtitle exists in your preferred languages, translate English or Spanish into your 1st language",
+        OO, 2, "true"); /* CUSTOM_FORK */
+  set_s(&subsS[11], "subsShown", "Subtitles shown",
+        "Choose My preferred languages (1st, 2nd & 3rd) or tick specific languages to show in the player",
+        SHOWO, 2, "mine");
+  set_s(&subsS[12], "subsEdge", "Text edge", "Outline and drop shadow are drawn in the Outline colour", EDGE,
         sizeof EDGE / sizeof *EDGE, "outline");
-  set_s(&subsS[12], "subsFileFirst", "Subtitles in the file first",
+  set_s(&subsS[13], "subsFileFirst", "Subtitles in the file first",
         "Use a matching subtitle in the file before any add-on", OO, 2,
         "false");
-  set_s(&subsS[13], "subsForced", "Forced subtitles",
+  set_s(&subsS[14], "subsForced", "Forced subtitles",
         "When no other subtitle is chosen, the file\xe2\x80\x99s forced track in the language you hear", OO, 2, "true");
-  set_s(&subsS[14], "subsFont", "Subtitle font", "", SUBFONT, 2, "onest");
-  int nsubs = 15;
+  set_s(&subsS[15], "subsFont", "Subtitle font", "", SUBFONT, 2, "onest");
+  int nsubs = 16;
 #if SB_WEBOS
   set_s(&subsS[nsubs++], "subsHdrOpacity", "HDR subtitle opacity", "",
         HDRSUBOP, sizeof HDRSUBOP / sizeof *HDRSUBOP, "sdr");
@@ -2233,17 +2285,31 @@ static void build(void) {
   set_s(&audS[naud++], "uiSoundVol", "Interface sound level",
         SB_PRECISE_POINTER_NAV || form_touch() ? "Relative to system volume" : "Of the TV\xe2\x80\x99s volume", SVOL,
         10, "30");
+  set_s(&prefBase[PB_UNIFIED], "langUnified", "Same languages for Audio & Subtitles",
+        "On: one unified 1st/2nd/3rd language priority for both audio and subtitles. Off: configure audio and subtitles independently",
+        OO, 2, "false");
   set_s(&prefBase[PB_AUTO], "enableDefaultAudioTrack", "Auto audio track",
-        "Pick the audio language below when a film has several", OO, 2, "true");
-  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Audio language", "Preferred language for audio tracks",
+        "Pick your preferred audio language below when a film has several", OO, 2, "true");
+  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "1st audio language", "Primary language for audio tracks",
         COMMON_LANGUAGES + 1, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES - 1, "eng");
+  set_s(&prefBase[PB_LANG2], "audioLang2", "2nd audio language", "Secondary fallback language for audio tracks",
+        COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
+  set_s(&prefBase[PB_LANG3], "audioLang3", "3rd audio language", "Third fallback language for audio tracks",
+        COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
   set_s(&prefBase[PB_BEST], "__bestLang", "Prefer audio", "Over a higher resolution", OO, 2,
         "false"); /* (no stored key: it is autoBestRank lang / picture) */
   prefBase[PB_BEST].sub = 1;
   set_s(&prefBase[PB_ORIG], "forceOrigAudio", "Force original language",
         "A title in the language it was made in when a stream has it. Otherwise the default language", OO, 2, "false");
-  set_s(&prefBase[PB_SUBS], "subsLang", "Subtitles", "Chosen by itself when a film starts", COMMON_LANGUAGES,
-        sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "eng");
+  set_s(&prefBase[PB_SUBS], "subsLang", "1st subtitle language", "Primary language chosen automatically when a film starts",
+        COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "eng");
+  set_s(&prefBase[PB_SUBS2], "subsLang2", "2nd subtitle language", "Fallback subtitle language if the 1st is unavailable",
+        COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
+  set_s(&prefBase[PB_SUBS3], "subsLang3", "3rd subtitle language", "Third subtitle language priority",
+        COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
+  set_s(&prefBase[PB_SUBSHOWN], "subsShown", "Subtitles shown",
+        "My preferred languages hides every language outside your 1st, 2nd & 3rd choices (synced to Cloud Sync)",
+        SHOWO, 2, "mine");
   static Opt reso[sizeof RESO / sizeof *RESO]; /* (its first choice names what the app runs on) */
   memcpy(reso, RESO, sizeof reso);
   reso[0].lb = FORM_SAYS("Best this TV can show", "Best fit for this computer", "Best for this device");
@@ -3008,10 +3074,27 @@ static void set_val(Setting *o, const char *v, int dir) {
     recs_langs_tidy(o->k[8] - '1', v);
     recs_rows_again();
   } /* no language twice (the second list never offers the main one); the rows for more languages come and go */
+  if (!strcmp(o->k, "langUnified")) {
+    if (!strcmp(v, "true")) {
+      /* Mirror current 1st/2nd/3rd audio languages into subtitles so both stay in sync immediately */
+      store_set("subsLang", store_get("defaultAudioTrack", "eng"));
+      store_set("subsLang2", store_get("audioLang2", ""));
+      store_set("subsLang3", store_get("audioLang3", ""));
+    }
+    play_layout();
+  }
+  if (!strcmp(store_get("langUnified", "false"), "true")) {
+    if (!strcmp(o->k, "defaultAudioTrack"))
+      store_set("subsLang", v);
+    else if (!strcmp(o->k, "audioLang2"))
+      store_set("subsLang2", v);
+    else if (!strcmp(o->k, "audioLang3"))
+      store_set("subsLang3", v);
+  }
   if (!strcmp(o->k, "autoBestMode") || !strcmp(o->k, "autoBestRank") || !strcmp(o->k, "autoBestNoLang") ||
-      !strcmp(o->k, "defaultAudioTrack") || !strcmp(o->k, "forceOrigAudio") ||
-      !strcmp(o->k, "enableDefaultAudioTrack") || !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") ||
-      !strcmp(o->k, "prefStreamType"))
+      !strcmp(o->k, "defaultAudioTrack") || !strcmp(o->k, "audioLang2") || !strcmp(o->k, "audioLang3") ||
+      !strcmp(o->k, "forceOrigAudio") || !strcmp(o->k, "enableDefaultAudioTrack") || !strcmp(o->k, "prefRes") ||
+      !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType"))
     play_layout(); /* the ranking's rows and words come and go with the pick, the ranking and the audio language */
   if (!strcmp(o->k, "bgTrailer"))
     play_layout(); /* its volume row comes and goes with it, right under it */

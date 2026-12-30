@@ -724,20 +724,46 @@ static void load_page(int page) {
              "/discover/tv?language=%s&with_genres=10766&with_origin_country=BR&sort_by=popularity.desc&page=%d", lang,
              S.page);
   } else if (S.filtIdx == ST_FILT_ORIGINALS) {
-    snprintf(path, sizeof path, "/discover/tv?language=%s&with_networks=%s&sort_by=popularity.desc&page=%d", lang,
-             pl->networkIds, S.page);
+    if (S.platIdx == 5) {
+      /* Globoplay: keep TV aberta (60 = TV Globo) + Globoplay (3290) per user request */
+      snprintf(path, sizeof path, "/discover/tv?language=%s&with_networks=%s&sort_by=popularity.desc&page=%d", lang,
+               pl->networkIds, S.page);
+    } else {
+      /* Strict platform originals: platform launch era + BR flatrate + exclude News/Reality/Talk + min votes
+         so syndicated classics (1969 Sesame Street, 1993 WWE RAW, 1998 C.I.D., YouTube talk shows) never leak in! */
+      static const char *const origSince[ST_PLAT_N] = {
+        "2013-01-01", /* Netflix */
+        "2019-10-01", /* Apple TV+ */
+        "1997-01-01", /* Max / HBO */
+        "2013-01-01", /* Prime Video */
+        "2019-10-01", /* Disney+ */
+        "1965-01-01", /* Globoplay (unused here) */
+        "2017-01-01"  /* Paramount+ */
+      };
+      static const int origMinVotes[ST_PLAT_N] = { 80, 40, 80, 60, 50, 0, 40 };
+      snprintf(path, sizeof path,
+               "/discover/tv?language=%s&with_networks=%s&watch_region=BR&with_watch_providers=%s"
+               "&with_watch_monetization_types=flatrate&first_air_date.gte=%s&without_genres=10763,10764,10767"
+               "&vote_count.gte=%d&sort_by=popularity.desc&page=%d",
+               lang, pl->networkIds, pl->providerId, origSince[S.platIdx], origMinVotes[S.platIdx], S.page);
+    }
   } else if (S.filtIdx == ST_FILT_MOVIES) {
     snprintf(path, sizeof path,
-             "/discover/movie?language=%s&watch_region=BR&with_watch_providers=%s&sort_by=popularity.desc&page=%d",
+             "/discover/movie?language=%s&watch_region=BR&with_watch_providers=%s&with_watch_monetization_types=flatrate&sort_by=popularity.desc&page=%d",
              lang, pl->providerId, S.page);
   } else if (S.filtIdx == ST_FILT_NEW) {
     snprintf(path, sizeof path,
-             "/discover/tv?language=%s&watch_region=BR&with_watch_providers=%s&first_air_date.gte=%s&sort_by=popularity.desc&page=%d",
+             "/discover/tv?language=%s&watch_region=BR&with_watch_providers=%s&with_watch_monetization_types=flatrate&first_air_date.gte=%s&sort_by=popularity.desc&page=%d",
              lang, pl->providerId, cutDate, S.page);
+  } else if (S.filtIdx == ST_FILT_SERIES) {
+    /* Distinct from Trending: top-rated series on the subscription catalog */
+    snprintf(path, sizeof path,
+             "/discover/tv?language=%s&watch_region=BR&with_watch_providers=%s&with_watch_monetization_types=flatrate&without_genres=10763,10767&vote_count.gte=120&sort_by=vote_average.desc&page=%d",
+             lang, pl->providerId, S.page);
   } else {
     snprintf(path, sizeof path,
-             "/discover/tv?language=%s&watch_region=BR&with_watch_providers=%s&sort_by=popularity.desc&page=%d", lang,
-             pl->providerId, S.page);
+             "/discover/tv?language=%s&watch_region=BR&with_watch_providers=%s&with_watch_monetization_types=flatrate&without_genres=10763,10767&sort_by=popularity.desc&page=%d",
+             lang, pl->providerId, S.page);
   }
 
   S.activeReq = tmdb_request(path, on_discover, (void *)(uintptr_t)S.reqGen);
@@ -1300,13 +1326,15 @@ static void draw(void) {
         text_draw_wrapped(it->title, x + cw * 0.5f, y + ch * 0.40f, cw - 32.0f, 4, 19, 600, WHITE_A(195), 0, ALIGN_CENTER,
                           25.0f);
       }
-      if (it->imdb[0]) {
+      const char *im = it->imdb[0] ? it->imdb
+                                   : (it->tmdbId > 0 ? traktrows_imdb_for_tmdb(it->tmdbId, it->isSeries) : NULL);
+      if (im && *im) {
         Item tmp;
         memset(&tmp, 0, sizeof tmp);
-        snprintf(tmp.id, sizeof tmp.id, "%s", it->imdb);
+        snprintf(tmp.id, sizeof tmp.id, "%s", im);
         snprintf(tmp.type, sizeof tmp.type, "%s", it->isSeries ? "series" : "movie");
         int watched = traktrows_effective_item_watched(&tmp, lib_item_watched(&tmp));
-        int rated = traktrows_effective_rating(it->imdb, it->isSeries, NULL);
+        int rated = traktrows_effective_rating(im, it->isSeries, NULL);
         if (watched) {
           gfx_rrect(x + cw - 36.0f, y + 10.0f, 26.0f, 26.0f, 13.0f, RGBA(10, 12, 18, 200));
           icon_draw("check", x + cw - 31.0f, y + 15.0f, 16.0f, RGB(88, 232, 152));

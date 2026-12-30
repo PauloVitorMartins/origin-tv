@@ -228,11 +228,18 @@ void audiolang_for(const char *type, const char *id, char pri[4], char fb[4]) {
   if (!*def)
     def = "eng";
   snprintf(pri, 4, "%s", def);
-  if (!audiolang_force())
+  const char *a2 = store_get("audioLang2", "");
+  if (!audiolang_force()) {
+    if (*a2 && strcmp(a2, def))
+      snprintf(fb, 4, "%s", a2);
     return;
+  }
   const char *o = audiolang_original(type, id);
-  if (!o[0] || o[0] == '-' || !strcmp(o, def) || (!strcmp(o, "por") && !strcmp(def, "pob")))
+  if (!o[0] || o[0] == '-' || !strcmp(o, def) || (!strcmp(o, "por") && !strcmp(def, "pob"))) {
+    if (*a2 && strcmp(a2, def))
+      snprintf(fb, 4, "%s", a2);
     return; /* not known (yet), or the default already */
+  }
   snprintf(pri, 4, "%s", o);
   snprintf(fb, 4, "%s", def);
 }

@@ -1290,6 +1290,22 @@ static void bill_fill(Board *b, int first, int pg) {
     }
     return;
   }
+  if (!pg && !cat && n <= 0) {
+    /* CUSTOM_FORK: Never let a background recs/Trakt refresh wipe Home's active Cinemeta trending billboard! */
+    itemlist_clear(&l);
+    b->recsVer = recs_version();
+    if (!b->recsFeat && b->nfeat > 0) {
+      if (billed(b))
+        b->bill = 1;
+      return;
+    }
+    /* Recs picks became empty (or first load has none): always reload Cinemeta trending fallback cleanly */
+    b->nfeat = b->featIdx = b->bill = b->featLoad = b->recsFeat = 0;
+    b->featOn = 0;
+    if (b->kind == 0 && billed(b))
+      feat_fill(b);
+    return;
+  }
   if (!cat) {
     b->recsFeat = n > 0;
     b->nfeat = 0;
@@ -1302,9 +1318,10 @@ static void bill_fill(Board *b, int first, int pg) {
   b->bill = b->nfeat > 0;
   if (!b->bill) {
     b->featOn = 0;
-    /* CUSTOM_FORK: On cinematic Home without For You picks yet, fall back to Cinemeta trending billboard cleanly */
-    if (!pg && b->kind == 0 && billed(b) && !b->featLoad)
+    if (!pg && b->kind == 0 && billed(b)) {
+      b->featLoad = 0;
       feat_fill(b);
+    }
     return;
   }
   if (b->featIdx >= b->nfeat)

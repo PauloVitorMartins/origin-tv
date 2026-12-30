@@ -4,12 +4,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 mkdir -p "$ROOT/build"
 
-echo "== 1/4: CinePaulo C unit tests (History + Autoplay + Audio-VAD SubSync) =="
-cc -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -DSB_SUBSYNC_VAD_PURE -Wall -Wextra -Wno-unused-parameter -O1 -g \
+echo "== 1/4: CinePaulo C unit tests (History + Autoplay + Audio-VAD SubSync + SubTrans) =="
+cc -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -DSB_SUBSYNC_VAD_PURE -DSB_SUBTRANS_PURE -Wall -Wextra -Wno-unused-parameter -O1 -g \
   -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
   "$ROOT/tests/cinepaulo/cinepaulo_test.c" \
   "$ROOT/src/core/best.c" \
   "$ROOT/src/core/subsync.c" \
+  "$ROOT/src/core/subtrans.c" \
   "$ROOT/third_party/cjson/cJSON.c" \
   -lm -o "$ROOT/build/cinepaulo_test"
 "$ROOT/build/cinepaulo_test"
