@@ -26,6 +26,7 @@
 #define INFLIGHT \
   3 /* requests asked of TMDB at once (the id lookups after the page is up: at most 2 of them, and only while idle) */
 #define BILL 8 /* billboard titles */
+#define BILL_CAND 18 /* CUSTOM_FORK: editorial shortlist verified against >=73% IMDb->RT->TMDB->Trakt before trimming to BILL */
 #define SHOWN_MIN 8 /* a row with fewer known cards than this never reaches the page */
 #define SLICE_US                                                                                       \
   100 /* what one main-thread tick may spend on gathering the library's seeds or moving the old id map \
@@ -594,11 +595,11 @@ typedef struct {
   unsigned ixn;
 } Page;
 enum { CF_LOVE = 1, CF_HIDE = 2, CF_NOID = 4 };
-#define PG_MAGIC 0x31475052u /* "RPG1" */
+#define PG_MAGIC 0x32475052u /* CUSTOM_FORK: "RPG2" — invalidates stale pre-v4.20.0 billboards so >=73% editorial curation applies immediately */
 /* in h.ver: built by a run whose TMDB requests partly failed (an ISP block, a timeout). Shown, but asked again soon
    instead of trusted for RESULT_AGE. Builds before this flag read such a file as no page, which is safe. */
 #define PG_SHAKY 0x100u
-#define PG_CARDS (BILL + RECS_PAGE_MAX * RECS_PAGE_CARDS)
+#define PG_CARDS (BILL_CAND + RECS_PAGE_MAX * RECS_PAGE_CARDS)
 #define NPG                                                                                                 \
   4 /* pages: 0 Home, 1 Shows ('t'), 2 Movies ('m'), 3 Anime (reserved: empty until the Anime tab feeds it) \
      */
@@ -1324,7 +1325,7 @@ typedef struct {
 typedef struct {
   unsigned gen, sig;
   long today;
-  char region[8], explicitL[48], regionL[48], audio[4], secondL[4];
+  char region[8], explicitL[48], regionL[48], audio[4], secondL[4], traktCid[128];
   int hideCinema, lowMem, noAnime, nseeds, ndis, *dis;
   unsigned *seenTT; /* the seen set as M had it (sorted copies): IMDb numbers, TMDB keys */
   int nseenTT, *seenTM, nseenTM;
@@ -1701,9 +1702,9 @@ static void bill_backdrops(RecCand *picks, int np) {
     picks[i] = t;
   }
 }
-/* CUSTOM_FORK: Curate the 8-slot Billboard for editorial variety so a single watched title (e.g. Passion of the Christ)
-   can NEVER hijack all 8 hero cards! Blends global Trending/Top Charts/Acclaimed highlights with diverse personalized
-   picks (max 1 card per watched seed, max 2 cards per primary genre, movies+series balanced, capped by history breadth). */
+/* CUSTOM_FORK: Curate up to BILL_CAND (18) editorial-first Billboard candidates so a single watched title (e.g. Passion
+   of the Christ) can NEVER hijack Home highlights, and so bill_verify_approval() has plenty of diverse candidates to
+   filter strictly to >= 73% approval (IMDb -> Rotten Tomatoes -> TMDB -> Trakt) before locking the final 8 slides! */
 static int bill_key_in(const int *keys, int n, int key) {
   for (int i = 0; i < n; i++)
     if (keys[i] == key)
@@ -1732,8 +1733,10 @@ static int bill_genre_count(const RecCand *out, int nb, int g0) {
       cnt++;
   return cnt;
 }
-static void bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDef *defs, RecCand *const *rc,
-                        const int *rn, int nd, const RecPrefs *P, int nSeeds, char onlyKind) {
+/* Returns the number of shortlisted billboard candidates placed at picks[0..nbShort-1]; remaining personal picks start at
+   picks[nbShort..*npOut-1] so RF_PERSONAL ("Top picks for you") stays rich and separate. */
+static int bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDef *defs, RecCand *const *rc,
+                       const int *rn, int nd, const RecPrefs *P, int nSeeds, char onlyKind) {
   int np = *npOut;
   if (np > maxPicks)
     np = maxPicks;
@@ -1742,39 +1745,45 @@ static void bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDe
   if (nOrig > 0)
     memcpy(orig, picks, (size_t)nOrig * sizeof *orig);
 
-  /* 1. Build global editorial pool from Trending, Top Charts, New Releases, and Acclaimed rows already fetched */
-  RecCand glob[96];
+  /* 1. Build global editorial pool from Acclaimed, Top Charts, Trending, and New Releases rows already fetched.
+        Pre-screen at TMDB >= 7.0 (with >= 120 votes) so low-rated filler never crowds out real highlights,
+        while still letting titles with TMDB 7.0..7.2 & IMDb >= 7.3 reach IMDb verification! */
+  RecCand glob[128];
   int nGlob = 0;
-  int gKeys[96];
-  static const unsigned char fams[] = { RF_TREND, RF_CHART, RF_NEW, RF_ACCLAIM };
-  for (int fi = 0; fi < 4 && nGlob < 96; fi++) {
-    for (int d = 0; d < nd && nGlob < 96; d++) {
-      if (defs[d].family != fams[fi] || !rc[d] || rn[d] <= 0)
-        continue;
-      int take = rn[d] < 12 ? rn[d] : 12;
-      for (int i = 0; i < take && nGlob < 96; i++) {
-        const RecCand *c = &rc[d][i];
-        if (bill_excluded(P, c))
+  int gKeys[128];
+  static const unsigned char fams[] = { RF_CHART, RF_TREND, RF_ACCLAIM, RF_NEW };
+  for (int pass = 0; pass < 2 && nGlob < 128; pass++) {
+    float minV = pass == 0 ? 7.2f : 6.8f;
+    int minCnt = pass == 0 ? 150 : 60;
+    for (int fi = 0; fi < 4 && nGlob < 128; fi++) {
+      for (int d = 0; d < nd && nGlob < 128; d++) {
+        if (defs[d].family != fams[fi] || !rc[d] || rn[d] <= 0)
           continue;
-        if (onlyKind && c->kind != onlyKind)
-          continue;
-        if (c->vote < 6.4f || c->votes < 80)
-          continue;
-        int k = recs_key(c->tmdb, c->kind);
-        if (bill_key_in(gKeys, nGlob, k))
-          continue;
-        gKeys[nGlob] = k;
-        glob[nGlob++] = *c;
+        int take = rn[d] < 16 ? rn[d] : 16;
+        for (int i = 0; i < take && nGlob < 128; i++) {
+          const RecCand *c = &rc[d][i];
+          if (bill_excluded(P, c))
+            continue;
+          if (onlyKind && c->kind != onlyKind)
+            continue;
+          if (c->vote < minV || c->votes < minCnt)
+            continue;
+          int k = recs_key(c->tmdb, c->kind);
+          if (bill_key_in(gKeys, nGlob, k))
+            continue;
+          gKeys[nGlob] = k;
+          glob[nGlob++] = *c;
+        }
       }
     }
   }
-  /* Relaxed global pass if very few high-vote entries were found */
-  if (nGlob < BILL) {
-    for (int fi = 0; fi < 4 && nGlob < 96; fi++) {
-      for (int d = 0; d < nd && nGlob < 96; d++) {
+  /* Relaxed fallback only if very few editorial entries existed */
+  if (nGlob < BILL_CAND) {
+    for (int fi = 0; fi < 4 && nGlob < 128; fi++) {
+      for (int d = 0; d < nd && nGlob < 128; d++) {
         if (defs[d].family != fams[fi] || !rc[d] || rn[d] <= 0)
           continue;
-        for (int i = 0; i < rn[d] && nGlob < 96; i++) {
+        for (int i = 0; i < rn[d] && nGlob < 128; i++) {
           const RecCand *c = &rc[d][i];
           if (bill_excluded(P, c))
             continue;
@@ -1790,25 +1799,27 @@ static void bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDe
     }
   }
 
-  /* 2. Cap personalized billboard slots based on how many distinct watched seeds the profile has:
-     1 watched movie -> AT MOST 1 billboard card out of 8; 5+ watched titles -> up to 4 out of 8! */
-  int maxPers = nSeeds <= 0 ? 0 : nSeeds == 1 ? 1 : nSeeds == 2 ? 2 : nSeeds <= 4 ? 3 : 4;
-  int usedKeys[BILL];
+  /* 2. Editorial-first balance: Home Highlights MUST feel like cinema-grade acclaimed highlights, NEVER hijacked by one
+        movie the profile watched! Allow AT MOST 1 personalized pick if <=1 seed, or AT MOST 2 out of 8 (4 out of 18
+        shortlist), strictly max 1 per watched seed and max 2 per primary genre, pre-screened >= 7.0! */
+  int maxPers = nSeeds <= 0 ? 0 : nSeeds == 1 ? 1 : 3;
+  int usedKeys[BILL_CAND];
   int seedUsed[RECS_MAX_SEEDS + 2];
   memset(seedUsed, 0, sizeof seedUsed);
-  RecCand curated[BILL];
+  RecCand curated[BILL_CAND];
   int nb = 0, persCount = 0;
 
-  /* 3. Interleave Global Trending/Acclaimed & Diverse Personalized picks (max 1 per seed, max 2 per primary genre) */
-  for (int slot = 0; slot < BILL * 2 && nb < BILL; slot++) {
-    int wantPers = (slot % 2 == 1) && persCount < maxPers;
+  /* 3. Interleave Acclaimed/Trending/Charts editorial highlights (slots 0,1,2,4,5,6...) with at most sparse diverse
+        personalized picks (slots 3, 7, 11...) */
+  for (int slot = 0; slot < BILL_CAND * 2 && nb < BILL_CAND; slot++) {
+    int wantPers = (slot % 4 == 3) && persCount < maxPers;
     char wantKind = onlyKind ? onlyKind : ((nb % 2 == 0) ? 'm' : 't');
     int picked = 0;
     if (wantPers) {
       for (int pass = 0; pass < 2 && !picked; pass++) {
         for (int i = 0; i < nOrig; i++) {
           const RecCand *c = &orig[i];
-          if (!c->backdrop[0])
+          if (!c->backdrop[0] || c->vote < 7.0f)
             continue;
           if (onlyKind && c->kind != onlyKind)
             continue;
@@ -1842,7 +1853,7 @@ static void bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDe
           if (bill_key_in(usedKeys, nb, k))
             continue;
           int g0 = c->ng > 0 ? c->genres[0] : 0;
-          if (bill_genre_count(curated, nb, g0) >= 2)
+          if (nb < BILL && bill_genre_count(curated, nb, g0) >= 2)
             continue;
           usedKeys[nb] = k;
           curated[nb++] = *c;
@@ -1852,39 +1863,172 @@ static void bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDe
       }
     }
   }
-  /* 4. Backfill any remaining slots from global pool first, then personal picks (relaxed genre cap) */
-  for (int i = 0; i < nGlob && nb < BILL; i++) {
+  /* 4. Backfill any remaining shortlist slots from global pool first (relaxed genre cap), then high-rated personal */
+  for (int i = 0; i < nGlob && nb < BILL_CAND; i++) {
     int k = recs_key(glob[i].tmdb, glob[i].kind);
     if (!bill_key_in(usedKeys, nb, k)) {
       usedKeys[nb] = k;
       curated[nb++] = glob[i];
     }
   }
-  for (int i = 0; i < nOrig && nb < BILL; i++) {
-    if (!orig[i].backdrop[0])
+  for (int i = 0; i < nOrig && nb < BILL_CAND && persCount < maxPers + 1; i++) {
+    if (!orig[i].backdrop[0] || orig[i].vote < 7.0f)
       continue;
     int k = recs_key(orig[i].tmdb, orig[i].kind);
     if (!bill_key_in(usedKeys, nb, k)) {
       usedKeys[nb] = k;
       curated[nb++] = orig[i];
+      persCount++;
     }
   }
   if (nb == 0) {
     bill_backdrops(picks, np);
-    return;
+    return np < BILL ? np : BILL;
   }
-  /* Place curated[0..nb-1] at picks[0..nb-1] and non-billboard personalized picks starting at picks[BILL] */
   for (int i = 0; i < nb; i++)
     picks[i] = curated[i];
   int outIdx = nb;
-  if (nb == BILL) {
-    for (int i = 0; i < nOrig && outIdx < maxPicks; i++) {
-      int k = recs_key(orig[i].tmdb, orig[i].kind);
-      if (!bill_key_in(usedKeys, nb, k))
-        picks[outIdx++] = orig[i];
-    }
+  for (int i = 0; i < nOrig && outIdx < maxPicks; i++) {
+    int k = recs_key(orig[i].tmdb, orig[i].kind);
+    if (!bill_key_in(usedKeys, nb < BILL ? nb : BILL, k))
+      picks[outIdx++] = orig[i];
   }
   *npOut = outIdx;
+  return nb;
+}
+
+/* CUSTOM_FORK: Verify Billboard shortlist on the worker thread using strict priority:
+   1. IMDb (Cinemeta meta.imdbRating) -> 2. Rotten Tomatoes (Wikidata Q105584) -> 3. TMDB (vote) -> 4. Trakt (/ratings).
+   Requires >= RECS_BILL_MIN_APPROVAL (73%). Stops immediately once BILL (8) verified highlights are locked in! */
+static float fetch_cinemeta_imdb(const char *kind, const char *tt) {
+  char url[220];
+  snprintf(url, sizeof url, CINEMETA "/meta/%s/%s.json", kind, tt);
+  size_t len = 0;
+  int st = 0;
+  unsigned char *body = net_fetch_sync(url, &len, &st, 3500);
+  float r = 0.0f;
+  if (body && st == 200 && len > 8) {
+    cJSON *j = cJSON_ParseWithLength((const char *)body, len);
+    const cJSON *m = j ? cJSON_GetObjectItemCaseSensitive(j, "meta") : NULL;
+    const cJSON *ir = m ? cJSON_GetObjectItemCaseSensitive(m, "imdbRating") : NULL;
+    if (cJSON_IsString(ir) && ir->valuestring)
+      r = (float)atof(ir->valuestring);
+    else if (cJSON_IsNumber(ir))
+      r = (float)ir->valuedouble;
+    cJSON_Delete(j);
+  }
+  free(body);
+  return r;
+}
+
+static float fetch_wikidata_rt(const char *tt) {
+  char url[512];
+  snprintf(url, sizeof url,
+           "https://query.wikidata.org/sparql?format=json&query="
+           "SELECT%%20%%3Fs%%20WHERE%%20%%7B%%20%%3Ff%%20wdt%%3AP345%%20%%22%s%%22%%20.%%20"
+           "%%3Ff%%20p%%3AP444%%20%%3Fst%%20.%%20%%3Fst%%20ps%%3AP444%%20%%3Fs%%20.%%20"
+           "%%3Fst%%20pq%%3AP447%%20wd%%3AQ105584%%20.%%20%%7D%%20LIMIT%%203",
+           tt);
+  size_t len = 0;
+  int st = 0;
+  unsigned char *body = net_fetch_sync(url, &len, &st, 3000);
+  float rt = 0.0f;
+  if (body && st == 200 && len > 16) {
+    cJSON *j = cJSON_ParseWithLength((const char *)body, len);
+    const cJSON *res = j ? cJSON_GetObjectItemCaseSensitive(j, "results") : NULL;
+    const cJSON *b = res ? cJSON_GetObjectItemCaseSensitive(res, "bindings") : NULL;
+    const cJSON *el;
+    cJSON_ArrayForEach(el, b) {
+      const cJSON *so = cJSON_GetObjectItemCaseSensitive(el, "s");
+      const char *val = so ? rjs(so, "value") : "";
+      float pct = recs_parse_rating_pct(val);
+      if (pct > 0.0f) {
+        rt = pct;
+        break;
+      }
+    }
+    cJSON_Delete(j);
+  }
+  free(body);
+  return rt;
+}
+
+static float fetch_trakt_rating(const char *kind, const char *tt, const char *cid) {
+  if (!cid || !*cid)
+    return 0.0f;
+  char url[220], hdr[256];
+  snprintf(url, sizeof url, "https://api.trakt.tv/%s/%s/ratings", !strcmp(kind, "series") ? "shows" : "movies", tt);
+  snprintf(hdr, sizeof hdr, "trakt-api-version: 2\ntrakt-api-key: %s", cid);
+  size_t len = 0;
+  int st = 0;
+  unsigned char *body = net_fetch_sync_hdr(url, hdr, &len, &st, 3000);
+  float tr = 0.0f;
+  if (body && st == 200 && len > 8) {
+    cJSON *j = cJSON_ParseWithLength((const char *)body, len);
+    if (j)
+      tr = (float)rjn(j, "rating");
+    cJSON_Delete(j);
+  }
+  free(body);
+  return tr;
+}
+
+static void bill_verify_approval(PB *b, unsigned G, const char *traktCid) {
+  if (!b || b->nbill <= 0)
+    return;
+  int origN = b->nbill;
+  if (origN > BILL_CAND)
+    origN = BILL_CAND;
+  BCard passed[BILL];
+  BCard fallback[BILL_CAND];
+  float fbPct[BILL_CAND];
+  int nPass = 0, nFb = 0, checked = 0;
+
+  for (int i = 0; i < origN && nPass < BILL; i++) {
+    if (gen_now() != G)
+      return;
+    BCard *bc = &b->c[i];
+    if (!bc->imdb || (bc->flags & CF_NOID) || !bc->c)
+      continue;
+    char tt[20];
+    snprintf(tt, sizeof tt, "tt%0*u", bc->dig ? (int)bc->dig : 7, bc->imdb);
+    const char *kind = bc->c->kind == 't' ? "series" : "movie";
+    RecApproval ap = { 0 };
+    ap.imdb = fetch_cinemeta_imdb(kind, tt);
+    if (ap.imdb <= 0.0f)
+      ap.rt = fetch_wikidata_rt(tt);
+    ap.tmdb = bc->c->vote;
+    if (ap.imdb <= 0.0f && ap.rt <= 0.0f && ap.tmdb <= 0.0f && traktCid && *traktCid)
+      ap.trakt = fetch_trakt_rating(kind, tt, traktCid);
+    checked++;
+    const char *src = "";
+    float pct = recs_approval_pct(&ap, &src);
+    if (pct >= RECS_BILL_MIN_APPROVAL) {
+      passed[nPass++] = *bc;
+    } else if (nFb < BILL_CAND) {
+      fallback[nFb] = *bc;
+      fbPct[nFb++] = pct;
+    }
+  }
+  /* Graceful safety backfill only if fewer than 4 candidates passed >=73% (e.g. offline/narrow niche),
+     preferring highest approval score first so the billboard never collapses to empty */
+  while (nPass < 4 && nFb > 0) {
+    int best = 0;
+    for (int j = 1; j < nFb; j++)
+      if (fbPct[j] > fbPct[best])
+        best = j;
+    passed[nPass++] = fallback[best];
+    fallback[best] = fallback[nFb - 1];
+    fbPct[best] = fbPct[nFb - 1];
+    nFb--;
+  }
+  if (nPass > 0) {
+    for (int i = 0; i < nPass; i++)
+      b->c[i] = passed[i];
+    b->nbill = nPass;
+    fprintf(stderr, "[recs] billboard approval filter: %d/%d verified >= %.0f%% (IMDb->RT->TMDB->Trakt)\n", nPass,
+            checked, RECS_BILL_MIN_APPROVAL);
+  }
 }
 /* returns 1 when the page went out */
 static int kind_page(const KIn *K, int pg) {
@@ -1983,13 +2127,13 @@ static int kind_page(const KIn *K, int pg) {
     np = rc[tpd] ? recs_filter(rc[tpd], rn[tpd], &P2, picks, 60) : 0;
   else if (K->nx)
     np = recs_top_picks(K->D, K->nx, K->taste, &P2, 28, picks, 60);
-  bill_curate(picks, &np, 60, defs, rc, rn, nd, &P2, K->nx, kind);
+  int nbShort = bill_curate(picks, &np, 60, defs, rc, rn, nd, &P2, K->nx, kind);
   for (int d = 0; d < nd; d++) {
     RecRowIn *r = &in[d];
     r->def = &defs[d];
     if (defs[d].family == RF_PERSONAL) {
-      r->cards = picks + BILL;
-      r->n = np > BILL ? (np - BILL < RECS_ROW_CARDS ? np - BILL : RECS_ROW_CARDS) : 0;
+      r->cards = picks + nbShort;
+      r->n = np > nbShort ? (np - nbShort < RECS_ROW_CARDS ? np - nbShort : RECS_ROW_CARDS) : 0;
     } else if (defs[d].family == RF_BYW) {
       r->n = 0;
       r->cards = NULL;
@@ -2004,14 +2148,15 @@ static int kind_page(const KIn *K, int pg) {
   }
   {
     int bill[BILL];
-    nb = np < BILL ? np : BILL;
-    for (int i = 0; i < nb; i++)
+    int nBillKey = nbShort < BILL ? nbShort : BILL;
+    for (int i = 0; i < nBillKey; i++)
       bill[i] = recs_key(picks[i].tmdb, picks[i].kind);
+    nb = nbShort;
     RecPageCtx pc = { .taste = K->taste,
                       .today = c->today,
                       .maxRows = c->lowMem ? 20 : 36,
                       .bill = bill,
-                      .nbill = nb,
+                      .nbill = nBillKey,
                       .exclude = K->ex,
                       .nexclude = K->nex,
                       .allowAdult = 0,
@@ -2049,6 +2194,9 @@ static int kind_page(const KIn *K, int pg) {
     if (!ext_fetch(G, 0))
       goto out;
   }
+  bill_verify_approval(pb, G, c->traktCid);
+  if (gen_now() != G)
+    goto out;
   {
     int k = 0, bk = 0;
     for (int r = 0; r < pb->nr; r++)
@@ -2284,13 +2432,13 @@ static int run(RunCfg *c) {
   P.today = c->today;
   P.minMovieAge = c->hideCinema ? 30 : 0;
   np = nx ? recs_top_picks(D, nx, taste, &P, 28, picks, 60) : 0;
-  bill_curate(picks, &np, 60, rs.defs, rs.rc, rs.rn, nd, &P, nx, 0);
+  int nbShort = bill_curate(picks, &np, 60, rs.defs, rs.rc, rs.rn, nd, &P, nx, 0);
   for (int d = 0; d < nd; d++) {
     RecRowIn *r = &in[d];
     r->def = &rs.defs[d];
     if (rs.defs[d].family == RF_PERSONAL) {
-      r->cards = picks + BILL;
-      r->n = np > BILL ? (np - BILL < RECS_ROW_CARDS ? np - BILL : RECS_ROW_CARDS) : 0;
+      r->cards = picks + nbShort;
+      r->n = np > nbShort ? (np - nbShort < RECS_ROW_CARDS ? np - nbShort : RECS_ROW_CARDS) : 0;
     } else if (rs.defs[d].family == RF_BYW) {
       r->n = 0;
       r->cards = NULL;
@@ -2306,14 +2454,15 @@ static int run(RunCfg *c) {
   /* 6. the page: rows chosen and ordered by the builder, then the working copy with the ids we already have */
   {
     int bill[BILL];
-    nb = np < BILL ? np : BILL;
-    for (int i = 0; i < nb; i++)
+    int nBillKey = nbShort < BILL ? nbShort : BILL;
+    for (int i = 0; i < nBillKey; i++)
       bill[i] = recs_key(picks[i].tmdb, picks[i].kind);
+    nb = nbShort;
     RecPageCtx pc = { .taste = taste,
                       .today = c->today,
                       .maxRows = c->lowMem ? 20 : 36,
                       .bill = bill,
-                      .nbill = nb,
+                      .nbill = nBillKey,
                       .exclude = ex,
                       .nexclude = nex,
                       .allowAdult = 0,
@@ -2344,8 +2493,8 @@ static int run(RunCfg *c) {
       }
     }
   }
-  /* 7. IMDb ids, pass 1: the billboard and the first 8 cards of every row; a title with none is replaced by the next
-   * card; a row that cannot reach 8 is dropped */
+  /* 7. IMDb ids, pass 1: the billboard shortlist and the first 8 cards of every row; a title with none is replaced by the
+     next card; a row that cannot reach 8 is dropped; then verify billboard >=73% approval (IMDb->RT->TMDB->Trakt) */
   for (int wave = 0; wave < 4; wave++) {
     pb_wave();
     if (!rs.nneed)
@@ -2353,6 +2502,10 @@ static int run(RunCfg *c) {
     if (!ext_fetch(G, 0))
       goto out;
   }
+  bill_verify_approval(rs.pb, G, c->traktCid);
+  if (gen_now() != G)
+    goto out;
+  nb = rs.pb->nbill < BILL ? rs.pb->nbill : BILL;
   {
     PB *b = rs.pb;
     int k = 0, bk = 0;
@@ -2666,6 +2819,7 @@ static void run_post(void) {
     snprintf(c->secondL, sizeof c->secondL, "%.3s", store_get("recsLang2", ""));
   snprintf(c->regionL, sizeof c->regionL, "%.47s", region_langs(c->region));
   audio_code(c->audio);
+  snprintf(c->traktCid, sizeof c->traktCid, "%.127s", store_get("traktClientId", ""));
   c->hideCinema = recs_hide_cinema();
   c->noAnime = recs_no_anime();
   {

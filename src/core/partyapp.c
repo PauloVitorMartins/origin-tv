@@ -69,6 +69,9 @@ static struct {
   char lastReactionId[64];
   int unseenRecs;
   int unreadMsgs;
+  long long serverNowSec;
+  FamilyMessage unreadList[16];
+  int unreadListN;
   unsigned recsVersion;
   unsigned recsFetchedVer;
   unsigned recsListVer;
@@ -83,7 +86,8 @@ static struct {
   int pendingRecCount;
   double pendingRecWaitAt;
   int hasPendingMenuMsg;
-  FamilyMessage pendingMenuMsg;
+  FamilyMessage pendingMenuMsgs[16];
+  int pendingMenuN;
   int pendingMenuUnread;
   char pendingMenuNewestId[64];
 
@@ -596,6 +600,30 @@ static const char *load_last_id(const char *prefix, int pid) {
   return store_get(k, "");
 }
 
+static void parse_msg_obj(const cJSON *msg, FamilyMessage *fm) {
+  memset(fm, 0, sizeof *fm);
+  if (!msg)
+    return;
+  snprintf(fm->id, sizeof fm->id, "%s", js_str(msg, "id", ""));
+  fm->fromProfileId = (int)js_num(msg, "fromProfileId", 0);
+  snprintf(fm->fromName, sizeof fm->fromName, "%s", js_str(msg, "fromName", "CinePaulo"));
+  snprintf(fm->fromAvatar, sizeof fm->fromAvatar, "%s", js_str(msg, "fromAvatar", ""));
+  snprintf(fm->text, sizeof fm->text, "%s", js_str(msg, "text", ""));
+  snprintf(fm->effect, sizeof fm->effect, "%s", js_str(msg, "effect", "greeting"));
+  fm->createdAt = (long long)js_num(msg, "createdAt", 0);
+  fm->read = js_bool(msg, "read", 0);
+  for (int i = 0; i < sp_count(); i++) {
+    NvProfile pf;
+    if (sp_get(i, &pf) && pf.index == fm->fromProfileId) {
+      if (pf.name[0])
+        snprintf(fm->fromName, sizeof fm->fromName, "%s", pf.name);
+      if (pf.avatar[0])
+        snprintf(fm->fromAvatar, sizeof fm->fromAvatar, "%s", pf.avatar);
+      break;
+    }
+  }
+}
+
 static void on_inbox_done(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
   unsigned gen = (unsigned)(uintptr_t)ud;
@@ -603,20 +631,49 @@ static void on_inbox_done(int st, const unsigned char *body, size_t len, void *u
   if (gen != W.inboxGen)
     return; /* stale response from a previous profile — ignore completely */
   W.inboxInflight = 0;
-  if (pid <= 0 || pid != sp_current() || st != 200 || !body)
+  if (pid <= 0 || pid != sp_current())
     return;
-  if (profiles_is_open() || trakt_gate_is_open() || SCR == SCR_LOGIN)
+  if (st != 200 || !body) {
+    fprintf(stderr, "[partyapp] inbox HTTP %d for profile %d — retrying soon\n", st, pid);
+    /* Retry in 4s instead of waiting the full 12s poll interval */
+    double now = app_now();
+    W.lastInboxAt = now > 8.0 ? now - 8.0 : 0.0;
+    return;
+  }
+  if (profiles_is_open() || trakt_gate_is_open() || SCR == SCR_LOGIN) {
+    W.lastInboxAt = 0;
     return; /* NEVER consume/show messages or recommendations on the profile selection screen */
+  }
   cJSON *j = net_json(body);
   if (j && js_bool(j, "ok", 0)) {
     double srvNow = js_num(j, "serverNowMs", 0);
-    if (srvNow > 1e11)
+    if (srvNow > 1e11) {
       W.serverOffMs = (long long)srvNow - now_ms();
+      W.serverNowSec = (long long)(srvNow / 1000.0);
+    }
+    double srvSec = js_num(j, "serverNowSec", 0);
+    if (srvSec > 1e8)
+      W.serverNowSec = (long long)srvSec;
     W.unseenRecs = (int)js_num(j, "unseenRecs", 0);
     W.unreadMsgs = (int)js_num(j, "unreadMsgCount", 0);
     unsigned rv = (unsigned)js_num(j, "recsVersion", 0);
     if (rv != W.recsVersion)
       W.recsVersion = rv;
+    /* Pre-seed W.recs[] directly from inbox's unseenRecList if empty so PU_REC_ALERT has all items immediately! */
+    const cJSON *uRecs = js_arr(j, "unseenRecList");
+    if (uRecs && W.nRecs == 0) {
+      const cJSON *re;
+      cJSON_ArrayForEach(re, uRecs) {
+        if (W.nRecs >= WP_MAX_RECS)
+          break;
+        FamilyRec r;
+        parse_rec_obj(re, &r);
+        if (r.imdb[0] && r.title[0] && !rec_is_watched(&r))
+          W.recs[W.nRecs++] = r;
+      }
+      if (W.nRecs > 0)
+        W.recsListVer++;
+    }
     if (W.recsFetchedVer != W.recsVersion || (W.nRecs == 0 && W.recsVersion > 0))
       fetch_recs_list(pid);
 
@@ -638,52 +695,48 @@ static void on_inbox_done(int st, const unsigned char *body, size_t len, void *u
       }
     }
 
-    /* 2) Latest Unread Quick Family Message:
-          Compare newestMsgId (not older unread IDs) so clicking OK on a pop-up NEVER floods older offline messages,
-          while W.unreadMsgs stays accurate so the Unread Badge remains visibly lit until viewed/cleared! */
+    /* 2) Unread Quick Family Messages:
+          Cache the full unread list (newest first) directly from inbox. Compare newestMsgId against cpLastMsgId_<pid>
+          so offline accumulation NEVER floods on subsequent polls, while unviewed messages keep the Unread Badge lit! */
+    W.unreadListN = 0;
+    const cJSON *uMsgs = js_arr(j, "unreadMessages"), *me;
+    cJSON_ArrayForEach(me, uMsgs) {
+      if (W.unreadListN >= 16)
+        break;
+      FamilyMessage fm;
+      parse_msg_obj(me, &fm);
+      if (fm.id[0] && fm.text[0])
+        W.unreadList[W.unreadListN++] = fm;
+    }
     const cJSON *msg = js_obj(j, "message");
-    if (msg && W.unreadMsgs > 0) {
-      const char *mid = js_str(msg, "id", "");
+    if (W.unreadListN == 0 && msg && W.unreadMsgs > 0) {
+      FamilyMessage fm;
+      parse_msg_obj(msg, &fm);
+      if (fm.id[0] && fm.text[0])
+        W.unreadList[W.unreadListN++] = fm;
+    }
+    if (W.unreadListN > 0 && W.unreadMsgs > 0) {
+      const char *mid = W.unreadList[0].id;
       const char *newestMid = js_str(j, "newestMsgId", mid);
       if (!*newestMid)
         newestMid = mid;
       const char *savedMid = load_last_id("cpLastMsgId", pid);
       if (*mid && strcmp(newestMid, W.lastMsgId) != 0 && strcmp(newestMid, savedMid) != 0) {
-        FamilyMessage fm;
-        memset(&fm, 0, sizeof fm);
-        snprintf(fm.id, sizeof fm.id, "%s", mid);
-        fm.fromProfileId = (int)js_num(msg, "fromProfileId", 0);
-        snprintf(fm.fromName, sizeof fm.fromName, "%s", js_str(msg, "fromName", "CinePaulo"));
-        snprintf(fm.fromAvatar, sizeof fm.fromAvatar, "%s", js_str(msg, "fromAvatar", ""));
-        snprintf(fm.text, sizeof fm.text, "%s", js_str(msg, "text", ""));
-        snprintf(fm.effect, sizeof fm.effect, "%s", js_str(msg, "effect", "greeting"));
-        fm.createdAt = (long long)js_num(msg, "createdAt", 0);
-        for (int i = 0; i < sp_count(); i++) {
-          NvProfile pf;
-          if (sp_get(i, &pf) && pf.index == fm.fromProfileId) {
-            if (pf.name[0])
-              snprintf(fm.fromName, sizeof fm.fromName, "%s", pf.name);
-            if (pf.avatar[0])
-              snprintf(fm.fromAvatar, sizeof fm.fromAvatar, "%s", pf.avatar);
-            break;
-          }
-        }
-        if (fm.text[0]) {
-          if (player_open()) {
-            /* Ultra-discreet player pill while actually watching: mark this message read immediately */
-            snprintf(W.lastMsgId, sizeof W.lastMsgId, "%s", newestMid);
-            persist_last_id("cpLastMsgId", pid, newestMid);
-            mark_msg_read_remote(pid, mid, 0);
-            if (W.unreadMsgs > 0)
-              W.unreadMsgs--;
-            party_ui_show_player_msg(&fm);
-          } else {
-            /* Queue cleanly for menu delivery — NEVER eat behind profile panel / overlays! */
-            W.pendingMenuMsg = fm;
-            W.pendingMenuUnread = W.unreadMsgs;
-            snprintf(W.pendingMenuNewestId, sizeof W.pendingMenuNewestId, "%s", newestMid);
-            W.hasPendingMenuMsg = 1;
-          }
+        if (player_open()) {
+          /* Ultra-discreet player pill while watching: mark this message read immediately */
+          snprintf(W.lastMsgId, sizeof W.lastMsgId, "%s", newestMid);
+          persist_last_id("cpLastMsgId", pid, newestMid);
+          mark_msg_read_remote(pid, mid, 0);
+          if (W.unreadMsgs > 0)
+            W.unreadMsgs--;
+          party_ui_show_player_msg(&W.unreadList[0]);
+        } else {
+          /* Queue full unread list cleanly for Apple tvOS menu pop-up (NEVER marked read until user actually views!) */
+          W.pendingMenuN = W.unreadListN < 16 ? W.unreadListN : 16;
+          memcpy(W.pendingMenuMsgs, W.unreadList, (size_t)W.pendingMenuN * sizeof(FamilyMessage));
+          W.pendingMenuUnread = W.unreadMsgs;
+          snprintf(W.pendingMenuNewestId, sizeof W.pendingMenuNewestId, "%s", newestMid);
+          W.hasPendingMenuMsg = 1;
         }
       }
     }
@@ -1182,15 +1235,85 @@ void partyapp_send_message(const int *toPids, int nTo, const char *text, const c
 int partyapp_unread_msgs(void) {
   return W.unreadMsgs;
 }
+int partyapp_get_unread_msgs(FamilyMessage *out, int max) {
+  if (!out || max <= 0)
+    return W.unreadListN;
+  int n = W.unreadListN < max ? W.unreadListN : max;
+  if (n > 0)
+    memcpy(out, W.unreadList, (size_t)n * sizeof *out);
+  return n;
+}
+long long partyapp_server_now_sec(void) {
+  return W.serverNowSec > 0 ? W.serverNowSec : (long long)time(NULL);
+}
 void partyapp_mark_msg_read(const char *msgId, int all) {
   int pid = sp_current();
-  if (all)
+  if (all) {
     W.unreadMsgs = 0;
-  else if (W.unreadMsgs > 0)
+    W.unreadListN = 0;
+  } else if (W.unreadMsgs > 0) {
     W.unreadMsgs--;
-  if (pid > 0 && msgId && *msgId)
+    if (msgId && *msgId) {
+      int out = 0;
+      for (int i = 0; i < W.unreadListN; i++)
+        if (strcmp(W.unreadList[i].id, msgId) != 0)
+          W.unreadList[out++] = W.unreadList[i];
+      W.unreadListN = out;
+    }
+  }
+  if (pid > 0 && msgId && *msgId) {
+    snprintf(W.lastMsgId, sizeof W.lastMsgId, "%s", msgId);
     persist_last_id("cpLastMsgId", pid, msgId);
+  }
   mark_msg_read_remote(pid, msgId, all);
+}
+void partyapp_mark_msgs_read_ids(const char *const *ids, int n, const char *newestId) {
+  int pid = sp_current();
+  if (newestId && *newestId) {
+    snprintf(W.lastMsgId, sizeof W.lastMsgId, "%s", newestId);
+    if (pid > 0)
+      persist_last_id("cpLastMsgId", pid, newestId);
+  }
+  if (!ids || n <= 0)
+    return;
+  if (W.unreadMsgs >= n)
+    W.unreadMsgs -= n;
+  else
+    W.unreadMsgs = 0;
+  int out = 0;
+  for (int i = 0; i < W.unreadListN; i++) {
+    int rm = 0;
+    for (int k = 0; k < n && !rm; k++)
+      if (ids[k] && !strcmp(W.unreadList[i].id, ids[k]))
+        rm = 1;
+    if (!rm)
+      W.unreadList[out++] = W.unreadList[i];
+  }
+  W.unreadListN = out;
+  if (pid <= 0 || !cloudsync_connected())
+    return;
+  cJSON *j = cJSON_CreateObject();
+  cJSON *arr = j ? cJSON_CreateArray() : NULL;
+  if (!j || !arr) {
+    cJSON_Delete(j);
+    cJSON_Delete(arr);
+    return;
+  }
+  for (int i = 0; i < n; i++)
+    if (ids[i] && ids[i][0])
+      cJSON_AddItemToArray(arr, cJSON_CreateString(ids[i]));
+  cJSON_AddItemToObject(j, "ids", arr);
+  char *body = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (!body)
+    return;
+  char base[320], url[440], hdr[384];
+  cloudsync_base_url(base, sizeof base);
+  if (make_auth_hdr(hdr, sizeof hdr, 1)) {
+    snprintf(url, sizeof url, "%s/api/profile/%d/messages/read", base, pid);
+    net_post_hdr_t(url, body, NULL, hdr, 6000, NULL, NULL);
+  }
+  free(body);
 }
 void partyapp_send_reaction(const char *kind) {
   if (!W.active || !W.code[0] || !kind || !*kind || !cloudsync_connected())
@@ -1311,13 +1434,16 @@ void partyapp_tick(void) {
     snprintf(W.lastMsgId, sizeof W.lastMsgId, "%s", load_last_id("cpLastMsgId", pid));
     W.unseenRecs = 0;
     W.unreadMsgs = 0;
+    W.unreadListN = 0;
     W.recsVersion = 0;
     W.recsFetchedVer = 0;
     W.nRecs = 0;
     W.recsListVer++;
     W.hasPendingRecAlert = 0;
     W.hasPendingMenuMsg = 0;
+    W.pendingMenuN = 0;
     W.pendingRecWaitAt = 0;
+    party_ui_reset_for_profile();
   }
 
   /* CUSTOM_FORK: NEVER poll, pop up, or consume messages/recommendations on the Profile Selection screen or Trakt Gate! */
@@ -1333,16 +1459,13 @@ void partyapp_tick(void) {
     prune_watched_recs();
   }
 
-  /* Deliver pending family message pop-up first, once the user is cleanly on Home / menu (zero collision!) */
-  if (W.hasPendingMenuMsg && !player_open() && !app_overlay && !profpanel_is_open()) {
+  /* Deliver pending family message pop-up first, once the user is cleanly on Home / menu (zero collision!).
+     Messages are marked read ONLY as the user actually views/acknowledges them in party_ui! */
+  if (W.hasPendingMenuMsg && W.pendingMenuN > 0 && !player_open() && !app_overlay && !profpanel_is_open()) {
     W.hasPendingMenuMsg = 0;
     snprintf(W.lastMsgId, sizeof W.lastMsgId, "%s", W.pendingMenuNewestId);
-    persist_last_id("cpLastMsgId", pid, W.pendingMenuNewestId);
-    mark_msg_read_remote(pid, W.pendingMenuMsg.id, 0);
     int showTotal = W.pendingMenuUnread > W.unreadMsgs ? W.pendingMenuUnread : W.unreadMsgs;
-    if (W.unreadMsgs > 0)
-      W.unreadMsgs--;
-    party_ui_show_menu_msg(&W.pendingMenuMsg, showTotal);
+    party_ui_show_menu_msg(W.pendingMenuMsgs, W.pendingMenuN, showTotal, W.pendingMenuNewestId);
   }
 
   /* Deliver pending recommendation welcome pop-up once message pop-up (if any) is closed & recs list is ready */

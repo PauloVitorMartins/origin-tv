@@ -198,6 +198,7 @@ typedef struct {
   double remAt;
   /* the cinematic Home: its billboard (the Top picks in feat[]), the button in focus on it, its picture crossfading */
   int bill, cine, billBtn;
+  int billEngaged; /* CUSTOM_FORK: 0 = showcase auto-rotating carousel on open (NO trailer takeover); 1 = user stepped slides */
   int autoRow; /* Home: the focus is on the first row shown because nothing has moved it yet (it follows that row) */
   int userMoved; /* CUSTOM_FORK: set once the user navigates; background carousel/recs reloads never yank focus back up */
   int combo; /* the combined layout: the cinematic billboard, then the classic hero over the rows */
@@ -510,8 +511,14 @@ int board_near_items(const Item **out, int max) {
 }
 int board_spot_up(void) {
   Board *b = cur();
-  return b && b->featOn && !topNav.active && !(billed(b) && b->bill);
-} /* (a spotlight with no place for a video; the cinematic billboard has one) */
+  if (!b || !b->featOn || topNav.active)
+    return 0;
+  if (!(billed(b) && b->bill))
+    return 1;
+  /* CUSTOM_FORK: Keep the Hero Billboard smoothly auto-rotating in showcase mode when Home opens
+     (no background trailer hijacking the carousel) until the user explicitly steps/selects a slide! */
+  return !b->billEngaged;
+}
 
 /* ---- rows ---- */
 static void prep_free(Row *r) {
@@ -1584,6 +1591,7 @@ void board_hero_changed(void) {
   hero_stale();
 }
 /* the billboard's titles: the chosen catalogue's on Home, else the Top picks (none: no billboard, Home as before) */
+static void hero_soon(Board *b, int ms);
 static void bill_fill(Board *b, int first, int pg) {
   ItemList l = { 0 };
   int cat = !pg && hero_cat_fill(b), n = cat ? 0 : recs_billboard_k(pg, &l);
@@ -1633,10 +1641,18 @@ static void bill_fill(Board *b, int first, int pg) {
     b->featIdx = 0;
   for (int i = 0; i < NFEAT; i++)
     tween_set(&b->dotW[i], i == b->featIdx ? (lay0(b) ? 52 : 34) : (lay0(b) ? 20 : 10));
-  if ((first || !was) && billed(b) && !b->userMoved && !topNav.active && cur() == b && b->rowIdx == 0 &&
+  if ((first || !was) && billed(b) && !b->userMoved && !topNav.active && cur() == b && (b->rowIdx == 0 || b->autoRow) &&
       !(b->n && b->rows[0].col)) {
-    b->featOn = 1; /* Home opens on its billboard only before the user has navigated away */
+    b->featOn = 1; /* Home opens cleanly at the top Hero Billboard (even when Row 0 Continue Watching is hidden!) */
+    b->billEngaged = 0;
+    b->billBtn = 0;
+    b->rowIdx = 0;
+    tween_set(&b->hostY, 0);
+    tween_set(&b->spotY, lay0(b) ? HOME_SPOT_DY : 144);
+    tween_set(&b->spotA, 1);
+    tween_set(&b->topY, ROWS_TOP);
     feat_arm(b);
+    hero_soon(b, 0);
   }
 }
 /* ---- the Anime tab (dtype 4): the rows are planned by core/anime_page.c from AniList and the taste; this is only the
@@ -1918,14 +1934,15 @@ static void board_empty(Board *b) {
   for (int i = 0; i < b->n; i++)
     row_clear(&b->rows[i]);
   b->n = b->rowIdx = 0;
-  b->autoRow = 0;
+  b->autoRow = 1;
   b->userMoved = 0;
   b->gen++;
   b->nfeat = b->featIdx = b->featLoad = b->featOn = b->bill = b->recsFeat = 0;
   b->featGen++;
   b->billBtn = 0;
-  if (b->kind == 1 && b->dtype != 3)
-    b->featOn = 1; /* (as it starts: the tab opens on its spotlight) */
+  b->billEngaged = 0;
+  if ((b->kind == 1 && b->dtype != 3) || (b->kind == 0 && billed(b)))
+    b->featOn = 1; /* (always opens cleanly at the top spotlight / Hero Billboard) */
   b->remAt = 0;
   tween_set(&b->heroA, 0);
   b->heroSet = b->heroShown = 0;
@@ -2032,17 +2049,44 @@ static void logos_ahead(Board *b, int force);
 static int feat_keep(const Item *it) {
   return it->id[0] && (it->background[0] || it->poster[0]);
 }
+/* CUSTOM_FORK: Filter Cinemeta fallback highlights to genuine >= 73% acclaimed titles (IMDb rating in metaLine) */
+static int feat_acclaimed(const Item *it) {
+  if (!feat_keep(it))
+    return 0;
+  const char *p = strstr(it->metaLine, "IMDb");
+  if (!p)
+    return 0;
+  return recs_parse_rating_pct(p) >= RECS_BILL_MIN_APPROVAL;
+}
 static void feat_done(Board *b) {
   if (!b->featGotM || !b->featGotS || b->nfeat)
     return; /* both lists in, once (a cached list answers again when refreshed) */
-  /* Discover: new films and trending series in turn; the Shows / Movies tab: only its own kind, eight of them */
+  /* Discover: acclaimed films and trending series in turn; Shows / Movies tab: only its own kind, eight of them */
   int lim = b->dtype ? NFEAT : 4, mmax = b->dtype == 1 ? 0 : lim, mv[NFEAT], sr[64], nm = 0, ns = 0;
-  for (int i = 0; i < b->featM.n && nm < mmax; i++)
-    if (feat_keep(&b->featM.items[i]))
-      mv[nm++] = i;
-  for (int i = 0; i < b->featS.n && ns < 64; i++)
-    if (feat_keep(&b->featS.items[i]))
-      sr[ns++] = i;
+  for (int pass = 0; pass < 2 && nm < mmax; pass++) {
+    for (int i = 0; i < b->featM.n && nm < mmax; i++) {
+      if (pass == 0 ? !feat_acclaimed(&b->featM.items[i]) : !feat_keep(&b->featM.items[i]))
+        continue;
+      int dup = 0;
+      for (int q = 0; q < nm; q++)
+        if (mv[q] == i)
+          dup = 1;
+      if (!dup)
+        mv[nm++] = i;
+    }
+  }
+  for (int pass = 0; pass < 2 && ns < 64; pass++) {
+    for (int i = 0; i < b->featS.n && ns < 64; i++) {
+      if (pass == 0 ? !feat_acclaimed(&b->featS.items[i]) : !feat_keep(&b->featS.items[i]))
+        continue;
+      int dup = 0;
+      for (int q = 0; q < ns; q++)
+        if (sr[q] == i)
+          dup = 1;
+      if (!dup)
+        sr[ns++] = i;
+    }
+  }
   int srr[64], k = 0;
   for (int i = 4; i < ns; i++)
     srr[k++] = sr[i];
@@ -2065,9 +2109,15 @@ static void feat_done(Board *b) {
   b->recsFeat = 0;
   if (billed(b)) {
     b->bill = 1;
-    if (!b->userMoved && !topNav.active && cur() == b && b->rowIdx == 0 && !(b->n && b->rows[0].col)) {
-      b->featOn = 1; /* the tab opens on its billboard, as Home does (unless the user already moved or is in topNav) */
+    if (!b->userMoved && !topNav.active && cur() == b && (b->rowIdx == 0 || b->autoRow) && !(b->n && b->rows[0].col)) {
+      b->featOn = 1; /* Opens cleanly at the top Hero Billboard (even when Row 0 Continue Watching is hidden!) */
+      b->billEngaged = 0;
       b->billBtn = 0;
+      b->rowIdx = 0;
+      tween_set(&b->hostY, 0);
+      tween_set(&b->spotY, lay0(b) ? HOME_SPOT_DY : 144);
+      tween_set(&b->spotA, 1);
+      tween_set(&b->topY, ROWS_TOP);
     }
   }
   b->featIdx = 0;
@@ -2865,8 +2915,9 @@ static void bill_draw(Board *b) {
     gfx_rrect_h(X, Y, W * 0.66f, H, R, RGBA(8, 9, 13, 224), RGBA(8, 9, 13, 0));
   gfx_rrect_v(X, Y + H * 0.42f, W, H * 0.58f, R, RGBA(8, 9, 13, 0), RGBA(8, 9, 13, 218));
   int f = spotOn(b) && !topNav.active;
+  int btnFoc = f && b->billEngaged; /* CUSTOM_FORK: Showcase carousel rotates freely on open until user interacts! */
   /* Crisp Apple Liquid Glass rim drawn ON TOP of the scrims so all 4 rounded corners stay clean */
-  gfx_ring(X, Y, W, H, R, f ? 2.0f : 1.5f, WHITE_A(f ? 105 : 54));
+  gfx_ring(X, Y, W, H, R, f ? (btnFoc ? 2.1f : 1.6f) : 1.5f, WHITE_A(f ? (btnFoc ? 115 : 82) : 54));
 
   /* the words: eyebrow + Trakt badges, logo (or name), facts, 2-line synopsis, Play / More info */
   float ha = b->heroA.v, x = rtl ? X + W - 64 : X + 64, by = Y + H - 68 - 64;
@@ -2949,11 +3000,11 @@ static void bill_draw(Board *b) {
   }
 #endif
   if (rtl) {
-    bill_btn(x - pw, by, pw, 1, f && b->billBtn == 0, 1);
-    bill_btn(x - pw - 18 - mw, by, mw, 0, f && b->billBtn == 1, 1);
+    bill_btn(x - pw, by, pw, 1, btnFoc && b->billBtn == 0, 1);
+    bill_btn(x - pw - 18 - mw, by, mw, 0, btnFoc && b->billBtn == 1, 1);
   } else {
-    bill_btn(x, by, pw, 1, f && b->billBtn == 0, 1);
-    bill_btn(x + pw + 18, by, mw, 0, f && b->billBtn == 1, 1);
+    bill_btn(x, by, pw, 1, btnFoc && b->billBtn == 0, 1);
+    bill_btn(x + pw + 18, by, mw, 0, btnFoc && b->billBtn == 1, 1);
   }
 
   /* CUSTOM_FORK: Netflix / Apple TV+ segmented indicator bars with live auto-advance fill */
@@ -3305,6 +3356,13 @@ static void board_leave(void) {
 static void enter_home(const void *p) {
   (void)p;
   board_leave();
+  /* CUSTOM_FORK: Returning to Home resets billboard to smooth rotating showcase (no immediate trailer lock) */
+  boards[0].billEngaged = 0;
+  if (!boards[0].built || boards[0].other) {
+    boards[0].userMoved = 0;
+    boards[0].autoRow = 1;
+    boards[0].rowIdx = 0;
+  }
   board_enter_k(&boards[0]);
 }
 int board_is_live(void) {
@@ -3658,7 +3716,11 @@ static int board_key(Board *b, int k) {
 #endif
   if (spotOn(b) && lay0(b)) { /* CUSTOM_FORK: effortless 1-press billboard slide control + Play / More info */
     if (k == K_RIGHT) {
-      if (b->billBtn == 0)
+      if (!b->billEngaged) {
+        b->billEngaged = 1;
+        b->billBtn = 1;
+        feat_go(b, 1);
+      } else if (b->billBtn == 0)
         b->billBtn = 1;
       else
         feat_go(b, 1); /* keeps billBtn=1 so repeated RIGHT flips 1-to-1 through slides cleanly! */
@@ -3666,7 +3728,11 @@ static int board_key(Board *b, int k) {
       return 1;
     }
     if (k == K_LEFT) {
-      if (b->billBtn == 1)
+      if (!b->billEngaged) {
+        b->billEngaged = 1;
+        b->billBtn = 0;
+        feat_go(b, -1);
+      } else if (b->billBtn == 1)
         b->billBtn = 0;
       else
         feat_go(b, -1); /* keeps billBtn=0 so repeated LEFT flips 1-to-1 through slides cleanly! */
@@ -3674,11 +3740,13 @@ static int board_key(Board *b, int k) {
       return 1;
     }
     if (k == K_CH_UP || k == K_FF || k == K_NEXT_EP) {
+      b->billEngaged = 1;
       feat_go(b, 1);
       sound_focus();
       return 1;
     }
     if (k == K_CH_DOWN || k == K_REW || k == K_PREV_EP) {
+      b->billEngaged = 1;
       feat_go(b, -1);
       sound_focus();
       return 1;
@@ -3687,12 +3755,14 @@ static int board_key(Board *b, int k) {
       if (b->n) {
         int n = first_visible_row(b, 0, 1);
         spot_leave(b);
+        b->billEngaged = 0;
         b->rowIdx = n >= 0 ? n : 0;
         hero_soon(b, 150);
       }
       return 1;
     }
     if (k == K_UP) {
+      b->billEngaged = 0;
       topnav_focus();
       return 1;
     }
@@ -3700,7 +3770,8 @@ static int board_key(Board *b, int k) {
       const Item *it = focused_of(b);
       if (!it)
         return 1;
-      if (b->billBtn == 1) {
+      /* In showcase mode (!billEngaged) or More Info (billBtn==1), always open Details cleanly! */
+      if (!b->billEngaged || b->billBtn == 1) {
         app_open_item(it);
         return 1;
       }
@@ -3804,6 +3875,7 @@ static int board_key(Board *b, int k) {
       hero_soon(b, 150);
     } else if (spotk(b) && b->nfeat) {
       b->featOn = 1;
+      b->billEngaged = 0;
       b->billBtn = 0;
       hero_soon(b, 150);
       feat_arm(b);
@@ -3823,6 +3895,7 @@ static int board_key(Board *b, int k) {
       int n = first_visible_row(b, 0, 1);
       b->rowIdx = n >= 0 ? n : 0;
       b->featOn = 1;
+      b->billEngaged = 0;
       b->billBtn = 0;
       hero_soon(b, 150);
       feat_arm(b);

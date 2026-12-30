@@ -4,6 +4,7 @@
    3. 3-tier Trakt rating cascade math (Show -> Season avg -> Episode avg)
 */
 #include "core/best.h"
+#include "core/recs_core.h"
 #include "core/stremio.h"
 #include "core/subsync.h"
 #include "core/subtrans.h"
@@ -423,11 +424,51 @@ static void run_subtrans_tests(void) {
   check("subtrans parser: malformed JSON returns 0 safely", subtrans_parse_response("{bad", 2, badOuts) == 0);
 }
 
+/* ---- 5) Highlight Approval Priority & Scale Normalizer tests (IMDb -> RT -> TMDB -> Trakt, >= 73%) ---- */
+static void run_approval_tests(void) {
+  const char *src = NULL;
+  /* Priority 1: IMDb overrides RT/TMDB/Trakt */
+  RecApproval a1 = { .imdb = 7.4f, .rt = 45.0f, .tmdb = 6.0f, .trakt = 5.5f };
+  check("approval: IMDb 7.4 wins priority over RT/TMDB/Trakt -> 74% (>=73% PASS)",
+        fabsf(recs_approval_pct(&a1, &src) - 74.0f) < 0.05f && !strcmp(src, "IMDb") && recs_approval_ok(&a1));
+
+  RecApproval a1b = { .imdb = 7.2f, .rt = 92.0f, .tmdb = 8.5f, .trakt = 8.8f };
+  check("approval: IMDb 7.2 wins priority and rejects (<73% FAIL) even if RT=92%",
+        fabsf(recs_approval_pct(&a1b, &src) - 72.0f) < 0.05f && !strcmp(src, "IMDb") && !recs_approval_ok(&a1b));
+
+  /* Priority 2: Rotten Tomatoes used when IMDb missing */
+  RecApproval a2 = { .imdb = 0.0f, .rt = 84.0f, .tmdb = 6.5f, .trakt = 6.0f };
+  check("approval: RT 84% fallback when IMDb missing -> 84% (PASS)",
+        fabsf(recs_approval_pct(&a2, &src) - 84.0f) < 0.05f && !strcmp(src, "RT") && recs_approval_ok(&a2));
+
+  /* Priority 3: TMDB used when IMDb & RT missing */
+  RecApproval a3 = { .imdb = 0.0f, .rt = 0.0f, .tmdb = 7.3f, .trakt = 5.0f };
+  check("approval: TMDB 7.3 exact threshold -> 73.0% (PASS)",
+        fabsf(recs_approval_pct(&a3, &src) - 73.0f) < 0.05f && !strcmp(src, "TMDB") && recs_approval_ok(&a3));
+
+  /* Priority 4: Trakt used when IMDb, RT & TMDB all missing */
+  RecApproval a4 = { .imdb = 0.0f, .rt = 0.0f, .tmdb = 0.0f, .trakt = 7.8f };
+  check("approval: Trakt 7.8 final fallback -> 78% (PASS)",
+        fabsf(recs_approval_pct(&a4, &src) - 78.0f) < 0.05f && !strcmp(src, "Trakt") && recs_approval_ok(&a4));
+
+  /* All missing -> 0% FAIL */
+  RecApproval a0 = { 0 };
+  check("approval: no scores -> 0% (FAIL)", recs_approval_pct(&a0, &src) == 0.0f && !recs_approval_ok(&a0));
+
+  /* Multi-scale string parser (1..5 stars, 0..10, 0..100%) */
+  check("approval parse: 'IMDb 7.8' -> 78%", fabsf(recs_parse_rating_pct("IMDb 7.8") - 78.0f) < 0.05f);
+  check("approval parse: '85%' -> 85%", fabsf(recs_parse_rating_pct("85%") - 85.0f) < 0.05f);
+  check("approval parse: '3.7/5' -> 74%", fabsf(recs_parse_rating_pct("3.7/5") - 74.0f) < 0.05f);
+  check("approval parse: '72/100' -> 72% (<73%)", fabsf(recs_parse_rating_pct("72/100") - 72.0f) < 0.05f);
+  check("approval scale: 4.0 of 5 stars -> 80%", fabsf(recs_score_to_pct(4.0f, 5.0f) - 80.0f) < 0.05f);
+}
+
 int main(void) {
   run_history_grouping_tests();
   run_autoplay_tests();
   run_audio_vad_tests();
   run_subtrans_tests();
+  run_approval_tests();
   printf("cinepaulo_test: %d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;
 }

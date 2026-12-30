@@ -2832,13 +2832,13 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         profileId: number; name: string; state: string; title: string; ep: string; updatedAt: number;
       }> = {};
       // Single batched D1 SELECT for all 4 inbox keys (cuts D1 read queries by 75%!)
-      const inboxMap = await storeGetMany(env, [
+      const inboxObj = await storeGetBatch(env, [
         "family_presence",
         `wp_invite:${pid}`,
         `recs_inbox:${pid}`,
         `msg_box:${pid}`,
       ]);
-      const presRaw = inboxMap.get("family_presence") ?? null;
+      const presRaw = inboxObj["family_presence"] ?? null;
       if (presRaw) {
         try {
           presenceMap = JSON.parse(presRaw) as typeof presenceMap;
@@ -2882,7 +2882,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       }
 
       let invite: Record<string, unknown> | null = null;
-      const invRaw = inboxMap.get(`wp_invite:${pid}`) ?? null;
+      const invRaw = inboxObj[`wp_invite:${pid}`] ?? null;
       if (invRaw) {
         try {
           const inv = JSON.parse(invRaw) as { code?: string; fromName?: string; fromAvatar?: string; fromProfileId?: number; atMs?: number };
@@ -2917,7 +2917,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       let unseenRecs = 0;
       let recsVersion = 0;
       let latestRec: Record<string, unknown> | null = null;
-      const recsRaw = inboxMap.get(`recs_inbox:${pid}`) ?? null;
+      const unseenRecList: Array<Record<string, unknown>> = [];
+      const recsRaw = inboxObj[`recs_inbox:${pid}`] ?? null;
       if (recsRaw) {
         try {
           const parsed = JSON.parse(recsRaw) as { version?: number; items?: Array<Record<string, unknown>> };
@@ -2927,6 +2928,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
               if (!r.seen) {
                 unseenRecs++;
                 if (!latestRec) latestRec = r;
+                if (unseenRecList.length < 16) unseenRecList.push(r);
               }
             }
           }
@@ -2939,7 +2941,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       let msgBoxVersion = 0;
       let newestMsgId = "";
       let latestUnreadMsg: Record<string, unknown> | null = null;
-      const boxRaw = inboxMap.get(`msg_box:${pid}`) ?? null;
+      const unreadMessages: Array<Record<string, unknown>> = [];
+      const boxRaw = inboxObj[`msg_box:${pid}`] ?? null;
       if (boxRaw) {
         try {
           const parsed = JSON.parse(boxRaw) as { version?: number; items?: Array<Record<string, unknown>> };
@@ -2952,6 +2955,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
               if (!m.read) {
                 unreadMsgCount++;
                 if (!latestUnreadMsg) latestUnreadMsg = m;
+                if (unreadMessages.length < 16) unreadMessages.push(m);
               }
             }
           }
@@ -2963,11 +2967,14 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       return jsonResponse({
         ok: true,
         serverNowMs: nowMs,
+        serverNowSec: nowSec,
         invite,
         unseenRecs,
         recsVersion,
         latestRec,
+        unseenRecList,
         message: latestUnreadMsg,
+        unreadMessages,
         newestMsgId,
         unreadMsgCount,
         msgBoxVersion,
@@ -3024,7 +3031,10 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       const pid = msgAckMatch[1];
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const ackId = String(body.id || "");
-      const markAll = body.all === true || !ackId;
+      const ackIds = Array.isArray(body.ids) && body.ids.length > 0
+        ? new Set(body.ids.map((x) => String(x)))
+        : null;
+      const markAll = body.all === true || (!ackId && !ackIds);
       const raw = await storeGet(env, `msg_box:${pid}`);
       if (raw) {
         try {
@@ -3032,7 +3042,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           if (Array.isArray(p.items)) {
             let changed = false;
             for (const m of p.items) {
-              if (!m.read && (markAll || m.id === ackId)) {
+              if (!m.read && (markAll || (ackId && m.id === ackId) || (ackIds && m.id && ackIds.has(String(m.id))))) {
                 m.read = true;
                 changed = true;
               }

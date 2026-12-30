@@ -93,10 +93,13 @@ static struct {
   int recListIdx;
   int recListScroll;
 
-  /* PU_MSG_POPUP */
-  FamilyMessage incomingMsg;
+  /* PU_MSG_POPUP (Apple tvOS multi-message cycling: OK / Next / View all / Reply) */
+  FamilyMessage msgAlerts[16];
+  unsigned char msgViewed[16];
+  int msgAlertN;
+  int msgAlertIdx;
   int msgUnreadTotal;
-  float msgTimer;
+  char msgNewestId[64];
 
   /* PU_MSG_HUB (Unread received messages inbox — auto-clears messages as you view/pass over them!) */
   FamilyMessage hubMsgs[24];
@@ -357,18 +360,47 @@ static void h_reclist_act(int i, int b) {
   }
 }
 
+static void msgpop_commit_viewed(void) {
+  const char *vids[16];
+  int nv = 0;
+  for (int k = 0; k < U.msgAlertN && k < 16; k++)
+    if (U.msgViewed[k] && U.msgAlerts[k].id[0])
+      vids[nv++] = U.msgAlerts[k].id;
+  partyapp_mark_msgs_read_ids(vids, nv, U.msgNewestId);
+}
+
+static int msgpop_btn_count(void) {
+  int hasNext = U.msgAlertN > 1;
+  int hasAll = U.msgUnreadTotal > 1;
+  return 2 + (hasNext ? 1 : 0) + (hasAll ? 1 : 0); /* OK, [Next], [View all], Reply */
+}
+
 static void h_msgpop_foc(int i, int b) { (void)b; U.idx = i; }
 static void h_msgpop_act(int i, int b) {
   (void)b;
-  int replyPid = U.incomingMsg.fromProfileId;
-  int hasMore = U.msgUnreadTotal > 1;
+  int hasNext = U.msgAlertN > 1;
+  int hasAll = U.msgUnreadTotal > 1;
+  int idxNext = hasNext ? 1 : -1;
+  int idxAll = hasAll ? (hasNext ? 2 : 1) : -1;
+  int idxReply = msgpop_btn_count() - 1;
+  int curIdx = U.msgAlertIdx < U.msgAlertN ? U.msgAlertIdx : 0;
+  int replyPid = U.msgAlertN > 0 ? U.msgAlerts[curIdx].fromProfileId : 0;
+
+  if (i == idxNext) {
+    U.msgAlertIdx = (U.msgAlertIdx + 1) % U.msgAlertN;
+    if (U.msgAlertIdx >= 0 && U.msgAlertIdx < 16)
+      U.msgViewed[U.msgAlertIdx] = 1;
+    U.fxClock = 0.0f;
+    sound_focus();
+    return;
+  }
+  msgpop_commit_viewed();
   close_ui();
   sound_play(SND_TOGGLE);
-  if (hasMore && i == 1) {
+  if (i == idxAll) {
     party_ui_show_msg_hub();
-  } else if ((hasMore && i == 2) || (!hasMore && i == 1)) {
-    if (replyPid > 0)
-      party_ui_show_send_msg(replyPid);
+  } else if (i == idxReply && replyPid > 0) {
+    party_ui_show_send_msg(replyPid);
   }
 }
 
@@ -714,7 +746,7 @@ static int ui_key(int k) {
     return 1;
   }
   if (U.mode == PU_MSG_POPUP) {
-    int nBtn = U.msgUnreadTotal > 1 ? 3 : 2;
+    int nBtn = msgpop_btn_count();
     if (k == K_LEFT && U.idx > 0) {
       U.idx--;
       sound_focus();
@@ -852,16 +884,35 @@ static void ui_tick(float dt) {
     dt = 0.1f;
   U.fxClock += dt;
   tween_tick(&U.openA, dt);
-  if (U.mode == PU_MSG_POPUP) {
-    U.msgTimer -= dt;
-    if (U.msgTimer <= 0.0f)
-      close_ui();
-  }
   if (U.mode == PU_CODE && osk_system() && nkb_lost()) {
     if (U.codeBuf[0])
       submit_code();
     else
       close_ui();
+  }
+}
+
+static void fmt_ago_str(long long nowSec, long long createdSec, char *out, size_t cap) {
+  out[0] = 0;
+  if (nowSec <= 0 || createdSec <= 0)
+    return;
+  long long d = nowSec - createdSec;
+  if (d < 0)
+    d = 0;
+  if (d < 60)
+    snprintf(out, cap, "%s", T("just now"));
+  else if (d < 3600) {
+    char nb[12];
+    snprintf(nb, sizeof nb, "%lld", d / 60);
+    snprintf(out, cap, "%s", T1("{n}m ago", "n", nb));
+  } else if (d < 86400) {
+    char nb[12];
+    snprintf(nb, sizeof nb, "%lld", d / 3600);
+    snprintf(out, cap, "%s", T1("{n}h ago", "n", nb));
+  } else {
+    char nb[12];
+    snprintf(nb, sizeof nb, "%lld", d / 86400);
+    snprintf(out, cap, "%s", T1("{n}d ago", "n", nb));
   }
 }
 
@@ -986,8 +1037,10 @@ static void ui_draw(void) {
     hit_shield(0, 0, SB_W, SB_H);
     gfx_opacity_push(a);
     gfx_scale_push(sc, sc, SB_W * 0.5f, SB_H * 0.5f);
-    gfx_shadow(mx, my + 20.0f, mw, mh, 28.0f, 68.0f, BLACK_A(215));
-    lglass_shell(mx, my, mw, mh, 28.0f, RGBA(14, 15, 22, 246), 1.0f);
+    gfx_shadow(mx, my + 24.0f, mw, mh, 30.0f, 74.0f, BLACK_A(225));
+    lglass_shell(mx, my, mw, mh, 30.0f, RGBA(14, 15, 22, 246), 1.0f);
+    lglass_light(0.24f + 0.08f * sinf(U.fxClock * 0.9f));
+    lglass_rim(mx, my, mw, mh, 30.0f, 0.06f, 0.48f, 1);
 
     float avD = 72.0f;
     draw_circle_avatar(U.inv.fromAvatar, U.inv.fromName, 0x3A78E0, mx + 34.0f, my + 34.0f, avD);
@@ -1140,40 +1193,45 @@ static void ui_draw(void) {
   }
 
   if (U.mode == PU_REC_ALERT) {
-    /* Welcome Recommendation Pop-up with Next cycling + View All list; floating hearts ONLY for "Para ver juntos" */
+    /* Apple tvOS Liquid Glass Recommendation Welcome Card with Next cycling + View All list;
+       silky floating rose hearts ONLY for "Para ver juntos" */
     const FamilyRec *cur = &U.recAlerts[U.recAlertIdx < U.recAlertN ? U.recAlertIdx : 0];
     int isTogether = !strcasecmp(cur->tag, "Para ver juntos") || !strcasecmp(cur->tag, "Watch together");
     int isSeries = !strcmp(cur->type, "series");
-    float mw = 860.0f, mh = 376.0f;
+    float mw = 880.0f, mh = 392.0f;
     float mx = (SB_W - mw) * 0.5f, my = (SB_H - mh) * 0.5f;
-    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(182.0f * a)));
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(188.0f * a)));
     hit_shield(0, 0, SB_W, SB_H);
     gfx_opacity_push(a);
+    /* Soft cinematic ambient bloom behind the glass card */
+    float auraR = mw * 0.62f;
+    gfx_alpha_tex(gfx_radial_tex(), SB_W * 0.5f - auraR, SB_H * 0.5f - auraR * 0.72f, auraR * 2.0f, auraR * 1.44f,
+                  isTogether ? RGBA(244, 63, 94, (int)(56.0f * a)) : RGBA(96, 165, 250, (int)(40.0f * a)));
     if (isTogether && !app_motion_reduced())
       draw_fx_particles("love", mx, my, mw, mh, U.fxClock, a, 0);
     gfx_scale_push(sc, sc, SB_W * 0.5f, SB_H * 0.5f);
-    gfx_shadow(mx, my + 24.0f, mw, mh, 28.0f, 74.0f, isTogether ? RGBA(90, 12, 34, 210) : BLACK_A(220));
-    lglass_shell(mx, my, mw, mh, 28.0f, isTogether ? RGBA(24, 12, 20, 248) : RGBA(14, 15, 22, 248), 1.0f);
-    if (isTogether)
-      gfx_ring(mx, my, mw, mh, 28.0f, 1.8f, RGBA(251, 113, 133, 150));
+    gfx_shadow(mx, my + 26.0f, mw, mh, 32.0f, 82.0f, isTogether ? RGBA(84, 10, 32, 215) : BLACK_A(225));
+    lglass_shell(mx, my, mw, mh, 32.0f, isTogether ? RGBA(22, 12, 19, 248) : RGBA(13, 15, 22, 248), 1.0f);
+    lglass_light(0.24f + 0.09f * sinf(U.fxClock * 0.85f));
+    lglass_rim(mx, my, mw, mh, 32.0f, 0.07f, 0.52f, 1);
+    gfx_ring(mx, my, mw, mh, 32.0f, 1.5f, isTogether ? RGBA(251, 113, 133, 135) : WHITE_A(56));
 
-    /* Poster on left */
-    float pw = 178.0f, ph = 268.0f, px = mx + 34.0f, py = my + (mh - ph) * 0.5f;
-    gfx_shadow(px, py + 12.0f, pw, ph, 16.0f, 36.0f, BLACK_A(185));
-    GLuint ptex = cur->poster[0] ? img_get_shaped(cur->poster, (int)pw, (int)ph, 16.0f, 0) : 0;
+    /* Floating poster on left with crisp specular edge */
+    float pw = 186.0f, ph = 278.0f, px = mx + 38.0f, py = my + (mh - ph) * 0.5f;
+    gfx_shadow(px, py + 14.0f, pw, ph, 18.0f, 40.0f, BLACK_A(195));
+    GLuint ptex = cur->poster[0] ? img_get_shaped(cur->poster, (int)pw, (int)ph, 18.0f, 0) : 0;
     if (ptex) {
       gfx_image(ptex, px, py, pw, ph, 0, WHITE_A(255), 0, 0, 1, 1);
     } else {
-      gfx_rrect(px, py, pw, ph, 16.0f, RGB(24, 26, 36));
+      gfx_rrect(px, py, pw, ph, 18.0f, RGB(24, 26, 36));
       text_draw(cur->title, px + pw * 0.5f, py + ph * 0.44f, 18, 700, WHITE_A(210), 0, pw - 20.0f, ALIGN_CENTER);
     }
-    gfx_ring(px, py, pw, ph, 16.0f, 1.0f, WHITE_A(38));
+    gfx_ring(px, py, pw, ph, 18.0f, 1.2f, WHITE_A(48));
 
     /* Content on right */
-    float tx = px + pw + 30.0f, tw = mw - (tx - mx) - 34.0f;
-    /* Sender mini avatar + New recommendations counter badge + page indicator (1 / N) */
-    draw_circle_avatar(cur->fromAvatar, cur->fromName, 0xE11D48, tx, my + 32.0f, 44.0f);
-    gfx_ring(tx, my + 32.0f, 44.0f, 44.0f, 22.0f, 1.4f, isTogether ? RGBA(251, 113, 133, 180) : WHITE_A(70));
+    float tx = px + pw + 34.0f, tw = mw - (tx - mx) - 38.0f;
+    draw_circle_avatar(cur->fromAvatar, cur->fromName, 0xE11D48, tx, my + 36.0f, 46.0f);
+    gfx_ring(tx, my + 36.0f, 46.0f, 46.0f, 23.0f, 1.5f, isTogether ? RGBA(251, 113, 133, 175) : WHITE_A(78));
     char cntTxt[80];
     if (U.recAlertN > 1) {
       char nb[12];
@@ -1183,15 +1241,15 @@ static void ui_draw(void) {
     } else {
       snprintf(cntTxt, sizeof cntTxt, "%s", T("New recommendation"));
     }
-    float bdgW = text_width(cntTxt, 14, 700, 0.4f) + 26.0f;
-    if (bdgW > tw - 56.0f)
-      bdgW = tw - 56.0f;
-    gfx_rrect(tx + 56.0f, my + 38.0f, bdgW, 30.0f, 15.0f,
-              isTogether ? RGBA(244, 63, 94, 64) : RGBA(255, 255, 255, 24));
-    gfx_ring(tx + 56.0f, my + 38.0f, bdgW, 30.0f, 15.0f, 1.0f,
-             isTogether ? RGBA(251, 113, 133, 140) : WHITE_A(48));
-    text_draw(cntTxt, tx + 56.0f + bdgW * 0.5f, my + 38.0f + (30.0f - text_line_height(14)) * 0.5f, 14, 700,
-              isTogether ? RGB(255, 198, 214) : WHITE_A(235), 0.4f, bdgW - 10.0f, ALIGN_CENTER);
+    float bdgW = text_width(cntTxt, 14, 700, 0.4f) + 28.0f;
+    if (bdgW > tw - 60.0f)
+      bdgW = tw - 60.0f;
+    gfx_rrect(tx + 58.0f, my + 43.0f, bdgW, 32.0f, 16.0f,
+              isTogether ? RGBA(244, 63, 94, 52) : RGBA(255, 255, 255, 18));
+    gfx_ring(tx + 58.0f, my + 43.0f, bdgW, 32.0f, 16.0f, 1.0f,
+             isTogether ? RGBA(251, 113, 133, 130) : WHITE_A(44));
+    text_draw(cntTxt, tx + 58.0f + bdgW * 0.5f, my + 43.0f + (32.0f - text_line_height(14)) * 0.5f, 14, 700,
+              isTogether ? RGB(255, 206, 220) : WHITE_A(232), 0.4f, bdgW - 12.0f, ALIGN_CENTER);
 
     /* Personalized headline */
     char headline[220];
@@ -1205,30 +1263,33 @@ static void ui_draw(void) {
                T1(isSeries ? "{name} recommended a series for you" : "{name} recommended a movie for you", "name",
                   cur->fromName));
     }
-    text_draw_wrapped(headline, tx, my + 90.0f, tw, 2, 24, 700, WHITE_A(252), 0, ALIGN_LEFT, 0);
+    text_draw_wrapped(headline, tx, my + 98.0f, tw, 2, 24, 700, WHITE_A(252), -0.2f, ALIGN_LEFT, 32.0f);
 
     /* Title + tag pill */
-    text_draw(cur->title, tx, my + 168.0f, 22, 700, isTogether ? RGB(255, 206, 220) : RGB(156, 206, 255), -0.2f, tw,
+    text_draw(cur->title, tx, my + 178.0f, 23, 700, isTogether ? RGB(255, 212, 224) : RGB(164, 212, 255), -0.2f, tw,
               ALIGN_LEFT);
     if (cur->tag[0]) {
       char tg[64];
       snprintf(tg, sizeof tg, "%s%s", isTogether ? "\xe2\x99\xa5  " : "", T(cur->tag));
-      float tgw = text_width(tg, 15, 700, 0) + 24.0f;
-      gfx_rrect(tx, my + 206.0f, tgw, 28.0f, 14.0f, isTogether ? RGBA(244, 63, 94, 80) : WHITE_A(22));
-      text_draw(tg, tx + tgw * 0.5f, my + 206.0f + (28.0f - text_line_height(15)) * 0.5f, 15, 700,
-                isTogether ? RGB(255, 220, 230) : WHITE_A(220), 0, tgw - 10.0f, ALIGN_CENTER);
+      float tgw = text_width(tg, 15, 700, 0) + 26.0f;
+      gfx_rrect(tx, my + 218.0f, tgw, 30.0f, 15.0f, isTogether ? RGBA(244, 63, 94, 72) : WHITE_A(20));
+      gfx_ring(tx, my + 218.0f, tgw, 30.0f, 15.0f, 1.0f, isTogether ? RGBA(251, 113, 133, 120) : WHITE_A(36));
+      text_draw(tg, tx + tgw * 0.5f, my + 218.0f + (30.0f - text_line_height(15)) * 0.5f, 15, 700,
+                isTogether ? RGB(255, 224, 234) : WHITE_A(225), 0, tgw - 10.0f, ALIGN_CENTER);
     }
 
-    /* Action Buttons: OK, Next (when >1), View all */
+    /* Action Buttons: OK, Next (when >1), View all — Apple elevated focus pills */
     int nBtn = U.recAlertN > 1 ? 3 : 2;
-    float gap = 12.0f;
-    float bw = (tw - gap * (nBtn - 1)) / (float)nBtn, bh = 52.0f, by = my + mh - 34.0f - bh;
+    float gap = 14.0f;
+    float bw = (tw - gap * (nBtn - 1)) / (float)nBtn, bh = 54.0f, by = my + mh - 36.0f - bh;
     for (int i = 0; i < nBtn; i++) {
       float bx = tx + i * (bw + gap);
       int f = (U.idx == i);
-      gfx_rrect(bx, by, bw, bh, 16.0f, f ? WHITE_A(248) : WHITE_A(18));
+      if (f)
+        gfx_shadow(bx, by + 6.0f, bw, bh, 18.0f, 22.0f, WHITE_A(46));
+      gfx_rrect(bx, by, bw, bh, 18.0f, f ? WHITE_A(250) : WHITE_A(16));
       if (!f)
-        gfx_ring(bx, by, bw, bh, 16.0f, 1.0f, isTogether ? RGBA(251, 113, 133, 72) : WHITE_A(34));
+        gfx_ring(bx, by, bw, bh, 18.0f, 1.0f, isTogether ? RGBA(251, 113, 133, 64) : WHITE_A(34));
       const char *lb = i == 0 ? T("OK") : (nBtn == 3 && i == 1) ? T("Next rec") : T("View all");
       text_draw(lb, bx + bw * 0.5f, by + (bh - text_line_height(18)) * 0.5f, 18, 700,
                 f ? RGB(10, 11, 16) : WHITE_A(235), 0, bw - 14.0f, ALIGN_CENTER);
@@ -1314,58 +1375,98 @@ static void ui_draw(void) {
   }
 
   if (U.mode == PU_MSG_POPUP) {
-    /* Menu Pop-up for incoming Quick Family Message with themed 60fps effects */
-    int isLove = !strcmp(U.incomingMsg.effect, "love");
-    int isMovie = !strcmp(U.incomingMsg.effect, "movie");
-    int isNudge = !strcmp(U.incomingMsg.effect, "nudge");
-    float mw = 680.0f, mh = 296.0f;
+    /* Apple tvOS Liquid Glass Quick Family Message Card with multi-message Next cycling + subtle mood atmosphere */
+    const FamilyMessage *cm = &U.msgAlerts[U.msgAlertIdx < U.msgAlertN ? U.msgAlertIdx : 0];
+    int isLove = !strcmp(cm->effect, "love");
+    int isMovie = !strcmp(cm->effect, "movie");
+    int isNudge = !strcmp(cm->effect, "nudge");
+    float mw = 768.0f, mh = 352.0f;
     float mx = (SB_W - mw) * 0.5f, my = (SB_H - mh) * 0.5f;
-    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(168.0f * a)));
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(180.0f * a)));
     hit_shield(0, 0, SB_W, SB_H);
     gfx_opacity_push(a);
-    if (!app_motion_reduced())
-      draw_fx_particles(U.incomingMsg.effect, mx, my, mw, mh, U.fxClock, a, 0);
-    gfx_scale_push(sc, sc, SB_W * 0.5f, SB_H * 0.5f);
-    gfx_shadow(mx, my + 22.0f, mw, mh, 28.0f, 68.0f, BLACK_A(215));
-    uint32_t bg = isLove    ? RGBA(26, 12, 20, 248)
+
+    uint32_t bg = isLove    ? RGBA(24, 12, 20, 248)
                   : isMovie ? RGBA(22, 18, 12, 248)
-                  : isNudge ? RGBA(12, 20, 30, 248)
-                            : RGBA(16, 16, 24, 248);
-    uint32_t accent = isLove    ? RGBA(251, 113, 133, 175)
-                      : isMovie ? RGBA(250, 204, 21, 165)
-                      : isNudge ? RGBA(96, 185, 255, 175)
-                                : RGBA(253, 186, 116, 155);
-    lglass_shell(mx, my, mw, mh, 28.0f, bg, 1.0f);
-    gfx_ring(mx, my, mw, mh, 28.0f, 1.8f, accent);
+                  : isNudge ? RGBA(12, 19, 29, 248)
+                            : RGBA(15, 16, 24, 248);
+    uint32_t accent = isLove    ? RGBA(251, 113, 133, 180)
+                      : isMovie ? RGBA(250, 204, 21, 170)
+                      : isNudge ? RGBA(96, 185, 255, 180)
+                                : RGBA(253, 186, 116, 165);
+    uint32_t auraCol = isLove    ? RGBA(244, 63, 94, (int)(56.0f * a))
+                       : isMovie ? RGBA(250, 204, 21, (int)(44.0f * a))
+                       : isNudge ? RGBA(56, 189, 248, (int)(46.0f * a))
+                                 : RGBA(251, 146, 60, (int)(40.0f * a));
+    float auraR = mw * 0.64f;
+    gfx_alpha_tex(gfx_radial_tex(), SB_W * 0.5f - auraR, SB_H * 0.5f - auraR * 0.72f, auraR * 2.0f, auraR * 1.44f,
+                  auraCol);
+    if (!app_motion_reduced())
+      draw_fx_particles(cm->effect, mx, my, mw, mh, U.fxClock, a, 0);
 
-    float avD = 76.0f;
-    draw_circle_avatar(U.incomingMsg.fromAvatar, U.incomingMsg.fromName, 0x3A78E0, mx + 34.0f, my + 34.0f, avD);
-    gfx_ring(mx + 34.0f, my + 34.0f, avD, avD, avD * 0.5f, 1.8f, accent);
+    gfx_scale_push(sc, sc, SB_W * 0.5f, SB_H * 0.5f);
+    gfx_shadow(mx, my + 26.0f, mw, mh, 32.0f, 82.0f, BLACK_A(225));
+    lglass_shell(mx, my, mw, mh, 32.0f, bg, 1.0f);
+    lglass_light(0.24f + 0.09f * sinf(U.fxClock * 0.9f));
+    lglass_rim(mx, my, mw, mh, 32.0f, 0.07f, 0.54f, 1);
+    gfx_ring(mx, my, mw, mh, 32.0f, 1.5f, accent);
 
-    float tx = mx + 34.0f + avD + 22.0f, tw = mw - (tx - mx) - 34.0f;
-    text_draw(T("FAMILY MESSAGE"), tx, my + 32.0f, 13, 700, accent, 1.6f, tw, ALIGN_LEFT);
-    text_draw(U.incomingMsg.fromName, tx, my + 54.0f, 24, 700, WHITE_A(250), -0.3f, tw, ALIGN_LEFT);
-    if (U.msgUnreadTotal > 1) {
-      char nb[12], moreTxt[80];
-      snprintf(nb, sizeof nb, "%d", U.msgUnreadTotal - 1);
-      snprintf(moreTxt, sizeof moreTxt, "%s", T1("+{n} more unread messages", "n", nb));
-      text_draw(moreTxt, tx, my + 86.0f, 15, 600, WHITE_A(168), 0.2f, tw, ALIGN_LEFT);
+    /* Header: circular avatar + mood eyebrow pill + sender name + relative timestamp */
+    float avD = 72.0f, avX = mx + 38.0f, avY = my + 34.0f;
+    gfx_shadow(avX, avY + 6.0f, avD, avD, avD * 0.5f, 22.0f, BLACK_A(160));
+    draw_circle_avatar(cm->fromAvatar, cm->fromName, 0x3A78E0, avX, avY, avD);
+    gfx_ring(avX, avY, avD, avD, avD * 0.5f, 1.8f, accent);
+
+    float tx = avX + avD + 22.0f, tw = mw - (tx - mx) - 38.0f;
+    char eyeTxt[80];
+    if (U.msgAlertN > 1) {
+      snprintf(eyeTxt, sizeof eyeTxt, "%s  \xc2\xb7  %d / %d", T("FAMILY MESSAGE"), U.msgAlertIdx + 1, U.msgAlertN);
+    } else {
+      snprintf(eyeTxt, sizeof eyeTxt, "%s", T("FAMILY MESSAGE"));
     }
-    text_draw_wrapped(U.incomingMsg.text, mx + 34.0f, my + 130.0f, mw - 68.0f, 2, 28, 700, WHITE_A(255), -0.3f,
-                      ALIGN_LEFT, 0);
+    float ew = text_width(eyeTxt, 12, 700, 1.0f) + 22.0f;
+    gfx_rrect(tx, avY + 2.0f, ew, 26.0f, 13.0f, (accent & 0x00FFFFFFu) | (38u << 24));
+    gfx_ring(tx, avY + 2.0f, ew, 26.0f, 13.0f, 1.0f, (accent & 0x00FFFFFFu) | (115u << 24));
+    text_draw(eyeTxt, tx + ew * 0.5f, avY + 2.0f + (26.0f - text_line_height(12)) * 0.5f, 12, 700,
+              (accent & 0x00FFFFFFu) | (245u << 24), 1.0f, ew - 8.0f, ALIGN_CENTER);
 
-    int nBtn = U.msgUnreadTotal > 1 ? 3 : 2;
-    float gap = 14.0f;
-    float bw = (mw - 68.0f - gap * (nBtn - 1)) / (float)nBtn, bh = 54.0f, by = my + mh - 32.0f - bh;
+    char ago[32];
+    fmt_ago_str(partyapp_server_now_sec(), cm->createdAt, ago, sizeof ago);
+    if (ago[0])
+      text_draw(ago, mx + mw - 38.0f, avY + 6.0f, 15, 500, WHITE_A(138), 0, 160.0f, ALIGN_RIGHT);
+
+    text_draw(cm->fromName, tx, avY + 36.0f, 26, 700, WHITE_A(252), -0.3f, tw, ALIGN_LEFT);
+
+    /* Crisp Apple hairline divider */
+    gfx_rect(mx + 38.0f, avY + avD + 20.0f, mw - 76.0f, 1.0f, WHITE_A(22));
+
+    /* Airy message quote body */
+    text_draw_wrapped(cm->text, mx + 38.0f, avY + avD + 40.0f, mw - 76.0f, 2, 29, 700, WHITE_A(255), -0.3f,
+                      ALIGN_LEFT, 38.0f);
+
+    /* Action Bar: OK, [Next], [View all], Reply */
+    int hasNext = U.msgAlertN > 1;
+    int hasAll = U.msgUnreadTotal > 1;
+    int nBtn = msgpop_btn_count();
+    float gap = 12.0f;
+    float bw = (mw - 76.0f - gap * (nBtn - 1)) / (float)nBtn, bh = 54.0f, by = my + mh - 36.0f - bh;
     for (int i = 0; i < nBtn; i++) {
-      float bx = mx + 34.0f + i * (bw + gap);
+      float bx = mx + 38.0f + i * (bw + gap);
       int f = (U.idx == i);
-      gfx_rrect(bx, by, bw, bh, 16.0f, f ? WHITE_A(248) : WHITE_A(18));
+      if (f)
+        gfx_shadow(bx, by + 6.0f, bw, bh, 18.0f, 22.0f, WHITE_A(46));
+      gfx_rrect(bx, by, bw, bh, 18.0f, f ? WHITE_A(250) : WHITE_A(16));
       if (!f)
-        gfx_ring(bx, by, bw, bh, 16.0f, 1.0f, WHITE_A(36));
-      const char *lb = i == 0 ? T("OK") : (nBtn == 3 && i == 1) ? T("View all") : T("Reply");
-      text_draw(lb, bx + bw * 0.5f, by + (bh - text_line_height(19)) * 0.5f, 19, 700,
-                f ? RGB(10, 11, 16) : WHITE_A(235), 0, bw - 16.0f, ALIGN_CENTER);
+        gfx_ring(bx, by, bw, bh, 18.0f, 1.0f, WHITE_A(36));
+      const char *lb = T("Reply");
+      if (i == 0)
+        lb = T("OK");
+      else if (hasNext && i == 1)
+        lb = T("Next rec");
+      else if (hasAll && i == (hasNext ? 2 : 1))
+        lb = T("View all");
+      text_draw(lb, bx + bw * 0.5f, by + (bh - text_line_height(18)) * 0.5f, 18, 700,
+                f ? RGB(10, 11, 16) : WHITE_A(238), 0, bw - 14.0f, ALIGN_CENTER);
       hit_add(bx, by, bw, bh, h_msgpop_foc, h_msgpop_act, i, 0);
     }
     gfx_scale_pop();
@@ -1381,11 +1482,14 @@ static void ui_draw(void) {
     hit_shield(0, 0, SB_W, SB_H);
     gfx_opacity_push(a);
     gfx_scale_push(sc, sc, SB_W * 0.5f, SB_H * 0.5f);
-    gfx_shadow(mx, my + 24.0f, mw, mh, 28.0f, 70.0f, BLACK_A(225));
-    lglass_shell(mx, my, mw, mh, 28.0f, RGBA(14, 15, 22, 250), 1.0f);
+    gfx_shadow(mx, my + 26.0f, mw, mh, 30.0f, 76.0f, BLACK_A(225));
+    lglass_shell(mx, my, mw, mh, 30.0f, RGBA(13, 15, 22, 250), 1.0f);
+    lglass_light(0.24f + 0.08f * sinf(U.fxClock * 0.85f));
+    lglass_rim(mx, my, mw, mh, 30.0f, 0.06f, 0.48f, 1);
 
     text_draw(T("FAMILY MESSAGE"), mx + 36.0f, my + 28.0f, 13, 700, RGB(251, 113, 133), 1.8f, 340.0f, ALIGN_LEFT);
     text_draw(T("Unread messages"), mx + 36.0f, my + 50.0f, 28, 700, WHITE_A(250), -0.4f, 420.0f, ALIGN_LEFT);
+    gfx_rect(mx + 36.0f, my + 96.0f, mw - 72.0f, 1.0f, WHITE_A(18));
 
     /* Top-right action pills: New message + Clear */
     const char *p0 = T("New message"), *p1 = T("Clear");
@@ -1616,9 +1720,11 @@ void party_ui_draw_hud(void) {
                         : isNudge ? RGBA(96, 185, 255, 165)
                                   : RGBA(253, 186, 116, 150);
       gfx_opacity_push(a);
-      gfx_shadow(bx, by + 8.0f, bw, bh, 18.0f, 26.0f, BLACK_A(155));
-      lglass_shell(bx, by, bw, bh, 18.0f, bg, 0.85f);
-      gfx_ring(bx, by, bw, bh, 18.0f, 1.4f, accent);
+      gfx_shadow(bx, by + 10.0f, bw, bh, 20.0f, 32.0f, BLACK_A(170));
+      lglass_shell(bx, by, bw, bh, 20.0f, bg, 0.92f);
+      lglass_light(0.26f);
+      lglass_rim(bx, by, bw, bh, 20.0f, 0.06f, 0.42f, 1);
+      gfx_ring(bx, by, bw, bh, 20.0f, 1.3f, accent);
       draw_circle_avatar(HUD.msg.fromAvatar, HUD.msg.fromName, 0x3A78E0, bx + 14.0f, by + (bh - 44.0f) * 0.5f, 44.0f);
       gfx_ring(bx + 14.0f, by + (bh - 44.0f) * 0.5f, 44.0f, 44.0f, 22.0f, 1.2f, accent);
       float tx = bx + 70.0f, tw = bw - 84.0f;
@@ -1718,19 +1824,28 @@ void party_ui_show_rec_alert(const FamilyRec *latest, int unseenCount) {
   sound_play(SND_TOGGLE);
 }
 
-void party_ui_show_menu_msg(const FamilyMessage *msg, int unreadTotal) {
-  if (!msg || !msg->text[0])
+void party_ui_show_menu_msg(const FamilyMessage *msgs, int nMsgs, int unreadTotal, const char *newestId) {
+  if (!msgs || nMsgs <= 0 || !msgs[0].text[0])
     return;
   memset(&U, 0, sizeof U);
   U.mode = PU_MSG_POPUP;
-  U.incomingMsg = *msg;
-  U.msgUnreadTotal = unreadTotal > 0 ? unreadTotal : 1;
-  U.msgTimer = 11.0f;
-  U.idx = 0;
+  U.msgAlertN = nMsgs < 16 ? nMsgs : 16;
+  memcpy(U.msgAlerts, msgs, (size_t)U.msgAlertN * sizeof(FamilyMessage));
+  U.msgAlertIdx = 0;
+  U.msgViewed[0] = 1;
+  U.msgUnreadTotal = unreadTotal > U.msgAlertN ? unreadTotal : U.msgAlertN;
+  snprintf(U.msgNewestId, sizeof U.msgNewestId, "%s", newestId && *newestId ? newestId : msgs[0].id);
+  U.idx = U.msgAlertN > 1 ? 1 : 0; /* default focus on "Next" when multiple unread messages exist */
   tween_set(&U.openA, 0.0f);
-  tween_to(&U.openA, 1.0f, 0.24f, EASE_OUT);
+  tween_to(&U.openA, 1.0f, 0.26f, EASE_OUT);
   app_overlay = &uiOverlay;
   sound_play(SND_TOGGLE);
+}
+
+void party_ui_reset_for_profile(void) {
+  close_ui();
+  memset(&HUD, 0, sizeof HUD);
+  memset(&RX, 0, sizeof RX);
 }
 
 void party_ui_show_player_msg(const FamilyMessage *msg) {
@@ -1739,7 +1854,7 @@ void party_ui_show_player_msg(const FamilyMessage *msg) {
   memset(&HUD, 0, sizeof HUD);
   HUD.active = 1;
   HUD.msg = *msg;
-  HUD.life = 5.0f;
+  HUD.life = 5.5f;
   sound_focus();
 }
 

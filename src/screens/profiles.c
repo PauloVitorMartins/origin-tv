@@ -1013,6 +1013,7 @@ static void leave_for(int index) {
   topnav_relayout();
   trakt_gate_reset_for_profile();
   board_invalidate_all();
+  topnav_leave();
   topNav.idx = NAV_HOME;
   int home = SCR == SCR_HOME;
   app_go_tab(SCR_HOME); /* (Back does not go to the pages the last profile had open) */

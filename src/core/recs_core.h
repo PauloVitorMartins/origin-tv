@@ -365,4 +365,18 @@ typedef struct {
    - at most maxRows rows; fewer if the candidates run out.
    Returns the number of rows. Cost: O(rows x cards), no per-card allocation. */
 int recs_page_build(const RecPageCtx *cx, const RecRowIn *in, int nin, RecPage *out);
+
+/* CUSTOM_FORK: Unified highlight approval evaluator (priority: IMDb -> Rotten Tomatoes -> TMDB -> Trakt).
+   Normalizes 0..10, 1..5 stars, and 0..100% into a single 0..100 approval percentage. */
+#define RECS_BILL_MIN_APPROVAL 73.0f
+typedef struct {
+  float imdb;  /* 0..10 (e.g. 7.8 -> 78.0%), 0 = unavailable */
+  float rt;    /* 0..100% (e.g. 85 -> 85.0%), 0 = unavailable */
+  float tmdb;  /* 0..10 (e.g. 7.5 -> 75.0%), 0 = unavailable */
+  float trakt; /* 0..10 (e.g. 7.6 -> 76.0%), 0 = unavailable */
+} RecApproval;
+float recs_score_to_pct(float val, float scaleMax);
+float recs_parse_rating_pct(const char *str);
+float recs_approval_pct(const RecApproval *r, const char **srcOut);
+int recs_approval_ok(const RecApproval *r);
 #endif

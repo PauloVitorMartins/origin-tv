@@ -1537,8 +1537,8 @@ void topnav_draw(void) {
     app_fs_button(rtl ? 22 + 60 : SB_W - 22, BAR_Y);
   if (lift < 0)
     gfx_offset_pop();
-  /* CUSTOM_FORK: Persistent Apple-style frosted-ruby unread messages indicator pill.
-     Stays clearly visible right beneath the profile avatar (or pinned top-left when scrolled down)
+  /* CUSTOM_FORK: Persistent Apple tvOS frosted-glass unread messages indicator pill.
+     Stays clearly visible beneath the profile avatar (or pinned top-left when scrolled down)
      until every unread message has been viewed or cleared — never shown on Profile Picker or Player! */
   {
     int unreadM = partyapp_unread_msgs();
@@ -1546,16 +1546,19 @@ void topnav_draw(void) {
         !app_overlay && SCR != SCR_LOGIN) {
       char nb[12], txt[64];
       snprintf(nb, sizeof nb, "%d", unreadM);
-      snprintf(txt, sizeof txt, "\xe2\x99\xa5  %s", unreadM == 1 ? T("1 unread") : T1("{n} unread", "n", nb));
-      float pw = text_width(txt, 14, 700, 0.2f) + 26.0f, ph = 28.0f;
+      snprintf(txt, sizeof txt, "%s", unreadM == 1 ? T("1 unread") : T1("{n} unread", "n", nb));
+      float pw = 24.0f + text_width(txt, 14, 700, 0.2f) + 20.0f, ph = 30.0f;
       float ux = rtl ? (SB_W - PIC_X - pw) : PIC_X;
       float uy = (lift < -18.0f) ? 20.0f : (BAR_Y + PIC_D * 0.5f + 10.0f);
-      float pulse = 0.78f + 0.22f * sinf((float)NOW * 3.6f);
-      gfx_shadow(ux, uy + 4.0f, pw, ph, ph * 0.5f, 16.0f, RGBA(180, 24, 62, (int)(110.0f * pulse)));
-      gfx_rrect(ux, uy, pw, ph, ph * 0.5f, RGBA(32, 12, 20, 236));
-      gfx_ring(ux, uy, pw, ph, ph * 0.5f, 1.3f, RGBA(251, 113, 133, (int)(225.0f * pulse)));
-      text_draw(txt, ux + pw * 0.5f, uy + (ph - text_line_height(14)) * 0.5f, 14, 700, RGB(255, 214, 224), 0.2f,
-                pw - 10.0f, ALIGN_CENTER);
+      float pulse = 0.72f + 0.28f * sinf((float)NOW * 3.2f);
+      gfx_shadow(ux, uy + 5.0f, pw, ph, ph * 0.5f, 18.0f, BLACK_A(165));
+      lglass_shell(ux, uy, pw, ph, ph * 0.5f, RGBA(20, 14, 22, 236), 0.9f);
+      gfx_ring(ux, uy, pw, ph, ph * 0.5f, 1.2f, RGBA(251, 113, 133, (int)(175.0f * pulse)));
+      float dx = ux + 14.0f, dy = uy + ph * 0.5f;
+      gfx_circle(dx, dy, 6.5f, RGBA(244, 63, 94, (int)(70.0f * pulse)));
+      gfx_circle(dx, dy, 4.0f, RGB(251, 113, 133));
+      text_draw(txt, ux + 26.0f, uy + (ph - text_line_height(14)) * 0.5f, 14, 700, WHITE_A(245), 0.2f, pw - 34.0f,
+                ALIGN_LEFT);
       hit_act(ux, uy, pw, ph, h_unread_pill, 0, 0);
     }
   }

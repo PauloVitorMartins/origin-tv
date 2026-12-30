@@ -4,16 +4,32 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 mkdir -p "$ROOT/build"
 
-echo "== 1/4: CinePaulo C unit tests (History + Autoplay + Audio-VAD SubSync + SubTrans) =="
+echo "== 1/4: CinePaulo C unit tests (History + Autoplay + Audio-VAD SubSync + SubTrans + >=73% Approval) =="
 cc -std=c11 -D_GNU_SOURCE -DSB_BEST_PURE -DSB_SUBSYNC_VAD_PURE -DSB_SUBTRANS_PURE -Wall -Wextra -Wno-unused-parameter -O1 -g \
   -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
   "$ROOT/tests/cinepaulo/cinepaulo_test.c" \
   "$ROOT/src/core/best.c" \
+  "$ROOT/src/core/recs_core.c" \
   "$ROOT/src/core/subsync.c" \
   "$ROOT/src/core/subtrans.c" \
   "$ROOT/third_party/cjson/cJSON.c" \
   -lm -o "$ROOT/build/cinepaulo_test"
 "$ROOT/build/cinepaulo_test"
+
+echo "== 1b: Worker TypeScript undefined store* static guard =="
+node -e '
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const calls = new Set([...src.matchAll(/\b(store[A-Za-z0-9_]*)\b/g)].map(m => m[1]));
+for (const c of calls) {
+  if (c === "store") continue;
+  if (!new RegExp(`function\\s+${c}\\b`).test(src)) {
+    console.error("FAIL: undefined Worker helper:", c);
+    process.exit(1);
+  }
+}
+console.log("ok   worker/src/index.ts store* helpers verified:", [...calls].filter(x => x !== "store").join(", "));
+' "$ROOT/worker/src/index.ts"
 
 echo "== 2/4: OTA Catalog (catalogs/sagas.json) integrity & sync check =="
 python3 - "$ROOT" <<'PY'

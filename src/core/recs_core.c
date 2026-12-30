@@ -2228,3 +2228,74 @@ int recs_page_build(const RecPageCtx *cx, const RecRowIn *in, int nin, RecPage *
   free(S);
   return pg->n;
 }
+
+/* CUSTOM_FORK: Unified approval normalizer & priority evaluator for Highlights (IMDb -> RT -> TMDB -> Trakt, >= 73%) */
+float recs_score_to_pct(float val, float scaleMax) {
+  if (val <= 0.0f || scaleMax <= 0.0f)
+    return 0.0f;
+  float pct = (val / scaleMax) * 100.0f;
+  if (pct < 0.0f)
+    pct = 0.0f;
+  if (pct > 100.0f)
+    pct = 100.0f;
+  return pct;
+}
+
+float recs_parse_rating_pct(const char *str) {
+  if (!str || !*str)
+    return 0.0f;
+  /* Find the first numeric token (handles "IMDb 7.8", "85%", "4.2/5", "78/100", "7.4/10", "7.6") */
+  const char *p = str;
+  while (*p && !((*p >= '0' && *p <= '9') || (*p == '.' && p[1] >= '0' && p[1] <= '9')))
+    p++;
+  if (!*p)
+    return 0.0f;
+  char *end = NULL;
+  float val = strtof(p, &end);
+  if (end == p || val <= 0.0f)
+    return 0.0f;
+  while (*end == ' ')
+    end++;
+  if (*end == '%')
+    return recs_score_to_pct(val, 100.0f);
+  if (*end == '/') {
+    char *end2 = NULL;
+    float denom = strtof(end + 1, &end2);
+    if (end2 != end + 1 && denom > 0.0f)
+      return recs_score_to_pct(val, denom);
+  }
+  /* Plain number without suffix: >10 implies percentage (0..100), <=10 implies /10 (IMDb/TMDB/Trakt) */
+  return recs_score_to_pct(val, val > 10.0f ? 100.0f : 10.0f);
+}
+
+float recs_approval_pct(const RecApproval *r, const char **srcOut) {
+  if (srcOut)
+    *srcOut = "";
+  if (!r)
+    return 0.0f;
+  if (r->imdb > 0.0f) {
+    if (srcOut)
+      *srcOut = "IMDb";
+    return recs_score_to_pct(r->imdb, r->imdb > 10.0f ? 100.0f : 10.0f);
+  }
+  if (r->rt > 0.0f) {
+    if (srcOut)
+      *srcOut = "RT";
+    return recs_score_to_pct(r->rt, r->rt <= 5.0f ? 5.0f : r->rt <= 10.0f ? 10.0f : 100.0f);
+  }
+  if (r->tmdb > 0.0f) {
+    if (srcOut)
+      *srcOut = "TMDB";
+    return recs_score_to_pct(r->tmdb, r->tmdb > 10.0f ? 100.0f : 10.0f);
+  }
+  if (r->trakt > 0.0f) {
+    if (srcOut)
+      *srcOut = "Trakt";
+    return recs_score_to_pct(r->trakt, r->trakt > 10.0f ? 100.0f : 10.0f);
+  }
+  return 0.0f;
+}
+
+int recs_approval_ok(const RecApproval *r) {
+  return recs_approval_pct(r, NULL) >= RECS_BILL_MIN_APPROVAL;
+}

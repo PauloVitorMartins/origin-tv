@@ -544,7 +544,7 @@ static Setting prefBase[PB_N], autoBase[AB_N], autoS[AB_N + 4];
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
 static Setting playBase[22], playS[23]; /* (and the Trailer row) */
-static Setting subsBase[18], subsS[40]; /* CUSTOM_FORK: unified Audio & Subtitles with visual section dividers */
+static Setting subsBase[18], subsS[48]; /* CUSTOM_FORK: unified Audio & Subtitles with visual section dividers */
 static int nsubsBase, naudBase;
 static Setting audS[5];
 static Setting
@@ -1883,8 +1883,9 @@ static void play_layout(void) {
   int unified = !strcmp(store_get("langUnified", "false"), "true");
   /* CUSTOM_FORK: Centralized Audio & Subtitles with clear visual section dividers:
      1) Subtitle Appearance RIGHT BELOW the live subtitle preview!
-     2) Subtitles — Smart Engine & Languages
-     3) Audio & Languages */
+     2) Shared Languages ("Same languages for Audio & Subtitles") BEFORE both Subtitles and Audio!
+     3) Subtitles — Smart Engine (& separate subtitle languages only when unified is OFF)
+     4) Audio (& separate audio languages only when unified is OFF) */
   set_div(&subsS[ns++], "__div_sub_style", "SUBTITLE APPEARANCE");
   static const int styleOrder[] = { 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
   for (int i = 0; i < (int)(sizeof styleOrder / sizeof *styleOrder); i++) {
@@ -1893,7 +1894,27 @@ static void play_layout(void) {
       subsS[ns++] = subsBase[idx];
   }
 
-  set_div(&subsS[ns++], "__div_sub_engine", "SUBTITLES — SMART ENGINE & LANGUAGES");
+  set_div(&subsS[ns++], "__div_langs", "LANGUAGES (AUDIO & SUBTITLES)");
+  subsS[ns++] = prefBase[PB_UNIFIED];
+  if (unified) {
+    subsS[ns] = prefBase[PB_LANG];
+    snprintf(subsS[ns].lb, sizeof subsS[ns].lb, "%s", T("1st language (Audio & Subtitles)"));
+    snprintf(subsS[ns].ds, sizeof subsS[ns].ds, "%s", T("Primary language used for both audio tracks and subtitles"));
+    subsS[ns].raw = 1;
+    ns++;
+    subsS[ns] = prefBase[PB_LANG2];
+    snprintf(subsS[ns].lb, sizeof subsS[ns].lb, "%s", T("2nd language (Audio & Subtitles)"));
+    snprintf(subsS[ns].ds, sizeof subsS[ns].ds, "%s", T("Fallback language if the 1st is unavailable"));
+    subsS[ns].raw = 1;
+    ns++;
+    subsS[ns] = prefBase[PB_LANG3];
+    snprintf(subsS[ns].lb, sizeof subsS[ns].lb, "%s", T("3rd language (Audio & Subtitles)"));
+    snprintf(subsS[ns].ds, sizeof subsS[ns].ds, "%s", T("Third priority language for audio and subtitles"));
+    subsS[ns].raw = 1;
+    ns++;
+  }
+
+  set_div(&subsS[ns++], "__div_sub_engine", unified ? "SUBTITLES — SMART ENGINE" : "SUBTITLES — SMART ENGINE & LANGUAGES");
   static const int engineOrder[] = { 1, 2, 3, 4, 0, 5, 6 };
   for (int i = 0; i < (int)(sizeof engineOrder / sizeof *engineOrder); i++) {
     int idx = engineOrder[i];
@@ -1906,30 +1927,13 @@ static void play_layout(void) {
     subsS[ns++] = prefBase[PB_SUBS3];
   }
 
-  set_div(&subsS[ns++], "__div_audio", "AUDIO & LANGUAGES");
-  subsS[ns++] = prefBase[PB_UNIFIED];
+  set_div(&subsS[ns++], "__div_audio", unified ? "AUDIO" : "AUDIO & LANGUAGES");
   subsS[ns++] = prefBase[PB_AUTO];
-  subsS[ns] = prefBase[PB_LANG];
-  if (unified) {
-    snprintf(subsS[ns].lb, sizeof subsS[ns].lb, "%s", T("1st language (Audio & Subtitles)"));
-    snprintf(subsS[ns].ds, sizeof subsS[ns].ds, "%s", T("Primary language used for both audio tracks and subtitles"));
-    subsS[ns].raw = 1;
+  if (!unified) {
+    subsS[ns++] = prefBase[PB_LANG];
+    subsS[ns++] = prefBase[PB_LANG2];
+    subsS[ns++] = prefBase[PB_LANG3];
   }
-  ns++;
-  subsS[ns] = prefBase[PB_LANG2];
-  if (unified) {
-    snprintf(subsS[ns].lb, sizeof subsS[ns].lb, "%s", T("2nd language (Audio & Subtitles)"));
-    snprintf(subsS[ns].ds, sizeof subsS[ns].ds, "%s", T("Fallback language if the 1st is unavailable"));
-    subsS[ns].raw = 1;
-  }
-  ns++;
-  subsS[ns] = prefBase[PB_LANG3];
-  if (unified) {
-    snprintf(subsS[ns].lb, sizeof subsS[ns].lb, "%s", T("3rd language (Audio & Subtitles)"));
-    snprintf(subsS[ns].ds, sizeof subsS[ns].ds, "%s", T("Third priority language for audio and subtitles"));
-    subsS[ns].raw = 1;
-  }
-  ns++;
   if (lw && !rank_custom())
     subsS[ns++] = prefBase[PB_BEST];
   subsS[ns++] = prefBase[PB_ORIG];
