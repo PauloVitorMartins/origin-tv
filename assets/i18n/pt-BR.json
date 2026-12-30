@@ -420,5 +420,16 @@
   "Season": "Temporada",
   "Left / Right adjusts half-stars  ·  OK saves & marks watched": "Esquerda / Direita ajusta meia estrela  ·  OK salva e marca como visto",
   "Up / Down changes section  ·  OK saves & marks episode watched": "Cima / Baixo muda seção  ·  OK salva e marca episódio como visto",
-  "Up / Down changes section  ·  OK saves rating only": "Cima / Baixo muda seção  ·  OK salva apenas a avaliação"
+  "Up / Down changes section  ·  OK saves rating only": "Cima / Baixo muda seção  ·  OK salva apenas a avaliação",
+  "Optional: prioritise a specific subtitle add-on (leave Automatic to prefer embedded & hash-matched subtitles)": "Opcional: prioriza um addon específico (deixe Automático para preferir legendas do arquivo e com hash exato)",
+  "Use embedded subtitles in the file (or auto-translated original track) before unverified add-ons": "Usa a legenda embutida do arquivo (ou a original traduzida automaticamente) antes de addons sem verificação",
+  "Auto-translate subtitles": "Traduzir legendas automaticamente",
+  "Prioritises translating the file's original embedded subtitle (100% synced) into your 1st language when missing": "Prioriza traduzir a legenda embutida original do arquivo (100% sincronizada) para seu 1º idioma quando ausente",
+  "Sync external subtitles automatically": "Sincronizar legendas externas automaticamente",
+  "Lines up external subtitles via embedded track, video audio (VAD) or hash-matched reference": "Alinha legendas externas usando faixa do arquivo, áudio do vídeo (VAD) ou referência por hash",
+  "In the file (in sync)": "Do arquivo (sincronizada)",
+  "Embedded subtitle is already synced with the file": "A legenda embutida já está sincronizada com o arquivo",
+  "Auto-translating file subtitles to %s…": "Traduzindo legenda do arquivo para %s…",
+  "Loading matching text subtitle to translate…": "Carregando legenda em texto compatível para traduzir…",
+  "This embedded track cannot be extracted: pick an external subtitle to translate": "Esta faixa embutida não pode ser extraída: escolha uma legenda externa para traduzir"
 }

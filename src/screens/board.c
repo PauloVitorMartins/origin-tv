@@ -195,6 +195,7 @@ typedef struct {
   /* the cinematic Home: its billboard (the Top picks in feat[]), the button in focus on it, its picture crossfading */
   int bill, cine, billBtn;
   int autoRow; /* Home: the focus is on the first row shown because nothing has moved it yet (it follows that row) */
+  int userMoved; /* CUSTOM_FORK: set once the user navigates; background carousel/recs reloads never yank focus back up */
   int combo; /* the combined layout: the cinematic billboard, then the classic hero over the rows */
   int recsFeat; /* feat[] holds a For You page's billboard (else the Cinemeta spotlight's titles) */
   unsigned recsVer;
@@ -1328,8 +1329,9 @@ static void bill_fill(Board *b, int first, int pg) {
     b->featIdx = 0;
   for (int i = 0; i < NFEAT; i++)
     tween_set(&b->dotW[i], i == b->featIdx ? (lay0(b) ? 52 : 34) : (lay0(b) ? 20 : 10));
-  if ((first || !was) && billed(b)) {
-    b->featOn = 1; /* Home opens on its billboard */
+  if ((first || !was) && billed(b) && !b->userMoved && !topNav.active && cur() == b && b->rowIdx == 0 &&
+      !(b->n && b->rows[0].col)) {
+    b->featOn = 1; /* Home opens on its billboard only before the user has navigated away */
     feat_arm(b);
   }
 }
@@ -1610,6 +1612,8 @@ static void board_empty(Board *b) {
   for (int i = 0; i < b->n; i++)
     row_clear(&b->rows[i]);
   b->n = b->rowIdx = 0;
+  b->autoRow = 0;
+  b->userMoved = 0;
   b->gen++;
   b->nfeat = b->featIdx = b->featLoad = b->featOn = b->bill = b->recsFeat = 0;
   b->featGen++;
@@ -1650,12 +1654,13 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
       snprintf(first, sizeof first, "%s", r->items.items[0].id);
   }
   /* A background refresh can bring the billboard back while the remote is
-     resting on a lower row. Do not treat that as a fresh entry into Home. */
-  int browsing = n && !b->featOn && (focused > 0 || cols[0] > 0);
+     resting on a row or browsing the top bar. Never treat that as a fresh entry! */
+  int wasFeatOn = b->featOn;
+  int browsing = n && (!wasFeatOn || b->userMoved || topNav.active);
   build_catalog_rows(b, disc, keep);
-  if (browsing && b->kind == 0) {
-    b->featOn = 0;
-    if (b->n)
+  if (browsing) {
+    b->featOn = wasFeatOn;
+    if (!wasFeatOn && b->n)
       b->rowIdx = focused < b->n ? focused : b->n - 1;
   }
   if (!n)
@@ -1702,7 +1707,7 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
     if (next >= 0)
       b->rowIdx = next;
   }
-  if (!browsing && !hadRecs && focused == 0 && b->kind == 0) {
+  if (!browsing && !b->userMoved && !topNav.active && !hadRecs && focused == 0 && b->kind == 0) {
     int nowRecs = 0;
     for (int j = 0; j < b->n; j++)
       nowRecs |= b->rows[j].recsIdx >= 0;
@@ -1754,8 +1759,8 @@ static void feat_done(Board *b) {
   b->recsFeat = 0;
   if (billed(b)) {
     b->bill = 1;
-    if (b->rowIdx == 0 && !(b->n && b->rows[0].col)) {
-      b->featOn = 1; /* the tab opens on its billboard, as Home does (unless the rows were already being browsed) */
+    if (!b->userMoved && !topNav.active && cur() == b && b->rowIdx == 0 && !(b->n && b->rows[0].col)) {
+      b->featOn = 1; /* the tab opens on its billboard, as Home does (unless the user already moved or is in topNav) */
       b->billBtn = 0;
     }
   }
@@ -1810,7 +1815,7 @@ static void ani_feat_fill(Board *b) {
   itemlist_clear(&l);
   if (billed(b)) {
     b->bill = 1;
-    if (b->rowIdx == 0 && !(b->n && b->rows[0].col)) {
+    if (!b->userMoved && !topNav.active && cur() == b && b->rowIdx == 0 && !(b->n && b->rows[0].col)) {
       b->featOn = 1;
       b->billBtn = 0;
     }
@@ -3320,6 +3325,7 @@ static void offline_draw(Board *b, float y) {
 }
 static int board_key(Board *b, int k) {
   b->autoRow = 0;
+  b->userMoved = 1;
   if (live_list(b))
     return livelist_key(k);
   if (k == K_CH_UP || k == K_CH_DOWN) { /* on a row of channels: the next or previous one, as the player switches */
@@ -3854,7 +3860,7 @@ static void board_tick(float dt) {
   }
   /* Home with nothing to continue and no billboard: the rows kept for Continue Watching and My List are hidden, so the
      focus goes to the first row there is, and up with it as rows come in above, until a key or the pointer moves it */
-  if (b->kind == 0 && b->n && !spotOn(b) &&
+  if (b->kind == 0 && b->n && !spotOn(b) && !b->userMoved && !topNav.active &&
       (b->autoRow || (b->rows[b->rowIdx].hidden && (b->rows[b->rowIdx].isCw || b->rows[b->rowIdx].isMl)))) {
     int first = first_visible_row(b, 0, 1);
     if (first >= 0) {
@@ -3892,7 +3898,7 @@ static void board_tick(float dt) {
       }
       static unsigned took[NBOARDS], tookN[NBOARDS];
       int si = (int)(b - boards);
-      if (app_idle() > 2.0f && (took[si] != recs_version() || tookN[si] < 3)) {
+      if (!topNav.active && app_idle() > 2.0f && (took[si] != recs_version() || tookN[si] < 3)) {
         int pg = b->kind == 0 ? 0 : b->dtype == 1 ? RECS_PG_SHOWS : RECS_PG_MOVIES, ready = 0, rk, cnt;
         char t[160];
         for (int i = 0, n = recs_rows_k(pg); i < n; i++)
@@ -3918,7 +3924,7 @@ static void board_tick(float dt) {
   } /* Settings > Home layout */
   if (b->libVer != lib_version())
     live_fav_sync(b);
-  if ((b->kind == 0 && b->recsVer != recs_version()) || kind_stale(b)) {
+  if (!topNav.active && ((b->kind == 0 && b->recsVer != recs_version()) || kind_stale(b))) {
     b->recsVer = recs_version();
     board_rebuild(); /* (a tab's page just became ready, or changed: the rows swap in place, the focus row kept) */
   } else if (b->cwStale || (b->kind == 0 && b->libVer != lib_version()) ||
@@ -5473,7 +5479,7 @@ void board_rebuild(void) {
   fill_rebuild();
   b->built = 1;
   b->libVer = lib_version();
-  load_catalog_rows(b, b->kind == 1, 0);
+  load_catalog_rows(b, b->kind == 1, b->n > 0);
   rows_window(b);
 #if SB_PRECISE_POINTER_NAV
   if (!b->pointerBrowse)

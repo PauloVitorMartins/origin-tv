@@ -1413,7 +1413,7 @@ int subsync_correlate_vad(const double *xs, int nx, const double *winStarts, int
   double margin = secondR > -0.5 ? bestR - secondR : bestR;
   fprintf(stderr, "[subsync] audio-vad peak: %+.2f s x%.4f (r=%.3f, rival=%.3f, margin=%.3f, z=%.2f, wins=%d)\n",
           bestD, bestF, bestR, secondR, margin, bestZ, activeWins);
-  if ((bestZ >= 4.2 && bestR >= 0.14 && margin >= 0.035) || (bestZ >= 5.6 && bestR >= 0.11 && margin >= 0.025)) {
+  if ((bestZ >= 3.8 && bestR >= 0.13 && margin >= 0.030) || (bestZ >= 5.0 && bestR >= 0.10 && margin >= 0.022)) {
     *outD = round(bestD * 40.0) / 40.0; /* 25ms precision */
     *outF = bestF;
     if (outScore)
@@ -1430,7 +1430,7 @@ out:
 }
 
 #ifndef SB_SUBSYNC_VAD_PURE
-/* Pick up to 3 dialogue-rich 40s windows spread across the film based on subtitle cue density (skips credits/silence) */
+/* Pick up to 3 dialogue-rich 45s windows spread across the film based on subtitle cue density & speech/pause contrast */
 static int pick_audio_windows(const WLine *x, int nx, double center, double durS, double outStarts[3], double winLenS) {
   if (nx < 8)
     return 0;
@@ -1438,49 +1438,57 @@ static int pick_audio_windows(const WLine *x, int nx, double center, double durS
   double limit = (durS > 120.0 && durS < maxCue + 600.0) ? durS : maxCue;
   if (limit < winLenS + 30.0)
     limit = winLenS + 30.0;
-  /* Define 3 target zones: near current playhead (past first 60s logos), mid-early (+6 min), mid-film (+14 min) */
+  /* Define 3 target zones: near current playhead (past opening logos), mid-early (+5 min), mid-film (+13 min) */
   double targets[3];
   int nt = 0;
-  double c0 = center > 60.0 ? center : 110.0;
+  double c0 = center > 45.0 ? center : (limit > 300.0 ? 95.0 : 40.0);
   if (c0 + winLenS > limit - 20.0)
-    c0 = fmax(20.0, limit - winLenS - 30.0);
+    c0 = fmax(15.0, limit - winLenS - 25.0);
   targets[nt++] = c0;
-  if (limit > 520.0) {
-    double c1 = c0 + 360.0;
-    if (c1 + winLenS > limit - 30.0)
-      c1 = fmax(60.0, c0 - 360.0);
-    if (fabs(c1 - c0) >= 120.0)
+  if (limit > 420.0) {
+    double c1 = c0 + 300.0;
+    if (c1 + winLenS > limit - 25.0)
+      c1 = fmax(45.0, c0 - 300.0);
+    if (fabs(c1 - c0) >= 110.0)
       targets[nt++] = c1;
   }
-  if (limit > 1000.0) {
-    double c2 = c0 + 840.0;
-    if (c2 + winLenS > limit - 40.0)
-      c2 = fmax(90.0, limit * 0.55);
-    if (fabs(c2 - targets[0]) >= 160.0 && (nt < 2 || fabs(c2 - targets[1]) >= 160.0))
+  if (limit > 900.0) {
+    double c2 = c0 + 780.0;
+    if (c2 + winLenS > limit - 35.0)
+      c2 = fmax(80.0, limit * 0.55);
+    if (fabs(c2 - targets[0]) >= 150.0 && (nt < 2 || fabs(c2 - targets[1]) >= 150.0))
       targets[nt++] = c2;
   }
   int nout = 0;
   for (int ti = 0; ti < nt; ti++) {
-    /* Nudge target within +-120s to the 40s slot with highest subtitle dialogue coverage */
-    double bestT = targets[ti], bestCov = -1.0;
+    /* Nudge target within +-120s to the slot with best dialogue rhythm (distinct cues + balanced speech/silence ratio) */
+    double bestT = targets[ti], bestScore = -1.0;
     for (int step = -6; step <= 6; step++) {
       double cand = targets[ti] + step * 20.0;
-      if (cand < 15.0 || cand + winLenS > limit - 10.0)
+      if (cand < 10.0 || cand + winLenS > limit - 10.0)
         continue;
       double cov = 0.0;
+      int nCues = 0;
       for (int i = 0; i < nx; i++) {
         if (x[i].e <= cand)
           continue;
         if (x[i].s >= cand + winLenS)
           break;
         cov += fmin(x[i].e, cand + winLenS) - fmax(x[i].s, cand);
+        nCues++;
       }
-      if (cov > bestCov) {
-        bestCov = cov;
+      double frac = cov / winLenS;
+      if (frac < 0.08 || nCues < 3)
+        continue;
+      /* Peak correlation happens around 30%-65% speech duty cycle with many discrete utterances */
+      double balance = frac * (1.0 - frac); /* max at 0.50 */
+      double sc = balance * 4.0 + fmin((double)nCues, 16.0) * 0.08;
+      if (sc > bestScore) {
+        bestScore = sc;
         bestT = cand;
       }
     }
-    if (bestCov >= 4.0)
+    if (bestScore > 0.0)
       outStarts[nout++] = bestT;
   }
   /* Sort ascending so HTTP Range seeks move forward monotonically */
@@ -1501,8 +1509,8 @@ static void *audio_main(void *ud) {
   plat_thread_background(10);
   SyncResult r = { SYNC_UNSURE, 0, 1, 0, 0, 1 };
   double winStarts[3] = { 0 };
-  const double winLenS = 40.0;
-  const int binsPerWin = 800; /* 50 ms bins */
+  const double winLenS = 45.0;
+  const int binsPerWin = 900; /* 50 ms bins */
   int nwin = pick_audio_windows(j->x, j->nx, j->center, j->durS, winStarts, winLenS);
   if (nwin <= 0 || !j->audioUrl[0]) {
     r.st = SYNC_NOREF;
@@ -1550,9 +1558,12 @@ static void *audio_main(void *ud) {
 SubSync *subsync_start_audio(const Cue *X, int nx, double center, double durS, const char *url) {
   if (!X || nx < 8 || !url || !*url)
     return NULL;
-  SubSync *j = job_new(center, 0, 0, nx, 0);
+  /* CUSTOM_FORK: Load ALL cues of the subtitle (REF_BEHIND/REF_AHEAD) so Audio-VAD windows across the
+     movie (+2 min, +7 min, +15 min) actually have subtitle lines! Previously (0,0) truncated cues at 84s! */
+  SubSync *j = job_new(center, REF_BEHIND, REF_AHEAD, nx, 0);
   if (!j)
     return NULL;
+  j->range = 120.0;
   load_x(j, X, nx);
   snprintf(j->audioUrl, sizeof j->audioUrl, "%s", url);
   j->durS = durS;

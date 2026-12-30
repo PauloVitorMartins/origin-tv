@@ -241,7 +241,7 @@ static void toggle_filter_language(const Setting *o, const char *code) {
   }
   int count = cJSON_GetArraySize(list);
   if (store_set_node(filter_list_key(o), list))
-    store_set(o->k, count ? "custom" : "all");
+    store_set(o->k, count ? "custom" : (is_sub_filter(o) ? "mine" : "all"));
 }
 static int language_offered(const Setting *o, const char *code) { /* Sources only: just the languages the audio reader knows, so a ticked one always filters */
   if (!is_only_filter(o))
@@ -520,7 +520,6 @@ enum {
   PB_SUBS,
   PB_SUBS2,
   PB_SUBS3,
-  PB_SUBSHOWN,
   PB_RES,
   PB_QUAL,
   PB_TYPE,
@@ -1922,7 +1921,6 @@ static void play_layout(void) {
     prefS[np++] = prefBase[PB_SUBS2];
     prefS[np++] = prefBase[PB_SUBS3];
   }
-  prefS[np++] = prefBase[PB_SUBSHOWN];
   for (int i = PB_RES; i < PB_N; i++)
     prefS[np++] = prefBase[i];
   autoS[na++] = autoBase[AB_ON]; /* the best stream first */
@@ -2223,39 +2221,39 @@ static void build(void) {
   playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
   usb_row();
   set_s(&subsS[0], "subsProvider", "Preferred subtitle add-on",
-        "A matching track from this add-on takes priority over subtitles in the file", subProviderOpts, 1, "");
+        "Optional: prioritise a specific subtitle add-on (leave Automatic to prefer embedded & hash-matched subtitles)",
+        subProviderOpts, 1, "");
   subs_provider_opts();
-  set_s(&subsS[1], "subsOpenSubtitles", "OpenSubtitles v3",
+  set_s(&subsS[1], "subsFileFirst", "Subtitles in the file first",
+        "Use embedded subtitles in the file (or auto-translated original track) before unverified add-ons", OO, 2,
+        "true"); /* CUSTOM_FORK */
+  set_s(&subsS[2], "subsAutoTranslate", "Auto-translate subtitles",
+        "Prioritises translating the file's original embedded subtitle (100% synced) into your 1st language when missing",
+        OO, 2, "true"); /* CUSTOM_FORK */
+  set_s(&subsS[3], "subsAutoSync", "Sync external subtitles automatically",
+        "Lines up external subtitles via embedded track, video audio (VAD) or hash-matched reference",
+        OO, 2, "true");
+  set_s(&subsS[4], "subsShown", "Subtitles shown",
+        "My preferred languages hides every language outside your 1st, 2nd & 3rd choices (synced to Cloud Sync)",
+        SHOWO, 2, "mine");
+  set_s(&subsS[5], "subsOpenSubtitles", "OpenSubtitles v3",
         "Include CinePaulo's built-in subtitle results and sync references", OO, 2, "true"); /* CUSTOM_FORK */
-  set_s(&subsS[2], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
+  set_s(&subsS[6], "subsForced", "Forced subtitles",
+        "When no other subtitle is chosen, the file\xe2\x80\x99s forced track in the language you hear", OO, 2, "true");
+  set_s(&subsS[7], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
         sizeof SIZES / sizeof *SIZES, "2");
-  set_s(&subsS[3], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
-  set_s(&subsS[4], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
-  set_s(&subsS[5], "subsOutlineColor", "Outline", "", OUTL, 2, "#000000");
-  set_s(&subsS[6], "subsBgStyle", "Background", "How dark the box behind the words is", BGS, sizeof BGS / sizeof *BGS,
+  set_s(&subsS[8], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
+  set_s(&subsS[9], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
+  set_s(&subsS[10], "subsOutlineColor", "Outline", "", OUTL, 2, "#000000");
+  set_s(&subsS[11], "subsEdge", "Text edge", "Outline and drop shadow are drawn in the Outline colour", EDGE,
+        sizeof EDGE / sizeof *EDGE, "outline");
+  set_s(&subsS[12], "subsBgStyle", "Background", "How dark the box behind the words is", BGS, sizeof BGS / sizeof *BGS,
         "0");
-  set_s(&subsS[7], "subsPos", "Position",
+  set_s(&subsS[13], "subsPos", "Position",
         "Moves the subtitles up or down. Also in the player. Not for a track the TV draws itself", SUBPOS,
         sizeof SUBPOS / sizeof *SUBPOS, "0");
-  set_s(&subsS[8], "subsAssStyle", "Styled subtitles",
+  set_s(&subsS[14], "subsAssStyle", "Styled subtitles",
         "Signs, fonts and effects as the film\xe2\x80\x99s own ASS / SSA subtitles draw them", ASSO, 2, "styled");
-  set_s(&subsS[9], "subsAutoSync", "Sync subtitles automatically",
-        "Lines up a downloaded subtitle that is out of time with the film. Off keeps the timing it comes with, for "
-        "add-ons that already sync theirs. You can still sync by hand in the player",
-        OO, 2, "true");
-  set_s(&subsS[10], "subsAutoTranslate", "Auto-translate missing subtitles",
-        "When no subtitle exists in your preferred languages, translate English or Spanish into your 1st language",
-        OO, 2, "true"); /* CUSTOM_FORK */
-  set_s(&subsS[11], "subsShown", "Subtitles shown",
-        "Choose My preferred languages (1st, 2nd & 3rd) or tick specific languages to show in the player",
-        SHOWO, 2, "mine");
-  set_s(&subsS[12], "subsEdge", "Text edge", "Outline and drop shadow are drawn in the Outline colour", EDGE,
-        sizeof EDGE / sizeof *EDGE, "outline");
-  set_s(&subsS[13], "subsFileFirst", "Subtitles in the file first",
-        "Use a matching subtitle in the file before any add-on", OO, 2,
-        "false");
-  set_s(&subsS[14], "subsForced", "Forced subtitles",
-        "When no other subtitle is chosen, the file\xe2\x80\x99s forced track in the language you hear", OO, 2, "true");
   set_s(&subsS[15], "subsFont", "Subtitle font", "", SUBFONT, 2, "onest");
   int nsubs = 16;
 #if SB_WEBOS
@@ -2307,9 +2305,6 @@ static void build(void) {
         COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
   set_s(&prefBase[PB_SUBS3], "subsLang3", "3rd subtitle language", "Third subtitle language priority",
         COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
-  set_s(&prefBase[PB_SUBSHOWN], "subsShown", "Subtitles shown",
-        "My preferred languages hides every language outside your 1st, 2nd & 3rd choices (synced to Cloud Sync)",
-        SHOWO, 2, "mine");
   static Opt reso[sizeof RESO / sizeof *RESO]; /* (its first choice names what the app runs on) */
   memcpy(reso, RESO, sizeof reso);
   reso[0].lb = FORM_SAYS("Best this TV can show", "Best fit for this computer", "Best for this device");
