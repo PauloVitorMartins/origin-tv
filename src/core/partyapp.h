@@ -37,6 +37,8 @@ typedef struct {
   char fromAvatar[400];
   char text[160];
   char effect[24]; /* "love", "movie", "nudge", "greeting" */
+  long long createdAt;
+  int read;
 } FamilyMessage;
 
 typedef struct {
@@ -73,10 +75,14 @@ int partyapp_unseen_recs(void);
 unsigned partyapp_recs_version(void);
 void partyapp_clear_unseen_recs(void);
 void partyapp_mark_recs_seen(void);
+void partyapp_remove_rec_by_id(const char *recId);
 void partyapp_remove_rec_by_imdb(const char *imdb);
 int partyapp_get_recs(FamilyRec *out, int max);
 unsigned partyapp_recs_list_version(void);
 void partyapp_send_message(const int *toPids, int nTo, const char *text, const char *effect);
+int partyapp_unread_msgs(void);
+void partyapp_mark_msg_read(const char *msgId, int all);
+void partyapp_send_reaction(const char *kind);
 int partyapp_get_activities(FamilyActivity *out, int max);
 int partyapp_activity_for(int profileId, FamilyActivity *out);
 void partyapp_refresh_inbox_now(void);

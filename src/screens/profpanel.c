@@ -135,7 +135,7 @@ static void act(int i) {
   }
   close_now();
   if (r == R_MSG) {
-    party_ui_show_send_msg(-1);
+    party_ui_show_msg_hub();
   } else if (r == R_SET) {
     if (update_avail())
       update_open(); /* an update waiting: straight to Settings > About */
@@ -252,11 +252,13 @@ static void draw(void) {
   float e = ease_apply(GLIDE_EASE, a);
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT, at[MAXP], np = profile_rows(at), nuv = nuvio();
   static const char *const ic[4] = { "g_heart", "nav_set", "set_logs", "set_out" };
-  const char *lb[4] = { T("Send message"), T("Settings"), T("Share logs"), T("Exit") };
+  const char *lb[4] = { T("Messages"), T("Settings"), T("Share logs"), T("Exit") };
   /* its size: the rows' words & activity lines decide the width (never narrower than 420) */
+  int unreadM = partyapp_unread_msgs();
   float tw = 0, upd = update_avail() ? 18 + text_width(T("Update available"), 20, 500, 0) : 0;
   for (int i = 0; i < NROWS; i++) {
-    float w = text_width(lb[i], 28, 500, 0) + (i == R_SET ? upd : 0);
+    float extra = (i == R_SET ? upd : (i == R_MSG && unreadM > 0 ? 44.0f : 0.0f));
+    float w = text_width(lb[i], 28, 500, 0) + extra;
     tw = w > tw ? w : tw;
   }
   for (int i = 0; i < np; i++) {
@@ -370,6 +372,17 @@ static void draw(void) {
       gfx_opacity_push(ca);
       icon_draw(ic[r], mx(PIC_X + 8, 32), cy - 16, 32, ink);
       text_draw(lb[r], mx(TXT_X, 0), cy - text_line_height(28) / 2.0f, 28, 500, ink, 0, 0, al);
+      if (r == R_MSG && unreadM > 0) {
+        char mb[8];
+        if (unreadM > 9)
+          snprintf(mb, sizeof mb, "9+");
+        else
+          snprintf(mb, sizeof mb, "%d", unreadM);
+        float bw = unreadM > 9 ? 32.0f : 26.0f, bh = 26.0f;
+        float bx = rtl ? cx + PAD + 14.0f : cx + W - PAD - 16.0f - bw;
+        gfx_rrect(bx, cy - bh * 0.5f, bw, bh, bh * 0.5f, RGB(244, 63, 94));
+        text_draw(mb, bx + bw * 0.5f, cy - text_line_height(15) * 0.5f, 15, 700, WHITE_A(255), 0, bw, ALIGN_CENTER);
+      }
       if (r == R_SET && upd > 0) { /* an update waiting: said here; the bar's dot pointed to it */
         float lw = text_width(lb[r], 28, 500, 0), dx = rtl ? SB_W - TXT_X - lw - 14 : TXT_X + lw + 14;
         gfx_circle(dx, cy, 5, on ? INK_ON : UPD_DOT);

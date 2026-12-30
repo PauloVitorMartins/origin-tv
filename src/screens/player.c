@@ -6141,15 +6141,24 @@ static void check_prompt(void) {
       nb++;
     }
     P.prompt.nbtn = nb;
-    /* credits + autoplay on: "Next episode" fills up over 25s and plays by itself unless you pick something */
-    if (P.next.has && sleepT.mode != SLEEP_EPISODE && strcmp(store_get("bingeWatch", "true"), "false") &&
-        strcmp(store_get("enableNextVideo", "true"), "false")) {
+    /* credits + autoplay on: "Next episode" fills up over 25s (disabled during Watch Party so BOTH can rate!) */
+    if (P.next.has && !partyapp_active() && sleepT.mode != SLEEP_EPISODE &&
+        strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false")) {
       P.prompt.autoN = 1;
       P.prompt.t0 = P.prompt.tick = now_();
       P.prompt.adur = NEXT_EP_ADUR;
     }
   }
   P.prompt.idx = P.prompt.nbtn ? P.prompt.nbtn - 1 : 0;
+  /* CUSTOM_FORK: When finishing together in a Watch Party, focus directly on Rate so BOTH profiles rate on Trakt! */
+  if (want == 3 && partyapp_active() && canRate) {
+    for (int i = 0; i < P.prompt.nbtn; i++) {
+      if (!strcmp(P.prompt.b[i].id, "rate_movie") || !strcmp(P.prompt.b[i].id, "rate_ep")) {
+        P.prompt.idx = i;
+        break;
+      }
+    }
+  }
   if (want && big && P.mode == 0)
     P.mode = 3; /* the credits card takes the focus */
   if (!want && P.mode == 3)
@@ -7272,6 +7281,25 @@ static void tray_data(void) {
     } else {
       snprintf(P.tray.title, sizeof P.tray.title, "%s   %s   (%d)%s", T("Watch Party"), in.code, in.nMembers,
                in.connected ? "" : T(" • Connecting…"));
+      /* CUSTOM_FORK: 1-click Live Reactions inside active Watch Party! */
+      {
+        static const struct {
+          const char *u;
+          const char *lb;
+        } RXS[] = {
+          { "react:love", "\xe2\x9d\xa4\xef\xb8\x8f  Amei" },
+          { "react:laugh", "\xf0\x9f\x98\x82  Ri demais" },
+          { "react:wow", "\xf0\x9f\xa4\xaf  Chocado" },
+          { "react:cry", "\xf0\x9f\x98\xad  Emocionante" },
+          { "react:fire", "\xf0\x9f\x94\xa5  Foda demais" },
+          { "react:clap", "\xf0\x9f\x91\x8f  Aplausos" }
+        };
+        for (int ri = 0; ri < 6; ri++) {
+          TItem *rx = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+          snprintf(rx->lb, sizeof rx->lb, "%s", RXS[ri].lb);
+          snprintf(rx->u, sizeof rx->u, "%s", RXS[ri].u);
+        }
+      }
       int mePid = sp_current();
       int otherCnt = 0;
       for (int i = 0; i < sp_count(); i++) {
@@ -7697,6 +7725,8 @@ static void choose(TItem *it) {
       close_tray();
       party_ui_show_join_code();
       return;
+    } else if (!strncmp(it->u, "react:", 6)) {
+      partyapp_send_reaction(it->u + 6);
     } else if (!strcmp(it->u, "invite_all")) {
       partyapp_invite_all();
     } else if (!strncmp(it->u, "invite:", 7)) {

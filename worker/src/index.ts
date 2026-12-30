@@ -2845,24 +2845,42 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         }
       }
 
-      let message: Record<string, unknown> | null = null;
-      const msgRaw = await storeGet(env, `msg_inbox:${pid}`);
-      if (msgRaw) {
+      let unreadMsgCount = 0;
+      let msgBoxVersion = 0;
+      let latestUnreadMsg: Record<string, unknown> | null = null;
+      const boxRaw = await storeGet(env, `msg_box:${pid}`);
+      if (boxRaw) {
         try {
-          const m = JSON.parse(msgRaw) as Record<string, unknown>;
-          const createdAt = Number(m.createdAt || 0);
-          if (m.id && nowSec - createdAt <= 900) {
-            message = m;
+          const parsed = JSON.parse(boxRaw) as { version?: number; items?: Array<Record<string, unknown>> };
+          msgBoxVersion = parsed.version || 0;
+          if (Array.isArray(parsed.items)) {
+            for (const m of parsed.items) {
+              if (!m.read) {
+                unreadMsgCount++;
+                if (!latestUnreadMsg) latestUnreadMsg = m;
+              }
+            }
           }
         } catch {
           // ignore
         }
       }
 
-      return jsonResponse({ ok: true, serverNowMs: nowMs, invite, unseenRecs, recsVersion, latestRec, message, activities });
+      return jsonResponse({
+        ok: true,
+        serverNowMs: nowMs,
+        invite,
+        unseenRecs,
+        recsVersion,
+        latestRec,
+        message: latestUnreadMsg,
+        unreadMsgCount,
+        msgBoxVersion,
+        activities,
+      });
     }
 
-    // Quick Family Messages API
+    // Persistent Family Message Box API (supports offline accumulation without flooding!)
     if (path === "/api/messages/send" && request.method === "POST") {
       if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
@@ -2878,7 +2896,17 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       const nowSec = Math.floor(Date.now() / 1000);
       const msgId = `${Date.now()}-${fromPid}`;
       for (const pid of targets) {
-        await storePut(env, `msg_inbox:${pid}`, JSON.stringify({
+        let box: { version: number; items: Array<Record<string, unknown>> } = { version: 0, items: [] };
+        const raw = await storeGet(env, `msg_box:${pid}`);
+        if (raw) {
+          try {
+            const p = JSON.parse(raw) as { version?: number; items?: Array<Record<string, unknown>> };
+            box = { version: p.version || 0, items: Array.isArray(p.items) ? p.items : [] };
+          } catch {
+            // reset
+          }
+        }
+        box.items.unshift({
           id: msgId,
           fromProfileId: fromPid,
           fromName,
@@ -2886,30 +2914,81 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           text,
           effect,
           createdAt: nowSec,
-        }), 900);
+          read: false,
+        });
+        if (box.items.length > 30) box.items = box.items.slice(0, 30);
+        box.version = (box.version || 0) + 1;
+        await storePut(env, `msg_box:${pid}`, JSON.stringify(box));
       }
       return jsonResponse({ ok: true, id: msgId, sentTo: targets });
     }
 
-    const msgAckMatch = path.match(/^\/api\/profile\/([1-6])\/message\/ack$/);
+    const msgAckMatch = path.match(/^\/api\/profile\/([1-6])\/message(?:\/ack|s\/read)$/);
     if (msgAckMatch && request.method === "POST") {
       if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
       const pid = msgAckMatch[1];
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const ackId = String(body.id || "");
-      if (ackId) {
-        const raw = await storeGet(env, `msg_inbox:${pid}`);
-        if (raw) {
-          try {
-            const m = JSON.parse(raw) as { id?: string };
-            if (!m.id || m.id === ackId) await storeDelete(env, `msg_inbox:${pid}`);
-          } catch {
-            await storeDelete(env, `msg_inbox:${pid}`);
+      const markAll = body.all === true || !ackId;
+      const raw = await storeGet(env, `msg_box:${pid}`);
+      if (raw) {
+        try {
+          const p = JSON.parse(raw) as { version?: number; items?: Array<Record<string, unknown>> };
+          if (Array.isArray(p.items)) {
+            let changed = false;
+            for (const m of p.items) {
+              if (!m.read && (markAll || m.id === ackId)) {
+                m.read = true;
+                changed = true;
+              }
+            }
+            if (changed) {
+              await storePut(env, `msg_box:${pid}`, JSON.stringify({ version: (p.version || 0) + 1, items: p.items }));
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      await storeDelete(env, `msg_inbox:${pid}`);
+      return jsonResponse({ ok: true });
+    }
+
+    const msgsGetMatch = path.match(/^\/api\/profile\/([1-6])\/messages$/);
+    if (msgsGetMatch && request.method === "GET") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = msgsGetMatch[1];
+      let box: { version: number; items: Array<Record<string, unknown>> } = { version: 0, items: [] };
+      const raw = await storeGet(env, `msg_box:${pid}`);
+      if (raw) {
+        try {
+          const p = JSON.parse(raw) as { version?: number; items?: Array<Record<string, unknown>> };
+          box = { version: p.version || 0, items: Array.isArray(p.items) ? p.items : [] };
+        } catch {
+          // ignore
+        }
+      }
+      if (url.searchParams.get("markRead") === "1") {
+        let changed = false;
+        for (const m of box.items) {
+          if (!m.read) {
+            m.read = true;
+            changed = true;
           }
         }
-      } else {
-        await storeDelete(env, `msg_inbox:${pid}`);
+        if (changed) {
+          box.version = (box.version || 0) + 1;
+          await storePut(env, `msg_box:${pid}`, JSON.stringify(box));
+        }
       }
+      const unreadCount = box.items.filter((x) => !x.read).length;
+      return jsonResponse({ ok: true, serverNowSec: Math.floor(Date.now() / 1000), version: box.version, unreadCount, items: box.items });
+    }
+
+    if (msgsGetMatch && request.method === "DELETE") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = msgsGetMatch[1];
+      await storePut(env, `msg_box:${pid}`, JSON.stringify({ version: Math.floor(Date.now() / 1000), items: [] }));
       return jsonResponse({ ok: true });
     }
 
@@ -3148,6 +3227,29 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       if (members.length === 0) room.ended = true;
       await storePut(env, `wp_room:${code}`, JSON.stringify(room), members.length ? 14400 : 300);
       return jsonResponse({ ok: true });
+    }
+
+    const partyReactMatch = path.match(/^\/api\/party\/([^/]+)\/react$/);
+    if (partyReactMatch && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const code = normPartyCode(partyReactMatch[1]);
+      const roomRaw = await storeGet(env, `wp_room:${code}`);
+      if (!roomRaw) return jsonResponse({ error: "room_not_found" }, 404);
+      const room = JSON.parse(roomRaw) as Record<string, unknown>;
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const kind = String(body.kind || "love").slice(0, 16);
+      const fromName = String(body.fromName || "CinePaulo").slice(0, 48);
+      const fromProfileId = Number(body.fromProfileId || 1);
+      const nowMs = Date.now();
+      room.reaction = {
+        id: `${nowMs}-${fromProfileId}`,
+        fromProfileId,
+        fromName,
+        kind,
+        atMs: nowMs,
+      };
+      await storePut(env, `wp_room:${code}`, JSON.stringify(room), 14400);
+      return jsonResponse({ ok: true, reaction: room.reaction });
     }
 
     const partyGetMatch = path.match(/^\/api\/party\/([^/]+)$/);

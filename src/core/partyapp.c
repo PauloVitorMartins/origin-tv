@@ -62,7 +62,9 @@ static struct {
   char toastedCode[16];
   char alertedRecId[64];
   char lastMsgId[64];
+  char lastReactionId[64];
   int unseenRecs;
+  int unreadMsgs;
   unsigned recsVersion;
   unsigned recsFetchedVer;
   unsigned recsListVer;
@@ -259,6 +261,23 @@ static void apply_room_json(const cJSON *root, int isJoinOrCreate) {
     const char *joined = W.members[W.nMembers - 1].name;
     if (!W.members[W.nMembers - 1].isSelf)
       toast(T1("{name} joined the party", "name", joined), 3000, NULL);
+  }
+
+  /* Live Watch Party reaction bubble delivered piggyback inside the 2s room poll (zero extra requests!) */
+  const cJSON *react = js_obj(room, "reaction");
+  if (react) {
+    const char *rid = js_str(react, "id", "");
+    long long rat = (long long)js_num(react, "atMs", 0);
+    long long srv = (long long)srvNow;
+    if (*rid && strcmp(rid, W.lastReactionId) != 0) {
+      snprintf(W.lastReactionId, sizeof W.lastReactionId, "%s", rid);
+      int rpid = (int)js_num(react, "fromProfileId", 0);
+      if (!isJoinOrCreate && rpid != sp_current() && (!srv || !rat || llabs(srv - rat) <= 10000)) {
+        const char *rname = js_str(react, "fromName", "CinePaulo");
+        const char *rkind = js_str(react, "kind", "love");
+        party_ui_show_reaction(rname, rkind);
+      }
+    }
   }
 
   /* If guest just joined or host switched episode/movie, open the party media in the player! */
@@ -537,16 +556,35 @@ static void fetch_recs_list(int pid) {
   net_get_hdr(url, hdr, on_recs_list_done, (void *)(uintptr_t)pid);
 }
 
-static void ack_msg_remote(int pid, const char *msgId) {
-  if (pid <= 0 || !msgId || !*msgId || !cloudsync_connected())
+static void mark_msg_read_remote(int pid, const char *msgId, int all) {
+  if (pid <= 0 || !cloudsync_connected())
     return;
-  char base[320], url[440], hdr[384], body[160];
+  char base[320], url[440], hdr[384], body[180];
   cloudsync_base_url(base, sizeof base);
   if (!make_auth_hdr(hdr, sizeof hdr, 1))
     return;
-  snprintf(url, sizeof url, "%s/api/profile/%d/message/ack", base, pid);
-  snprintf(body, sizeof body, "{\"id\":\"%s\"}", msgId);
+  snprintf(url, sizeof url, "%s/api/profile/%d/messages/read", base, pid);
+  if (all || !msgId || !*msgId)
+    snprintf(body, sizeof body, "{\"all\":true}");
+  else
+    snprintf(body, sizeof body, "{\"id\":\"%s\"}", msgId);
   net_post_hdr_t(url, body, NULL, hdr, 6000, NULL, NULL);
+}
+
+static void persist_last_id(const char *prefix, int pid, const char *id) {
+  if (!id || !*id || pid <= 0)
+    return;
+  char k[48];
+  snprintf(k, sizeof k, "%s_%d", prefix, pid);
+  store_set(k, id);
+}
+
+static const char *load_last_id(const char *prefix, int pid) {
+  if (pid <= 0)
+    return "";
+  char k[48];
+  snprintf(k, sizeof k, "%s_%d", prefix, pid);
+  return store_get(k, "");
 }
 
 static void on_inbox_done(int st, const unsigned char *body, size_t len, void *ud) {
@@ -561,6 +599,7 @@ static void on_inbox_done(int st, const unsigned char *body, size_t len, void *u
     if (srvNow > 1e11)
       W.serverOffMs = (long long)srvNow - now_ms();
     W.unseenRecs = (int)js_num(j, "unseenRecs", 0);
+    W.unreadMsgs = (int)js_num(j, "unreadMsgCount", 0);
     unsigned rv = (unsigned)js_num(j, "recsVersion", 0);
     if (rv != W.recsVersion)
       W.recsVersion = rv;
@@ -585,13 +624,14 @@ static void on_inbox_done(int st, const unsigned char *body, size_t len, void *u
       }
     }
 
-    /* 2) Live Quick Family Message (instant animated pop-up in menu OR compact HUD in player!) */
+    /* 2) Latest Unread Quick Family Message (strictly persisted ID -> NEVER floods or reappears!) */
     const cJSON *msg = js_obj(j, "message");
-    if (msg) {
+    if (msg && W.unreadMsgs > 0) {
       const char *mid = js_str(msg, "id", "");
-      if (*mid && strcmp(mid, W.lastMsgId) != 0) {
+      const char *savedMid = load_last_id("cpLastMsgId", pid);
+      if (*mid && strcmp(mid, W.lastMsgId) != 0 && strcmp(mid, savedMid) != 0) {
         snprintf(W.lastMsgId, sizeof W.lastMsgId, "%s", mid);
-        ack_msg_remote(pid, mid);
+        persist_last_id("cpLastMsgId", pid, mid);
         FamilyMessage fm;
         memset(&fm, 0, sizeof fm);
         snprintf(fm.id, sizeof fm.id, "%s", mid);
@@ -600,6 +640,7 @@ static void on_inbox_done(int st, const unsigned char *body, size_t len, void *u
         snprintf(fm.fromAvatar, sizeof fm.fromAvatar, "%s", js_str(msg, "fromAvatar", ""));
         snprintf(fm.text, sizeof fm.text, "%s", js_str(msg, "text", ""));
         snprintf(fm.effect, sizeof fm.effect, "%s", js_str(msg, "effect", "greeting"));
+        fm.createdAt = (long long)js_num(msg, "createdAt", 0);
         for (int i = 0; i < sp_count(); i++) {
           NvProfile pf;
           if (sp_get(i, &pf) && pf.index == fm.fromProfileId) {
@@ -611,11 +652,23 @@ static void on_inbox_done(int st, const unsigned char *body, size_t len, void *u
           }
         }
         if (fm.text[0]) {
-          if (player_open() || app_overlay || SCR == SCR_LOGIN)
+          if (player_open() || app_overlay || SCR == SCR_LOGIN) {
+            /* Ultra-discreet player pill: mark read immediately so it never pops again */
+            mark_msg_read_remote(pid, mid, 0);
+            if (W.unreadMsgs > 0)
+              W.unreadMsgs--;
             party_ui_show_player_msg(&fm);
-          else
-            party_ui_show_menu_msg(&fm);
+          } else {
+            /* Menu pop-up shows latest message + total unread count if multiple arrived while offline */
+            mark_msg_read_remote(pid, mid, 0);
+            party_ui_show_menu_msg(&fm, W.unreadMsgs);
+            if (W.unreadMsgs > 0)
+              W.unreadMsgs--;
+          }
         }
+      } else if (*mid && !strcmp(mid, savedMid)) {
+        /* Already viewed on this device: make sure server knows it's read so it never comes back */
+        mark_msg_read_remote(pid, mid, 0);
       }
     }
 
@@ -648,12 +701,14 @@ static void on_inbox_done(int st, const unsigned char *body, size_t len, void *u
       }
     }
 
-    /* 4) Latest Unseen Recommendation Welcome Pop-up (zero flood — only latest rec + total new count!) */
+    /* 4) Latest Unseen Recommendation Welcome Pop-up (strictly persisted ID -> zero flood!) */
     const cJSON *lrec = js_obj(j, "latestRec");
     if (lrec && W.unseenRecs > 0) {
       FamilyRec fr;
       parse_rec_obj(lrec, &fr);
-      if (fr.id[0] && fr.title[0] && strcmp(fr.id, W.alertedRecId) != 0 && !rec_is_watched(&fr)) {
+      const char *savedRid = load_last_id("cpLastRecId", pid);
+      if (fr.id[0] && fr.title[0] && strcmp(fr.id, W.alertedRecId) != 0 && strcmp(fr.id, savedRid) != 0 &&
+          !rec_is_watched(&fr)) {
         W.pendingRecAlert = fr;
         W.pendingRecCount = W.unseenRecs;
         W.hasPendingRecAlert = 1;
@@ -956,6 +1011,8 @@ void partyapp_mark_recs_seen(void) {
   W.unseenRecs = 0;
   W.hasPendingRecAlert = 0;
   int pid = sp_current();
+  if (pid > 0 && W.alertedRecId[0])
+    persist_last_id("cpLastRecId", pid, W.alertedRecId);
   if (pid <= 0 || !cloudsync_connected())
     return;
   char base[320], url[440], hdr[384];
@@ -964,6 +1021,38 @@ void partyapp_mark_recs_seen(void) {
     return;
   snprintf(url, sizeof url, "%s/api/profile/%d/recs/seen", base, pid);
   net_post_hdr_t(url, "{}", NULL, hdr, 6000, NULL, NULL);
+}
+void partyapp_remove_rec_by_id(const char *recId) {
+  if (!recId || !*recId)
+    return;
+  int pid = sp_current();
+  int out = 0, removed = 0;
+  for (int i = 0; i < W.nRecs; i++) {
+    if (!strcmp(W.recs[i].id, recId)) {
+      removed = 1;
+      continue;
+    }
+    if (out != i)
+      W.recs[out] = W.recs[i];
+    out++;
+  }
+  if (removed) {
+    W.nRecs = out;
+    W.recsListVer++;
+  }
+  if (W.nRecs == 0) {
+    W.unseenRecs = 0;
+    W.hasPendingRecAlert = 0;
+  }
+  if (pid > 0 && cloudsync_connected()) {
+    char base[320], enc[128], url[512], hdr[384];
+    cloudsync_base_url(base, sizeof base);
+    if (make_auth_hdr(hdr, sizeof hdr, 0)) {
+      url_enc_part(recId, enc, sizeof enc);
+      snprintf(url, sizeof url, "%s/api/profile/%d/recs/%s", base, pid, enc);
+      net_send("DELETE", url, hdr, NULL, 0, 8000, NULL, NULL);
+    }
+  }
 }
 void partyapp_remove_rec_by_imdb(const char *imdb) {
   if (!imdb || !*imdb)
@@ -1032,6 +1121,42 @@ void partyapp_send_message(const int *toPids, int nTo, const char *text, const c
   if (!body)
     return;
   net_post_hdr_t(url, body, NULL, hdr, 8000, on_msg_sent, NULL);
+  free(body);
+}
+int partyapp_unread_msgs(void) {
+  return W.unreadMsgs;
+}
+void partyapp_mark_msg_read(const char *msgId, int all) {
+  int pid = sp_current();
+  if (all)
+    W.unreadMsgs = 0;
+  else if (W.unreadMsgs > 0)
+    W.unreadMsgs--;
+  if (pid > 0 && msgId && *msgId)
+    persist_last_id("cpLastMsgId", pid, msgId);
+  mark_msg_read_remote(pid, msgId, all);
+}
+void partyapp_send_reaction(const char *kind) {
+  if (!W.active || !W.code[0] || !kind || !*kind || !cloudsync_connected())
+    return;
+  char base[320], url[440], hdr[384], meName[64], meAv[400];
+  int pid = 1;
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1))
+    return;
+  current_profile_info(&pid, meName, sizeof meName, meAv, sizeof meAv);
+  snprintf(url, sizeof url, "%s/api/party/%s/react", base, W.code);
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddNumberToObject(j, "fromProfileId", pid);
+  cJSON_AddStringToObject(j, "fromName", meName);
+  cJSON_AddStringToObject(j, "kind", kind);
+  char *body = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (!body)
+    return;
+  /* Show immediately on sender's screen too for instant tactile delight! */
+  party_ui_show_reaction(meName, kind);
+  net_post_hdr_t(url, body, NULL, hdr, 6000, NULL, NULL);
   free(body);
 }
 int partyapp_get_activities(FamilyActivity *out, int max) {
@@ -1123,9 +1248,10 @@ void partyapp_tick(void) {
     W.lastInboxAt = 0;
     W.dismissedCode[0] = 0;
     W.toastedCode[0] = 0;
-    W.alertedRecId[0] = 0;
-    W.lastMsgId[0] = 0;
+    snprintf(W.alertedRecId, sizeof W.alertedRecId, "%s", load_last_id("cpLastRecId", pid));
+    snprintf(W.lastMsgId, sizeof W.lastMsgId, "%s", load_last_id("cpLastMsgId", pid));
     W.unseenRecs = 0;
+    W.unreadMsgs = 0;
     W.recsVersion = 0;
     W.recsFetchedVer = 0;
     W.nRecs = 0;
@@ -1144,6 +1270,7 @@ void partyapp_tick(void) {
   if (W.hasPendingRecAlert && !player_open() && !app_overlay && SCR != SCR_LOGIN && SCR != SCR_RECS) {
     W.hasPendingRecAlert = 0;
     snprintf(W.alertedRecId, sizeof W.alertedRecId, "%s", W.pendingRecAlert.id);
+    persist_last_id("cpLastRecId", pid, W.alertedRecId);
     party_ui_show_rec_alert(&W.pendingRecAlert, W.pendingRecCount);
   }
 

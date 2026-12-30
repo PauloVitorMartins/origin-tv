@@ -28,7 +28,10 @@
 #include "screens/revpanel.h"
 #include "screens/catgrid.h"
 #include "core/tmcol.h"
+#include "core/json.h" /* CUSTOM_FORK: js_str for tmdb external_ids resolution */
 #include "ui/glass.h"
+extern int tmdb_has_key(void);
+extern unsigned tmdb_request(const char *path, NetCb cb, void *ud);
 #include "screens/welcome.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
@@ -1501,6 +1504,22 @@ void topnav_draw(void) {
         gfx_circle(dx, dy, 7, PAGE);
         gfx_circle(dx, dy, 5, UPD_DOT);
       }
+      /* CUSTOM_FORK: Compact Apple-style unread family message counter badge on profile avatar */
+      int unreadM = partyapp_unread_msgs();
+      if (unreadM > 0) {
+        char mb[8];
+        if (unreadM > 9)
+          snprintf(mb, sizeof mb, "9+");
+        else
+          snprintf(mb, sizeof mb, "%d", unreadM);
+        float bw = unreadM > 9 ? 26.0f : 22.0f, bh = 22.0f;
+        float bx = rtl ? px - 6.0f : px + PIC_D - bw + 8.0f;
+        float by = py + PIC_D - bh + 5.0f;
+        gfx_rrect(bx - 2.0f, by - 2.0f, bw + 4.0f, bh + 4.0f, (bh + 4.0f) * 0.5f, PAGE);
+        gfx_rrect(bx, by, bw, bh, bh * 0.5f, RGB(244, 63, 94));
+        text_draw(mb, bx + bw * 0.5f, by + (bh - text_line_height(13)) * 0.5f, 13, 700, WHITE_A(255), 0, bw,
+                  ALIGN_CENTER);
+      }
       gfx_opacity_pop();
     }
   }
@@ -2217,6 +2236,40 @@ void app_link_tick(void) {
   if (ok)
     app_open_external(t, "");
 }
+typedef struct {
+  unsigned gen;
+  Item it;
+} AppTmdbResolve;
+static unsigned appTmdbResGen;
+static unsigned appTmdbResReq;
+
+static void on_app_tmdb_resolve(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  AppTmdbResolve *ctx = (AppTmdbResolve *)ud;
+  if (!ctx)
+    return;
+  unsigned gen = ctx->gen;
+  Item it = ctx->it;
+  free(ctx);
+  if (gen != appTmdbResGen)
+    return;
+  appTmdbResReq = 0;
+  if (st == 200 && body) {
+    cJSON *j = net_json(body);
+    const char *im = js_str(j, "imdb_id", "");
+    if (im && *im) {
+      snprintf(it.id, sizeof it.id, "%s", im);
+      if (!it.logo[0])
+        snprintf(it.logo, sizeof it.logo, "https://images.metahub.space/logo/medium/%s/img", im);
+    }
+    net_json_free(j);
+  }
+  DetailParams p;
+  memset(&p, 0, sizeof p);
+  p.it = it;
+  app_go(SCR_DETAIL, &p, 0);
+}
+
 void app_open_item(const Item *it) {
   if (SCR == SCR_SEARCH)
     search_opened(it);
@@ -2234,6 +2287,37 @@ void app_open_item(const Item *it) {
   if (it->video) { /* a video plays, a channel opens its page: never a film's page */
     videos_open(it);
     return;
+  }
+  /* CUSTOM_FORK: transparently resolve tmdb:<id> items (e.g. Home Seasonal Carousel) to IMDb IDs */
+  if (!strncmp(it->id, "tmdb:", 5)) {
+    int tid = atoi(it->id + 5);
+    int isS = !strcmp(it->type, "series");
+    const char *cachedIm = tid > 0 ? traktrows_imdb_for_tmdb(tid, isS) : NULL;
+    if (cachedIm && *cachedIm) {
+      DetailParams p;
+      memset(&p, 0, sizeof p);
+      p.it = *it;
+      snprintf(p.it.id, sizeof p.it.id, "%s", cachedIm);
+      if (!p.it.logo[0])
+        snprintf(p.it.logo, sizeof p.it.logo, "https://images.metahub.space/logo/medium/%s/img", cachedIm);
+      app_go(SCR_DETAIL, &p, 0);
+      return;
+    }
+    if (tid > 0 && tmdb_has_key()) {
+      if (appTmdbResReq)
+        net_cancel_queued(appTmdbResReq);
+      AppTmdbResolve *ctx = malloc(sizeof *ctx);
+      if (ctx) {
+        ctx->gen = ++appTmdbResGen;
+        ctx->it = *it;
+        char path[96];
+        snprintf(path, sizeof path, "/%s/%d/external_ids", isS ? "tv" : "movie", tid);
+        appTmdbResReq = tmdb_request(path, on_app_tmdb_resolve, ctx);
+        if (appTmdbResReq)
+          return;
+        free(ctx);
+      }
+    }
   }
   DetailParams p;
   memset(&p, 0, sizeof p);

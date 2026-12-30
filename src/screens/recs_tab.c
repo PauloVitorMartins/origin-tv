@@ -261,26 +261,25 @@ static void delete_focused_rec(void) {
   const RecCard *fc = focused_card();
   if (!fc || !fc->id[0])
     return;
-  char base[320], url[480], tok[256], hdr[384];
-  cloudsync_base_url(base, sizeof base);
-  if (!cloudsync_auth_token(tok, sizeof tok))
-    return;
-  int pid = sp_current();
-  if (pid <= 0)
-    pid = 1;
-  snprintf(url, sizeof url, "%s/api/profile/%d/recs/%s", base, pid, fc->id);
-  snprintf(hdr, sizeof hdr, "Authorization: Bearer %s", tok);
-  net_send("DELETE", url, hdr, NULL, 0, 8000, NULL, NULL);
-
-  /* Remove optimistically from local list without flicker */
   char delId[64];
   snprintf(delId, sizeof delId, "%s", fc->id);
+  /* Sync removal across BOTH Worker D1 and local partyapp Home cache immediately */
+  partyapp_remove_rec_by_id(delId);
+  partyapp_mark_recs_seen();
+
   int k = 0;
   for (int i = 0; i < R.nItems; i++)
     if (strcmp(R.items[i].id, delId) != 0)
       R.items[k++] = R.items[i];
   R.nItems = k;
   rebuild_rows();
+  if (R.nItems == 0) {
+    /* Clear hero backdrop immediately when the last recommendation is removed! */
+    R.bgCur[0] = 0;
+    R.bgPrev[0] = 0;
+    R.actIdx = 0;
+    R.zone = 0;
+  }
   ensure_scroll(0);
   sound_play(SND_TOGGLE);
   toast(T("Recommendation removed"), 2200, NULL);
@@ -388,6 +387,10 @@ static int key(int k) {
     open_card(focused_card());
     return 1;
   }
+  if (k == K_MENU || k == K_RED) {
+    delete_focused_rec();
+    return 1;
+  }
   if (k == K_BACK) {
     topnav_focus();
     return 1;
@@ -428,29 +431,34 @@ static void draw(void) {
   gfx_rect(0, 0, SB_W, SB_H, RGB(8, 9, 13));
   const RecCard *fc = focused_card();
 
-  /* 1) Hero backdrop */
-  if (fc && fc->backdrop[0] && strcmp(fc->backdrop, R.bgCur) != 0) {
+  /* 1) Hero backdrop (cleared immediately when no recommendations remain!) */
+  if (!fc) {
+    R.bgCur[0] = 0;
+    R.bgPrev[0] = 0;
+  } else if (fc->backdrop[0] && strcmp(fc->backdrop, R.bgCur) != 0) {
     snprintf(R.bgPrev, sizeof R.bgPrev, "%s", R.bgCur);
     snprintf(R.bgCur, sizeof R.bgCur, "%s", fc->backdrop);
     R.bgSwitch = app_now();
   }
   float heroH = 540.0f, boxAsp = SB_W / heroH;
-  float k = clampf((float)((app_now() - R.bgSwitch) / 0.45), 0.0f, 1.0f);
-  float curAsp = 0.0f, prevAsp = 0.0f;
-  GLuint curTex = R.bgCur[0] ? img_get(R.bgCur, 1280, 720, &curAsp) : 0;
-  if (k < 1.0f && R.bgPrev[0]) {
-    GLuint prevTex = img_get(R.bgPrev, 1280, 720, &prevAsp);
-    if (prevTex && prevAsp > 0.1f) {
-      float u0, v0, u1, v1;
-      img_cover_uv(prevAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
-      gfx_image(prevTex, 0, 0, SB_W, heroH, 0, WHITE_A(200), u0, v0, u1, v1);
+  if (fc) {
+    float k = clampf((float)((app_now() - R.bgSwitch) / 0.45), 0.0f, 1.0f);
+    float curAsp = 0.0f, prevAsp = 0.0f;
+    GLuint curTex = R.bgCur[0] ? img_get(R.bgCur, 1280, 720, &curAsp) : 0;
+    if (k < 1.0f && R.bgPrev[0]) {
+      GLuint prevTex = img_get(R.bgPrev, 1280, 720, &prevAsp);
+      if (prevTex && prevAsp > 0.1f) {
+        float u0, v0, u1, v1;
+        img_cover_uv(prevAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
+        gfx_image(prevTex, 0, 0, SB_W, heroH, 0, WHITE_A(200), u0, v0, u1, v1);
+      }
     }
-  }
-  if (curTex && curAsp > 0.1f) {
-    float u0, v0, u1, v1;
-    img_cover_uv(curAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
-    float ka = k < 1.0f ? ease_apply(EASE_CSS_EASE, k) : 1.0f;
-    gfx_image(curTex, 0, 0, SB_W, heroH, 0, WHITE_A((int)(205.0f * ka)), u0, v0, u1, v1);
+    if (curTex && curAsp > 0.1f) {
+      float u0, v0, u1, v1;
+      img_cover_uv(curAsp, boxAsp, 1, &u0, &v0, &u1, &v1);
+      float ka = k < 1.0f ? ease_apply(EASE_CSS_EASE, k) : 1.0f;
+      gfx_image(curTex, 0, 0, SB_W, heroH, 0, WHITE_A((int)(205.0f * ka)), u0, v0, u1, v1);
+    }
   }
   gfx_rrect_h(0, 0, SB_W * 0.65f, heroH, 0, RGBA(8, 9, 13, 240), RGBA(8, 9, 13, 0));
   gfx_rrect_v(0, 0, SB_W, 135.0f, 0, RGBA(8, 9, 13, 185), RGBA(8, 9, 13, 0));
@@ -472,6 +480,8 @@ static void draw(void) {
     snprintf(meta, sizeof meta, "%s   \xc2\xb7   %s", fc->year[0] ? fc->year : "-",
              T(!strcmp(fc->type, "series") ? "Series" : "Movie"));
     text_draw(meta, padX, 212.0f, 20, 500, WHITE_A(190), 0, 800.0f, ALIGN_LEFT);
+    text_draw(T("OK opens details  \xc2\xb7  Hold OK removes"), padX, 244.0f, 14, 500, WHITE_A(120), 0.2f, 800.0f,
+              ALIGN_LEFT);
   } else {
     text_draw(T("Recommended for you"), padX, 138.0f, 44, 700, WHITE_A(252), -1.0f, 900.0f, ALIGN_LEFT);
     text_draw(T("Titles recommended by family profiles appear here"), padX, 204.0f, 20, 400, WHITE_A(155), 0, 900.0f,

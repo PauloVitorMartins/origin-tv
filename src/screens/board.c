@@ -1,6 +1,7 @@
 #include "core/videos.h"
 #include "core/traktrows.h" /* CUSTOM_FORK */
 #include "core/partyapp.h"  /* CUSTOM_FORK: Home Recommended carousel */
+#include "core/themes.h"    /* CUSTOM_FORK: Home Seasonal carousel */
 #include "screens/discover.h" /* CUSTOM_FORK */
 #include "core/a11y.h"
 #include "core/saved_collections.h"
@@ -118,6 +119,7 @@ typedef struct {
   float extra; /* rank: a Top 10 row (numerals); extra: the details under the open card (cinematic Home) */
   int isCw; /* the Continue Watching row itself, not a catalogue that has its name */
   int isRecs; /* CUSTOM_FORK: Home Recommended-by-family row right below Continue Watching */
+  int isSeasonal; /* CUSTOM_FORK: Home Seasonal themed carousel (Valentine / Halloween / Christmas) */
   int isMl; /* Home's My List row (Settings > Appearance > My List on Home) */
   int alIdx1, poster; /* the Anime tab: its row's place in the plan (+1; 0 none) and "portrait cover cards, no logo" */
 } Row;
@@ -202,6 +204,8 @@ typedef struct {
   int recsFeat; /* feat[] holds a For You page's billboard (else the Cinemeta spotlight's titles) */
   unsigned recsVer;
   unsigned familyRecsVer; /* CUSTOM_FORK: tracks partyapp_recs_list_version() for Home Recommended row */
+  int seasonalTheme;      /* CUSTOM_FORK: tracks themes_active() for Home Seasonal row */
+  unsigned seasonalGen;   /* CUSTOM_FORK: guards async TMDB/Cinemeta replies for Home Seasonal row */
   double tabReadyAt;
   int fy; /* Shows / Movies built from their For You page (else Cinemeta rows) */
   Tween topY;
@@ -1080,6 +1084,218 @@ static void board_recs_refresh(Board *b) {
       return;
     }
 }
+/* CUSTOM_FORK: Home Seasonal carousel right below Continue Watching & Recommended.
+   Active ONLY for Valentine's Day, Halloween & Christmas (NEVER for New Year or Off). */
+static const char *seasonal_row_title(int th) {
+  if (th == THEME_VALENTINE)
+    return "Valentine's Day Special";
+  if (th == THEME_HALLOWEEN)
+    return "Halloween Special";
+  if (th == THEME_CHRISTMAS)
+    return "Christmas Special";
+  return NULL;
+}
+static Row *board_seasonal_find(Board *b) {
+  for (int i = 0; i < b->n; i++)
+    if (b->rows[i].isSeasonal)
+      return &b->rows[i];
+  return NULL;
+}
+static void seasonal_apply_list(Board *b, ItemList l) {
+  Row *r = board_seasonal_find(b);
+  if (!r) {
+    itemlist_clear(&l);
+    return;
+  }
+  row_clear(r);
+  r->isSeasonal = 1;
+  r->items = l;
+  r->asked = 1;
+  r->resolved = 1;
+  r->hidden = !l.n;
+  r->closing = 0;
+  r->col = 0;
+  tween_set(&r->off, 0);
+  tween_set(&r->pos, 0);
+}
+static void seasonal_fill_christmas_curated(Board *b) {
+  static const struct {
+    const char *imdb, *title, *year;
+  } xmas[] = {
+    { "tt0099785", "Home Alone", "1990" },
+    { "tt4729430", "Klaus", "2019" },
+    { "tt0319343", "Elf", "2003" },
+    { "tt0170016", "How the Grinch Stole Christmas", "2000" },
+    { "tt0457939", "The Holiday", "2006" },
+    { "tt0314331", "Love Actually", "2003" },
+    { "tt0104431", "Home Alone 2: Lost in New York", "1992" },
+    { "tt0338348", "The Polar Express", "2004" },
+    { "tt0107688", "The Nightmare Before Christmas", "1993" },
+    { "tt0095016", "Die Hard", "1988" },
+    { "tt1067106", "A Christmas Carol", "2009" },
+    { "tt1430607", "Arthur Christmas", "2011" },
+    { "tt2990140", "The Christmas Chronicles", "2018" },
+    { "tt0111070", "The Santa Clause", "1994" },
+    { "tt0038650", "It's a Wonderful Life", "1946" },
+    { "tt0097958", "National Lampoon's Christmas Vacation", "1989" }
+  };
+  int n = (int)(sizeof xmas / sizeof xmas[0]);
+  ItemList l = { calloc((size_t)n, sizeof(Item)), 0, 0 };
+  if (!l.items)
+    return;
+  for (int i = 0; i < n; i++) {
+    Item *it = &l.items[l.n++];
+    snprintf(it->id, sizeof it->id, "%s", xmas[i].imdb);
+    snprintf(it->type, sizeof it->type, "movie");
+    snprintf(it->name, sizeof it->name, "%s", xmas[i].title);
+    snprintf(it->metaLine, sizeof it->metaLine, "%s", xmas[i].year);
+    snprintf(it->poster, sizeof it->poster, "https://images.metahub.space/poster/large/%s/img", xmas[i].imdb);
+    snprintf(it->background, sizeof it->background, "https://images.metahub.space/background/medium/%s/img",
+             xmas[i].imdb);
+    snprintf(it->logo, sizeof it->logo, "https://images.metahub.space/logo/medium/%s/img", xmas[i].imdb);
+    snprintf(it->videoId, sizeof it->videoId, "%s", xmas[i].imdb);
+  }
+  l.total = l.n;
+  seasonal_apply_list(b, l);
+}
+static void on_seasonal_cat(ItemList *l, int cached, void *ud) {
+  (void)cached;
+  Board *b = &boards[0];
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != b->seasonalGen || !l) {
+    itemlist_free(l);
+    return;
+  }
+  ItemList own = *l;
+  l->items = NULL;
+  l->n = 0;
+  l->total = 0;
+  itemlist_free(l);
+  seasonal_apply_list(b, own);
+}
+static void seasonal_fetch_fallback(Board *b, int th, unsigned gen) {
+  if (th == THEME_VALENTINE)
+    sb_catalog_url(CINEMETA "/catalog/movie/top/genre=Romance.json", "movie", 24, on_seasonal_cat,
+                   (void *)(uintptr_t)gen);
+  else if (th == THEME_HALLOWEEN)
+    sb_catalog_url(CINEMETA "/catalog/movie/top/genre=Horror.json", "movie", 24, on_seasonal_cat,
+                   (void *)(uintptr_t)gen);
+  else if (th == THEME_CHRISTMAS)
+    seasonal_fill_christmas_curated(b);
+}
+static void on_seasonal_tmdb(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  Board *b = &boards[0];
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != b->seasonalGen)
+    return;
+  ItemList l = { 0 };
+  if (st == 200 && body) {
+    cJSON *j = net_json(body);
+    cJSON *res = j ? cJSON_GetObjectItemCaseSensitive(j, "results") : NULL;
+    int n = res && cJSON_IsArray(res) ? cJSON_GetArraySize(res) : 0;
+    if (n > 24)
+      n = 24;
+    if (n > 0)
+      l.items = calloc((size_t)n, sizeof(Item));
+    if (l.items) {
+      for (int i = 0; i < n; i++) {
+        cJSON *o = cJSON_GetArrayItem(res, i);
+        int tid = o ? (int)js_num(o, "id", 0) : 0;
+        const char *title = o ? js_str(o, "title", "") : "";
+        const char *pp = o ? js_str(o, "poster_path", "") : "";
+        if (tid <= 0 || !title[0] || !pp[0])
+          continue;
+        Item *it = &l.items[l.n++];
+        const char *cachedIm = traktrows_imdb_for_tmdb(tid, 0);
+        if (cachedIm && *cachedIm) {
+          snprintf(it->id, sizeof it->id, "%s", cachedIm);
+          snprintf(it->logo, sizeof it->logo, "https://images.metahub.space/logo/medium/%s/img", cachedIm);
+        } else {
+          snprintf(it->id, sizeof it->id, "tmdb:%d", tid);
+        }
+        snprintf(it->type, sizeof it->type, "movie");
+        snprintf(it->name, sizeof it->name, "%s", title);
+        snprintf(it->description, sizeof it->description, "%s", js_str(o, "overview", ""));
+        const char *rd = js_str(o, "release_date", "");
+        double va = js_num(o, "vote_average", 0.0);
+        if (strlen(rd) >= 4 && va >= 1.0)
+          snprintf(it->metaLine, sizeof it->metaLine, "%.4s  \xe2\x98\x85 %.1f", rd, va);
+        else if (strlen(rd) >= 4)
+          snprintf(it->metaLine, sizeof it->metaLine, "%.4s", rd);
+        snprintf(it->poster, sizeof it->poster, "https://image.tmdb.org/t/p/w500%s", pp);
+        const char *bp = js_str(o, "backdrop_path", "");
+        if (bp[0])
+          snprintf(it->background, sizeof it->background, "https://image.tmdb.org/t/p/w1280%s", bp);
+        else
+          snprintf(it->background, sizeof it->background, "%s", it->poster);
+        snprintf(it->videoId, sizeof it->videoId, "%s", it->id);
+      }
+      l.total = l.n;
+      if (!l.n) {
+        free(l.items);
+        l.items = NULL;
+      }
+    }
+    net_json_free(j);
+  }
+  if (l.n > 0)
+    seasonal_apply_list(b, l);
+  else
+    seasonal_fetch_fallback(b, b->seasonalTheme, gen);
+}
+static void board_seasonal_load(Board *b, Row *r) {
+  int th = themes_active();
+  b->seasonalTheme = th;
+  unsigned gen = ++b->seasonalGen;
+  const char *ti = seasonal_row_title(th);
+  row_clear(r);
+  r->isSeasonal = 1;
+  r->asked = 1;
+  r->closing = 0;
+  r->col = 0;
+  tween_set(&r->off, 0);
+  tween_set(&r->pos, 0);
+  if (!ti) {
+    r->title[0] = 0;
+    r->hidden = 1;
+    r->resolved = 1;
+    return;
+  }
+  snprintf(r->title, sizeof r->title, "%s", ti);
+  r->hidden = 1;
+  r->resolved = 0;
+  if (tmdb_has_key()) {
+    const char *lg = i18n_lang();
+    const char *tlang = (lg && (!strcmp(lg, "pt") || !strcmp(lg, "pt-BR"))) ? "pt-BR" : (lg && *lg ? lg : "en-US");
+    char path[256];
+    if (th == THEME_VALENTINE)
+      snprintf(path, sizeof path,
+               "/discover/movie?language=%s&with_genres=10749&without_genres=27,99,16&vote_count.gte=450&vote_average.gte=7.0&sort_by=popularity.desc&page=1",
+               tlang);
+    else if (th == THEME_HALLOWEEN)
+      snprintf(path, sizeof path,
+               "/discover/movie?language=%s&with_genres=27&without_genres=99,10751&vote_count.gte=400&vote_average.gte=6.6&sort_by=popularity.desc&page=1",
+               tlang);
+    else
+      snprintf(path, sizeof path,
+               "/discover/movie?language=%s&with_keywords=207317|65|10103&without_genres=27,99&vote_count.gte=150&vote_average.gte=6.4&sort_by=popularity.desc&page=1",
+               tlang);
+    if (tmdb_request(path, on_seasonal_tmdb, (void *)(uintptr_t)gen))
+      return;
+  }
+  seasonal_fetch_fallback(b, th, gen);
+}
+static void board_seasonal_row(Board *b) {
+  Row *r = row_add(b, "", 0, 0);
+  if (r)
+    board_seasonal_load(b, r);
+}
+static void board_seasonal_refresh(Board *b) {
+  Row *r = board_seasonal_find(b);
+  if (r)
+    board_seasonal_load(b, r);
+}
 static void watch_again_row(Board *b, int noAnime, int slot) {
   ItemList items;
   if (lib_watch_again_items(&items, noAnime, RECS_PAGE_CARDS) < 8) {
@@ -1527,6 +1743,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     bill_fill(b, !keep, 0);
     board_cw_row(b);
     board_recs_row(b);
+    board_seasonal_row(b);
     board_ml_row(b);
     home_recs_rows(b);
   }
@@ -3926,7 +4143,8 @@ static void board_tick(float dt) {
      focus goes to the first row there is, and up with it as rows come in above, until a key or the pointer moves it */
   if (b->kind == 0 && b->n && !spotOn(b) && !b->userMoved && !topNav.active &&
       (b->autoRow || (b->rows[b->rowIdx].hidden &&
-                      (b->rows[b->rowIdx].isCw || b->rows[b->rowIdx].isRecs || b->rows[b->rowIdx].isMl)))) {
+                      (b->rows[b->rowIdx].isCw || b->rows[b->rowIdx].isRecs || b->rows[b->rowIdx].isSeasonal ||
+                       b->rows[b->rowIdx].isMl)))) {
     int first = first_visible_row(b, 0, 1);
     if (first >= 0) {
       b->autoRow = 1;
@@ -4004,7 +4222,7 @@ static void board_tick(float dt) {
       board_recs_refresh(b);
       board_ml_refresh(b);
     }
-    if (fr && (fr == cw || fr->isRecs || fr->isMl)) { /* (the focused row emptied: the focus goes to the next one shown) */
+    if (fr && (fr == cw || fr->isRecs || fr->isSeasonal || fr->isMl)) { /* (the focused row emptied: the focus goes to the next one shown) */
       if (fr->hidden) {
         int next = first_visible_row(b, b->rowIdx + 1, 1);
         if (next < 0)
@@ -4012,6 +4230,18 @@ static void board_tick(float dt) {
         if (next >= 0)
           b->rowIdx = next;
       }
+      hero_soon(b, 70);
+    }
+  }
+  if (b->kind == 0 && b->seasonalTheme != themes_active()) {
+    Row *fr = b->rowIdx < b->n ? &b->rows[b->rowIdx] : NULL;
+    board_seasonal_refresh(b);
+    if (fr && fr->isSeasonal && fr->hidden) {
+      int next = first_visible_row(b, b->rowIdx + 1, 1);
+      if (next < 0)
+        next = first_visible_row(b, b->rowIdx - 1, -1);
+      if (next >= 0)
+        b->rowIdx = next;
       hero_soon(b, 70);
     }
   }
@@ -4829,7 +5059,14 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   gfx_offset_push(nudge_x(&r->nudge), nudge_y(&r->nudge) + rx);
   if (ta < 1)
     gfx_opacity_push(ta);
-  text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 600, RGB(0xe9, 0xe9, 0xee), 0, SB_W - 104,
+  unsigned titleCol = RGB(0xe9, 0xe9, 0xee);
+  if (r->isSeasonal) {
+    int th = themes_active();
+    titleCol = th == THEME_VALENTINE ? RGB(255, 200, 216)
+             : th == THEME_HALLOWEEN ? RGB(255, 208, 152)
+                                     : RGB(248, 234, 198);
+  }
+  text_draw(T(r->title), rtl ? SB_W - 52 : 52, y + 18, 31, 600, titleCol, 0, SB_W - 104,
             rtl ? ALIGN_RIGHT : ALIGN_LEFT);
   if (ta < 1)
     gfx_opacity_pop();
