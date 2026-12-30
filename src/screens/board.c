@@ -239,8 +239,8 @@ static int live_list(const Board *b) {
 /* Settings > Home layout, on Home and the Shows / Movies tabs */
 enum { LAY_CLASSIC, LAY_CINE, LAY_COMBO };
 static int layout_want(void) {
-  const char *l = store_get("homeLayout", "cinematic");
-  return !strcmp(l, "classic") ? LAY_CLASSIC : !strcmp(l, "combined") ? LAY_COMBO : LAY_CINE;
+  /* CUSTOM_FORK: CinePaulo Home is purpose-built on the Cinematic layout (billboard + rich rows) */
+  return LAY_CINE;
 }
 static void layout_set(Board *b, int l) {
   b->cine = l == LAY_CINE;
@@ -1012,11 +1012,36 @@ static void board_ml_fill(Row *r) {
   tween_set(&r->pos, (float)r->col);
 }
 static void board_ml_row(Board *b) {
-  if (strcmp(store_get("homeMyList", "false"), "true"))
-    return;
   Row *r = row_add(b, "My List", 0, 0);
   if (r)
     board_ml_fill(r);
+}
+/* CUSTOM_FORK: Fixed Home Trakt Watchlist rows ("My List: series" + "My List: films") right below Recommended! */
+static void board_trakt_mylist_rows(Board *b) {
+  if (!traktrows_available()) {
+    board_ml_row(b);
+    return;
+  }
+  static const struct {
+    const char *title, *type, *url;
+  } wl[2] = {
+    { "My List: series", "series", "trakt:watchlist/shows" },
+    { "My List: films", "movie", "trakt:watchlist/movies" }
+  };
+  for (int i = 0; i < 2; i++) {
+    CatalogDef d;
+    memset(&d, 0, sizeof d);
+    snprintf(d.title, sizeof d.title, "%s", wl[i].title);
+    snprintf(d.type, sizeof d.type, "%s", wl[i].type);
+    snprintf(d.url, sizeof d.url, "%s", wl[i].url);
+    snprintf(d.path, sizeof d.path, "%s", wl[i].url);
+    Row *r = row_add(b, d.title, 0, 0);
+    if (!r)
+      break;
+    row_set_def(r, &d);
+    r->asked = 1;
+    sb_catalog_url(d.url, d.type, 40, on_catalog, tok(b, (int)(r - b->rows)));
+  }
 }
 static void board_ml_refresh(Board *b) {
   for (int i = 0; i < b->n; i++)
@@ -1743,8 +1768,8 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     bill_fill(b, !keep, 0);
     board_cw_row(b);
     board_recs_row(b);
+    board_trakt_mylist_rows(b);
     board_seasonal_row(b);
-    board_ml_row(b);
     home_recs_rows(b);
   }
   if (!disc && !was)

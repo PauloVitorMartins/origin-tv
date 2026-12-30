@@ -972,6 +972,9 @@ static void draw(void) {
           if (!app_motion_reduced())
             gfx_glare(cx, cy, cw, ch, 16.0f, 0.30f + 0.14f * sinf((float)app_now() * 1.1f), WHITE_A(24));
           gfx_ring(cx - 5.0f, cy - 5.0f, cw + 10.0f, ch + 10.0f, 20.0f, 3.6f, WHITE_A(250));
+          float hp = app_hold_progress();
+          if (hp > 0.0f)
+            hold_trace_draw(cx, cy, cw, ch, 16.0f, ease_apply(EASE_IN_OUT, hp));
         } else {
           gfx_ring(cx, cy, cw, ch, 16.0f, 1.0f, WHITE_A(24));
         }

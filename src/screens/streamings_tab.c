@@ -1348,6 +1348,9 @@ static void draw(void) {
       } else {
         gfx_ring(x, y, cw, ch, 16.0f, 1.0f, WHITE_A(20));
       }
+      float hp = foc ? app_hold_progress() : 0.0f;
+      if (hp > 0.0f)
+        hold_trace_draw(x, y, cw, ch, 16.0f, ease_apply(EASE_IN_OUT, hp));
       lift_end(lk, x, y, cw, ch, 16.0f);
       hit_add(x, y, cw, ch, h_card_foc, h_card_act, i, 0);
     }
@@ -1364,8 +1367,38 @@ static void draw(void) {
   gfx_clip_pop();
 }
 
+static const Item *focused(void) {
+  static Item it;
+  if (topNav.active || S.zone != 2 || S.idx < 0 || S.idx >= S.n)
+    return NULL;
+  const StreamCard *c = &S.items[S.idx];
+  memset(&it, 0, sizeof it);
+  const char *im = c->imdb[0] ? c->imdb : (c->tmdbId > 0 ? traktrows_imdb_for_tmdb(c->tmdbId, c->isSeries) : NULL);
+  if (im && *im) {
+    snprintf(it.id, sizeof it.id, "%s", im);
+    snprintf(it.logo, sizeof it.logo, "https://images.metahub.space/logo/medium/%s/img", im);
+  } else if (c->tmdbId > 0) {
+    snprintf(it.id, sizeof it.id, "tmdb:%d", c->tmdbId);
+  } else {
+    return NULL;
+  }
+  snprintf(it.type, sizeof it.type, "%s", c->isSeries ? "series" : "movie");
+  snprintf(it.name, sizeof it.name, "%s", c->title);
+  snprintf(it.description, sizeof it.description, "%s", c->overview);
+  snprintf(it.metaLine, sizeof it.metaLine, "%s", c->year);
+  snprintf(it.poster, sizeof it.poster, "%s", c->poster);
+  snprintf(it.background, sizeof it.background, "%s", c->backdrop[0] ? c->backdrop : c->poster);
+  return &it;
+}
+
+static void open_focused(const Item *it) {
+  (void)it;
+  if (S.zone == 2 && S.idx >= 0 && S.idx < S.n)
+    activate_item(S.idx);
+}
+
 void streamings_tab_from_bar(void) {
   S.zone = (S.mode == ST_MODE_HUB) ? 0 : 1;
 }
 
-Screen streamingsTabScreen = { enter, leave, key, tick, draw, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+Screen streamingsTabScreen = { enter, leave, key, tick, draw, focused, open_focused, NULL, NULL, NULL, NULL, NULL };

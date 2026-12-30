@@ -1437,6 +1437,9 @@ static void draw_detail_view(void) {
       } else {
         gfx_ring(cx, cy, cw, ch, 16.0f, 1.0f, WHITE_A(20));
       }
+      float hp = foc ? app_hold_progress() : 0.0f;
+      if (hp > 0.0f)
+        hold_trace_draw(cx, cy, cw, ch, 16.0f, ease_apply(EASE_IN_OUT, hp));
       lift_end(lk, cx, cy, cw, ch, 16.0f);
       hit_add(cx, cy, cw, ch, h_det_foc, h_det_act, i, 0);
     }
@@ -1602,6 +1605,9 @@ static void draw(void) {
               gfx_ring(cx, cardY, cw, ch, 16.0f, 2.0f, WHITE_A((int)(230.0f * lifted)));
             else
               gfx_ring(cx, cardY, cw, ch, 16.0f, 1.0f, WHITE_A(24));
+            float hp = foc ? app_hold_progress() : 0.0f;
+            if (hp > 0.0f)
+              hold_trace_draw(cx, cardY, cw, ch, 16.0f, ease_apply(EASE_IN_OUT, hp));
             lift_end(lk, cx, cardY, cw, ch, 16.0f);
             hit_add(cx, cardY, cw, ch, h_shelf_foc, h_shelf_act, r, i);
           } else {
@@ -1635,6 +1641,9 @@ static void draw(void) {
             } else {
               gfx_ring(cx, cardY, cw, ch, 16.0f, 1.0f, WHITE_A(20));
             }
+            float hp = foc ? app_hold_progress() : 0.0f;
+            if (hp > 0.0f)
+              hold_trace_draw(cx, cardY, cw, ch, 16.0f, ease_apply(EASE_IN_OUT, hp));
             lift_end(lk, cx, cardY, cw, ch, 16.0f);
             hit_add(cx, cardY, cw, ch, h_shelf_foc, h_shelf_act, r, i);
           }

@@ -2748,7 +2748,14 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       let presenceMap: Record<string, {
         profileId: number; name: string; state: string; title: string; ep: string; updatedAt: number;
       }> = {};
-      const presRaw = await storeGet(env, "family_presence");
+      // Single batched D1 SELECT for all 4 inbox keys (cuts D1 read queries by 75%!)
+      const inboxMap = await storeGetMany(env, [
+        "family_presence",
+        `wp_invite:${pid}`,
+        `recs_inbox:${pid}`,
+        `msg_box:${pid}`,
+      ]);
+      const presRaw = inboxMap.get("family_presence") ?? null;
       if (presRaw) {
         try {
           presenceMap = JSON.parse(presRaw) as typeof presenceMap;
@@ -2760,7 +2767,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         const key = String(pid);
         const prev = presenceMap[key];
         const changed = !prev || prev.state !== actState || prev.title !== actTitle || prev.ep !== actEp ||
-          (actName && prev.name !== actName) || (nowSec - (prev.updatedAt || 0) >= 20);
+          (actName && prev.name !== actName) || (nowSec - (prev.updatedAt || 0) >= 45);
         if (changed) {
           presenceMap[key] = {
             profileId: pid,
@@ -2780,7 +2787,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         const p = presenceMap[k];
         if (!p || !p.profileId) continue;
         const ago = Math.max(0, nowSec - (p.updatedAt || 0));
-        const online = ago <= 45;
+        const online = ago <= 75;
         activities.push({
           profileId: p.profileId,
           name: p.name || `Perfil ${p.profileId}`,
@@ -2792,7 +2799,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       }
 
       let invite: Record<string, unknown> | null = null;
-      const invRaw = await storeGet(env, `wp_invite:${pid}`);
+      const invRaw = inboxMap.get(`wp_invite:${pid}`) ?? null;
       if (invRaw) {
         try {
           const inv = JSON.parse(invRaw) as { code?: string; fromName?: string; fromAvatar?: string; fromProfileId?: number; atMs?: number };
@@ -2827,7 +2834,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       let unseenRecs = 0;
       let recsVersion = 0;
       let latestRec: Record<string, unknown> | null = null;
-      const recsRaw = await storeGet(env, `recs_inbox:${pid}`);
+      const recsRaw = inboxMap.get(`recs_inbox:${pid}`) ?? null;
       if (recsRaw) {
         try {
           const parsed = JSON.parse(recsRaw) as { version?: number; items?: Array<Record<string, unknown>> };
@@ -2848,7 +2855,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       let unreadMsgCount = 0;
       let msgBoxVersion = 0;
       let latestUnreadMsg: Record<string, unknown> | null = null;
-      const boxRaw = await storeGet(env, `msg_box:${pid}`);
+      const boxRaw = inboxMap.get(`msg_box:${pid}`) ?? null;
       if (boxRaw) {
         try {
           const parsed = JSON.parse(boxRaw) as { version?: number; items?: Array<Record<string, unknown>> };

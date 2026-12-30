@@ -21,7 +21,8 @@
 #include <time.h>
 
 #define WP_POLL_MS 2000.0
-#define WP_INBOX_MS 8000.0
+#define WP_INBOX_MS 12000.0
+#define WP_INBOX_PLAYER_MS 18000.0
 #define WP_LOCAL_CHECK_MS 250.0
 #define WP_MAX_RECS 64
 #define WP_MAX_ACT 8
@@ -1274,9 +1275,10 @@ void partyapp_tick(void) {
     party_ui_show_rec_alert(&W.pendingRecAlert, W.pendingRecCount);
   }
 
-  /* 1) Lightweight unified inbox + live presence poll every 8s (works both in menu AND player!) */
+  /* 1) Lightweight unified inbox + live presence poll (12s menu / 18s player — <4% Cloudflare Free quota!) */
+  double inboxMs = player_open() ? WP_INBOX_PLAYER_MS : WP_INBOX_MS;
   if (!W.inboxInflight && !app_away() && pid > 0 && SCR != SCR_LOGIN &&
-      (W.lastInboxAt == 0 || (now - W.lastInboxAt) * 1000.0 >= WP_INBOX_MS)) {
+      (W.lastInboxAt == 0 || (now - W.lastInboxAt) * 1000.0 >= inboxMs)) {
     char base[320], url[960], hdr[384], meName[64], meAv[400];
     char encName[192], encTitle[360], encEp[64];
     int dummyPid = 1;

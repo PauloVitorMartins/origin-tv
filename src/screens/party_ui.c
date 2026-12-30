@@ -11,6 +11,7 @@
 #include "core/keys.h"
 #include "core/net.h"
 #include "core/stprof.h"
+#include "screens/detail.h"
 #include "platform/plat.h"
 #include "ui/gfx.h"
 #include "ui/glass.h"
@@ -35,7 +36,8 @@ enum {
   PU_REC_ALERT = 4,
   PU_MSG_POPUP = 5,
   PU_SEND_MSG = 6,
-  PU_MSG_HUB = 7
+  PU_MSG_HUB = 7,
+  PU_REC_LIST = 8
 };
 
 static const char *const REC_TAGS[] = { "", "A sua cara", "Clássico", "Para ver juntos", "Obra-prima" };
@@ -79,9 +81,14 @@ static struct {
   int recZone; /* 0 = profile avatars, 1 = quick tag chips / message presets, 2 = Send button */
   int msgIdx;
 
-  /* PU_REC_ALERT */
-  FamilyRec recAlert;
+  /* PU_REC_ALERT & PU_REC_LIST */
+  FamilyRec recAlerts[24];
+  int recAlertN;
+  int recAlertIdx;
   int recUnseenCount;
+  int recListZone; /* 0 = top action pill ("Open Recommended tab"), 1 = list rows */
+  int recListIdx;
+  int recListScroll;
 
   /* PU_MSG_POPUP */
   FamilyMessage incomingMsg;
@@ -272,17 +279,63 @@ static void h_rec_tag_foc(int i, int b) { (void)b; U.recZone = 1; U.tagIdx = i; 
 static void h_rec_tag_act(int i, int b) { (void)b; U.recZone = 1; U.tagIdx = i; sound_focus(); }
 static void h_rec_send(int a, int b) { (void)a; (void)b; U.recZone = 2; submit_recommend(); }
 
+static void open_rec_detail(const FamilyRec *r) {
+  if (!r || !r->imdb[0])
+    return;
+  DetailParams dp;
+  memset(&dp, 0, sizeof dp);
+  snprintf(dp.it.id, sizeof dp.it.id, "%s", r->imdb);
+  snprintf(dp.it.type, sizeof dp.it.type, "%s", r->type[0] ? r->type : "movie");
+  snprintf(dp.it.name, sizeof dp.it.name, "%s", r->title);
+  snprintf(dp.it.metaLine, sizeof dp.it.metaLine, "%s", r->year);
+  snprintf(dp.it.poster, sizeof dp.it.poster, "%s", r->poster);
+  snprintf(dp.it.background, sizeof dp.it.background, "%s", r->backdrop[0] ? r->backdrop : r->poster);
+  snprintf(dp.it.logo, sizeof dp.it.logo, "https://images.metahub.space/logo/medium/%s/img", r->imdb);
+  close_ui();
+  app_go(SCR_DETAIL, &dp, 0);
+}
+
 static void h_recalert_foc(int i, int b) { (void)b; U.idx = i; }
 static void h_recalert_act(int i, int b) {
   (void)b;
   U.idx = i;
+  int hasNext = U.recAlertN > 1;
+  if (i == 0) {
+    partyapp_mark_recs_seen();
+    close_ui();
+    sound_play(SND_TOGGLE);
+    return;
+  }
+  if (hasNext && i == 1) {
+    U.recAlertIdx = (U.recAlertIdx + 1) % U.recAlertN;
+    U.fxClock = 0.0f;
+    sound_focus();
+    return;
+  }
+  /* "View all" -> opens clean scrollable list of all received recommendations */
   partyapp_mark_recs_seen();
+  U.mode = PU_REC_LIST;
+  U.recListZone = U.recAlertN > 0 ? 1 : 0;
+  U.recListIdx = U.recAlertIdx < U.recAlertN ? U.recAlertIdx : 0;
+  U.recListScroll = U.recListIdx > 3 ? U.recListIdx - 3 : 0;
+  sound_play(SND_TOGGLE);
+}
+
+static void h_reclist_tab(int a, int b) {
+  (void)a;
+  (void)b;
   close_ui();
   sound_play(SND_TOGGLE);
-  if (i == 1) {
-    topnav_leave();
-    topNav.idx = NAV_RECS;
-    app_go(SCR_RECS, NULL, 1);
+  topnav_leave();
+  topNav.idx = NAV_RECS;
+  app_go(SCR_RECS, NULL, 1);
+}
+static void h_reclist_foc(int i, int b) { (void)b; U.recListZone = 1; U.recListIdx = i; }
+static void h_reclist_act(int i, int b) {
+  (void)b;
+  if (i >= 0 && i < U.recAlertN) {
+    sound_play(SND_TOGGLE);
+    open_rec_detail(&U.recAlerts[i]);
   }
 }
 
@@ -509,8 +562,14 @@ static int ui_key(int k) {
     return 1;
   }
   if (U.mode == PU_REC_ALERT) {
-    if (k == K_LEFT || k == K_RIGHT) {
-      U.idx = 1 - U.idx;
+    int nBtn = U.recAlertN > 1 ? 3 : 2;
+    if (k == K_LEFT && U.idx > 0) {
+      U.idx--;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_RIGHT && U.idx + 1 < nBtn) {
+      U.idx++;
       sound_focus();
       return 1;
     }
@@ -520,6 +579,45 @@ static int ui_key(int k) {
     }
     if (k == K_BACK) {
       h_recalert_act(0, 0);
+      return 1;
+    }
+    return 1;
+  }
+  if (U.mode == PU_REC_LIST) {
+    if (k == K_BACK) {
+      close_ui();
+      return 1;
+    }
+    if (U.recListZone == 0) {
+      if (k == K_DOWN && U.recAlertN > 0) {
+        U.recListZone = 1;
+        sound_focus();
+      } else if (k == K_OK) {
+        h_reclist_tab(0, 0);
+      }
+      return 1;
+    }
+    if (k == K_UP) {
+      if (U.recListIdx > 0) {
+        U.recListIdx--;
+        if (U.recListIdx < U.recListScroll)
+          U.recListScroll = U.recListIdx;
+        sound_focus();
+      } else {
+        U.recListZone = 0;
+        sound_focus();
+      }
+      return 1;
+    }
+    if (k == K_DOWN && U.recListIdx + 1 < U.recAlertN) {
+      U.recListIdx++;
+      if (U.recListIdx >= U.recListScroll + 5)
+        U.recListScroll = U.recListIdx - 4;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_OK && U.recListIdx >= 0 && U.recListIdx < U.recAlertN) {
+      h_reclist_act(U.recListIdx, 0);
       return 1;
     }
     return 1;
@@ -942,10 +1040,11 @@ static void ui_draw(void) {
   }
 
   if (U.mode == PU_REC_ALERT) {
-    /* Welcome Recommendation Pop-up (latest rec + total new count; floating hearts ONLY for "Para ver juntos") */
-    int isTogether = !strcasecmp(U.recAlert.tag, "Para ver juntos") || !strcasecmp(U.recAlert.tag, "Watch together");
-    int isSeries = !strcmp(U.recAlert.type, "series");
-    float mw = 820.0f, mh = 368.0f;
+    /* Welcome Recommendation Pop-up with Next cycling + View All list; floating hearts ONLY for "Para ver juntos" */
+    const FamilyRec *cur = &U.recAlerts[U.recAlertIdx < U.recAlertN ? U.recAlertIdx : 0];
+    int isTogether = !strcasecmp(cur->tag, "Para ver juntos") || !strcasecmp(cur->tag, "Watch together");
+    int isSeries = !strcmp(cur->type, "series");
+    float mw = 860.0f, mh = 376.0f;
     float mx = (SB_W - mw) * 0.5f, my = (SB_H - mh) * 0.5f;
     gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(182.0f * a)));
     hit_shield(0, 0, SB_W, SB_H);
@@ -959,37 +1058,40 @@ static void ui_draw(void) {
       gfx_ring(mx, my, mw, mh, 28.0f, 1.8f, RGBA(251, 113, 133, 150));
 
     /* Poster on left */
-    float pw = 176.0f, ph = 264.0f, px = mx + 34.0f, py = my + (mh - ph) * 0.5f;
+    float pw = 178.0f, ph = 268.0f, px = mx + 34.0f, py = my + (mh - ph) * 0.5f;
     gfx_shadow(px, py + 12.0f, pw, ph, 16.0f, 36.0f, BLACK_A(185));
-    GLuint ptex = U.recAlert.poster[0] ? img_get_shaped(U.recAlert.poster, (int)pw, (int)ph, 16.0f, 0) : 0;
+    GLuint ptex = cur->poster[0] ? img_get_shaped(cur->poster, (int)pw, (int)ph, 16.0f, 0) : 0;
     if (ptex) {
       gfx_image(ptex, px, py, pw, ph, 0, WHITE_A(255), 0, 0, 1, 1);
     } else {
       gfx_rrect(px, py, pw, ph, 16.0f, RGB(24, 26, 36));
-      text_draw(U.recAlert.title, px + pw * 0.5f, py + ph * 0.44f, 18, 700, WHITE_A(210), 0, pw - 20.0f, ALIGN_CENTER);
+      text_draw(cur->title, px + pw * 0.5f, py + ph * 0.44f, 18, 700, WHITE_A(210), 0, pw - 20.0f, ALIGN_CENTER);
     }
     gfx_ring(px, py, pw, ph, 16.0f, 1.0f, WHITE_A(38));
 
     /* Content on right */
     float tx = px + pw + 30.0f, tw = mw - (tx - mx) - 34.0f;
-    /* Sender mini avatar + New recommendations counter badge */
-    draw_circle_avatar(U.recAlert.fromAvatar, U.recAlert.fromName, 0xE11D48, tx, my + 32.0f, 44.0f);
+    /* Sender mini avatar + New recommendations counter badge + page indicator (1 / N) */
+    draw_circle_avatar(cur->fromAvatar, cur->fromName, 0xE11D48, tx, my + 32.0f, 44.0f);
     gfx_ring(tx, my + 32.0f, 44.0f, 44.0f, 22.0f, 1.4f, isTogether ? RGBA(251, 113, 133, 180) : WHITE_A(70));
     char cntTxt[80];
-    if (U.recUnseenCount > 1) {
+    if (U.recAlertN > 1) {
       char nb[12];
-      snprintf(nb, sizeof nb, "%d", U.recUnseenCount);
-      snprintf(cntTxt, sizeof cntTxt, "%s", T1("{n} new recommendations", "n", nb));
+      snprintf(nb, sizeof nb, "%d", U.recUnseenCount > U.recAlertN ? U.recUnseenCount : U.recAlertN);
+      snprintf(cntTxt, sizeof cntTxt, "%d / %d  \xc2\xb7  %s", U.recAlertIdx + 1, U.recAlertN,
+               T1("{n} new recommendations", "n", nb));
     } else {
       snprintf(cntTxt, sizeof cntTxt, "%s", T("New recommendation"));
     }
-    float bdgW = text_width(cntTxt, 14, 700, 0.5f) + 26.0f;
+    float bdgW = text_width(cntTxt, 14, 700, 0.4f) + 26.0f;
+    if (bdgW > tw - 56.0f)
+      bdgW = tw - 56.0f;
     gfx_rrect(tx + 56.0f, my + 38.0f, bdgW, 30.0f, 15.0f,
               isTogether ? RGBA(244, 63, 94, 64) : RGBA(255, 255, 255, 24));
     gfx_ring(tx + 56.0f, my + 38.0f, bdgW, 30.0f, 15.0f, 1.0f,
              isTogether ? RGBA(251, 113, 133, 140) : WHITE_A(48));
     text_draw(cntTxt, tx + 56.0f + bdgW * 0.5f, my + 38.0f + (30.0f - text_line_height(14)) * 0.5f, 14, 700,
-              isTogether ? RGB(255, 198, 214) : WHITE_A(235), 0.5f, bdgW - 10.0f, ALIGN_CENTER);
+              isTogether ? RGB(255, 198, 214) : WHITE_A(235), 0.4f, bdgW - 10.0f, ALIGN_CENTER);
 
     /* Personalized headline */
     char headline[220];
@@ -997,39 +1099,115 @@ static void ui_draw(void) {
       snprintf(headline, sizeof headline, "%s",
                T1(isSeries ? "{name} wants to watch a new series together with you"
                            : "{name} wants to watch a new movie together with you",
-                  "name", U.recAlert.fromName));
+                  "name", cur->fromName));
     } else {
       snprintf(headline, sizeof headline, "%s",
                T1(isSeries ? "{name} recommended a series for you" : "{name} recommended a movie for you", "name",
-                  U.recAlert.fromName));
+                  cur->fromName));
     }
     text_draw_wrapped(headline, tx, my + 90.0f, tw, 2, 24, 700, WHITE_A(252), 0, ALIGN_LEFT, 0);
 
-    /* Latest title + tag pill */
-    text_draw(U.recAlert.title, tx, my + 168.0f, 22, 700, isTogether ? RGB(255, 206, 220) : RGB(156, 206, 255), -0.2f, tw,
+    /* Title + tag pill */
+    text_draw(cur->title, tx, my + 168.0f, 22, 700, isTogether ? RGB(255, 206, 220) : RGB(156, 206, 255), -0.2f, tw,
               ALIGN_LEFT);
-    if (U.recAlert.tag[0]) {
+    if (cur->tag[0]) {
       char tg[64];
-      snprintf(tg, sizeof tg, "%s%s", isTogether ? "\xe2\x99\xa5  " : "", T(U.recAlert.tag));
+      snprintf(tg, sizeof tg, "%s%s", isTogether ? "\xe2\x99\xa5  " : "", T(cur->tag));
       float tgw = text_width(tg, 15, 700, 0) + 24.0f;
       gfx_rrect(tx, my + 206.0f, tgw, 28.0f, 14.0f, isTogether ? RGBA(244, 63, 94, 80) : WHITE_A(22));
       text_draw(tg, tx + tgw * 0.5f, my + 206.0f + (28.0f - text_line_height(15)) * 0.5f, 15, 700,
                 isTogether ? RGB(255, 220, 230) : WHITE_A(220), 0, tgw - 10.0f, ALIGN_CENTER);
     }
 
-    /* Action Buttons: OK & Go to Recommended */
-    float bw = (tw - 16.0f) * 0.5f, bh = 54.0f, by = my + mh - 34.0f - bh;
-    for (int i = 0; i < 2; i++) {
-      float bx = tx + i * (bw + 16.0f);
+    /* Action Buttons: OK, Next (when >1), View all */
+    int nBtn = U.recAlertN > 1 ? 3 : 2;
+    float gap = 12.0f;
+    float bw = (tw - gap * (nBtn - 1)) / (float)nBtn, bh = 52.0f, by = my + mh - 34.0f - bh;
+    for (int i = 0; i < nBtn; i++) {
+      float bx = tx + i * (bw + gap);
       int f = (U.idx == i);
       gfx_rrect(bx, by, bw, bh, 16.0f, f ? WHITE_A(248) : WHITE_A(18));
       if (!f)
         gfx_ring(bx, by, bw, bh, 16.0f, 1.0f, isTogether ? RGBA(251, 113, 133, 72) : WHITE_A(34));
-      const char *lb = i == 0 ? T("OK") : T("Go to Recommended");
-      text_draw(lb, bx + bw * 0.5f, by + (bh - text_line_height(19)) * 0.5f, 19, 700,
-                f ? RGB(10, 11, 16) : WHITE_A(235), 0, bw - 16.0f, ALIGN_CENTER);
+      const char *lb = i == 0 ? T("OK") : (nBtn == 3 && i == 1) ? T("Next rec") : T("View all");
+      text_draw(lb, bx + bw * 0.5f, by + (bh - text_line_height(18)) * 0.5f, 18, 700,
+                f ? RGB(10, 11, 16) : WHITE_A(235), 0, bw - 14.0f, ALIGN_CENTER);
       hit_add(bx, by, bw, bh, h_recalert_foc, h_recalert_act, i, 0);
     }
+    gfx_scale_pop();
+    gfx_opacity_pop();
+    return;
+  }
+
+  if (U.mode == PU_REC_LIST) {
+    /* Apple-clean scrollable list of all received family recommendations */
+    float mw = 860.0f, mh = 610.0f;
+    float mx = (SB_W - mw) * 0.5f, my = (SB_H - mh) * 0.5f;
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(188.0f * a)));
+    hit_shield(0, 0, SB_W, SB_H);
+    gfx_opacity_push(a);
+    gfx_scale_push(sc, sc, SB_W * 0.5f, SB_H * 0.5f);
+    gfx_shadow(mx, my + 24.0f, mw, mh, 28.0f, 76.0f, BLACK_A(225));
+    lglass_shell(mx, my, mw, mh, 28.0f, RGBA(14, 15, 22, 250), 1.0f);
+
+    text_draw(T("RECOMMENDATIONS"), mx + 36.0f, my + 28.0f, 13, 700, RGB(142, 204, 255), 1.8f, 360.0f, ALIGN_LEFT);
+    text_draw(T("Recommended for you"), mx + 36.0f, my + 48.0f, 28, 700, WHITE_A(250), -0.4f, 460.0f, ALIGN_LEFT);
+
+    /* Top-right pill: Open Recommended tab */
+    const char *pTab = T("Open Recommended tab");
+    float pw0 = text_width(pTab, 15, 700, 0) + 32.0f, ph0 = 40.0f;
+    float px0 = mx + mw - 36.0f - pw0, py0 = my + 38.0f;
+    int pf0 = (U.recListZone == 0);
+    gfx_rrect(px0, py0, pw0, ph0, 20.0f, pf0 ? WHITE_A(248) : WHITE_A(20));
+    if (!pf0)
+      gfx_ring(px0, py0, pw0, ph0, 20.0f, 1.0f, WHITE_A(44));
+    text_draw(pTab, px0 + pw0 * 0.5f, py0 + (ph0 - text_line_height(15)) * 0.5f, 15, 700,
+              pf0 ? RGB(10, 11, 16) : WHITE_A(235), 0, pw0 - 12.0f, ALIGN_CENTER);
+    hit_add(px0, py0, pw0, ph0, NULL, h_reclist_tab, 0, 0);
+
+    float ly = my + 106.0f;
+    float rowH = 84.0f, rowGap = 10.0f;
+    int vis = 5;
+    for (int v = 0; v < vis && U.recListScroll + v < U.recAlertN; v++) {
+      int idx = U.recListScroll + v;
+      const FamilyRec *r = &U.recAlerts[idx];
+      int isTog = !strcasecmp(r->tag, "Para ver juntos") || !strcasecmp(r->tag, "Watch together");
+      int foc = (U.recListZone == 1 && U.recListIdx == idx);
+      float ry = ly + v * (rowH + rowGap);
+      float rx = mx + 32.0f, rw = mw - 64.0f;
+      gfx_rrect(rx, ry, rw, rowH, 18.0f, foc ? WHITE_A(248) : isTog ? RGBA(244, 63, 94, 24) : WHITE_A(14));
+      if (!foc)
+        gfx_ring(rx, ry, rw, rowH, 18.0f, 1.0f, isTog ? RGBA(251, 113, 133, 62) : WHITE_A(22));
+
+      /* Mini poster */
+      float mpw = 44.0f, mph = 64.0f, mpx = rx + 14.0f, mpy = ry + (rowH - mph) * 0.5f;
+      GLuint pt = r->poster[0] ? img_get_shaped(r->poster, (int)mpw, (int)mph, 8.0f, 0) : 0;
+      if (pt)
+        gfx_image(pt, mpx, mpy, mpw, mph, 0, WHITE_A(255), 0, 0, 1, 1);
+      else
+        gfx_rrect(mpx, mpy, mpw, mph, 8.0f, RGB(28, 30, 42));
+
+      float cX = mpx + mpw + 18.0f, cW = rw - (cX - rx) - 180.0f;
+      text_draw(r->title, cX, ry + 14.0f, 21, 700, foc ? RGB(10, 11, 16) : WHITE_A(250), -0.2f, cW, ALIGN_LEFT);
+      char sub[180];
+      snprintf(sub, sizeof sub, "%s %s%s%s", T("Recommended by"), r->fromName, r->year[0] ? "  \xc2\xb7  " : "", r->year);
+      text_draw(sub, cX, ry + 48.0f, 15, 500, foc ? RGBA(10, 11, 16, 175) : WHITE_A(162), 0, cW, ALIGN_LEFT);
+
+      if (r->tag[0]) {
+        char tg[64];
+        snprintf(tg, sizeof tg, "%s%s", isTog ? "\xe2\x99\xa5 " : "", T(r->tag));
+        float tgw = text_width(tg, 13, 700, 0) + 22.0f;
+        float tgx = rx + rw - 16.0f - tgw, tgy = ry + (rowH - 26.0f) * 0.5f;
+        gfx_rrect(tgx, tgy, tgw, 26.0f, 13.0f,
+                  foc ? RGBA(10, 11, 16, 26) : isTog ? RGBA(244, 63, 94, 72) : WHITE_A(22));
+        text_draw(tg, tgx + tgw * 0.5f, tgy + (26.0f - text_line_height(13)) * 0.5f, 13, 700,
+                  foc ? RGB(10, 11, 16) : isTog ? RGB(255, 220, 230) : WHITE_A(220), 0, tgw - 8.0f, ALIGN_CENTER);
+      }
+      hit_add(rx, ry, rw, rowH, h_reclist_foc, h_reclist_act, idx, 0);
+    }
+
+    text_draw(T("OK opens details  \xc2\xb7  Back closes"), SB_W * 0.5f, my + mh - 32.0f, 14, 500, WHITE_A(110), 0.1f,
+              mw - 60.0f, ALIGN_CENTER);
     gfx_scale_pop();
     gfx_opacity_pop();
     return;
@@ -1405,9 +1583,23 @@ void party_ui_show_rec_alert(const FamilyRec *latest, int unseenCount) {
     return;
   memset(&U, 0, sizeof U);
   U.mode = PU_REC_ALERT;
-  U.recAlert = *latest;
+  U.recAlerts[0] = *latest;
+  U.recAlertN = 1;
+  /* Also collect all other recommendations cached in partyapp so "Next" and "View all" work seamlessly! */
+  FamilyRec all[24];
+  int na = partyapp_get_recs(all, 24);
+  for (int i = 0; i < na && U.recAlertN < 24; i++) {
+    if (!all[i].title[0])
+      continue;
+    if (latest->id[0] && !strcmp(all[i].id, latest->id))
+      continue;
+    if (!latest->id[0] && !strcmp(all[i].imdb, latest->imdb))
+      continue;
+    U.recAlerts[U.recAlertN++] = all[i];
+  }
+  U.recAlertIdx = 0;
   U.recUnseenCount = unseenCount > 0 ? unseenCount : 1;
-  U.idx = 1; /* default focus on "Go to Recommended" for 1-click flow */
+  U.idx = U.recAlertN > 1 ? 1 : 0; /* default focus on "Next" when multiple recs exist */
   tween_set(&U.openA, 0.0f);
   tween_to(&U.openA, 1.0f, 0.26f, EASE_OUT);
   app_overlay = &uiOverlay;

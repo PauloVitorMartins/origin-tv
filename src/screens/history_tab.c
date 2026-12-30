@@ -1100,18 +1100,50 @@ static int key(int k) {
   return 0;
 }
 
-static int menu(void) {
+void history_tab_remove_focused(void) {
   if (H.sheetOpen)
-    return 0;
-  if (H.zone == 1 && H.cwIdx >= 0 && H.cwIdx < H.cw.n) {
+    return;
+  if (H.zone == 1 && H.cwIdx >= 0 && H.cwIdx < H.cw.n)
     open_edit_sheet(1, H.cwIdx);
-    return 1;
+  else if (H.zone == 2 && H.idx >= 0 && H.idx < H.n)
+    open_edit_sheet(0, H.idx);
+}
+
+static const Item *focused(void) {
+  static Item it;
+  if (topNav.active || H.editMode || H.sheetOpen)
+    return NULL;
+  if (H.zone == 1 && H.cwIdx >= 0 && H.cwIdx < H.cw.n) {
+    it = H.cw.items[H.cwIdx];
+    it.cw = 1;
+    return &it;
   }
   if (H.zone == 2 && H.idx >= 0 && H.idx < H.n) {
-    open_edit_sheet(0, H.idx);
-    return 1;
+    const HistCard *c = &H.items[H.idx];
+    if (!c->imdb[0])
+      return NULL;
+    memset(&it, 0, sizeof it);
+    snprintf(it.id, sizeof it.id, "%s", c->imdb);
+    snprintf(it.type, sizeof it.type, "%s", c->type[0] ? c->type : "movie");
+    snprintf(it.name, sizeof it.name, "%s", c->title);
+    if (c->year > 0)
+      snprintf(it.metaLine, sizeof it.metaLine, "%d", c->year);
+    snprintf(it.poster, sizeof it.poster, "%s", c->poster);
+    snprintf(it.background, sizeof it.background, "%s", c->backdrop[0] ? c->backdrop : c->poster);
+    snprintf(it.logo, sizeof it.logo, "%s", c->logo);
+    if (!strcmp(it.type, "series") && c->season > 0 && c->episode > 0)
+      snprintf(it.videoId, sizeof it.videoId, "%s:%d:%d", c->imdb, c->season, c->episode);
+    return &it;
   }
-  return 0;
+  return NULL;
+}
+
+static void open_focused(const Item *it) {
+  (void)it;
+  if (H.zone == 1 && H.cwIdx >= 0 && H.cwIdx < H.cw.n)
+    open_detail_for_item(&H.cw.items[H.cwIdx]);
+  else if (H.zone == 2 && H.idx >= 0 && H.idx < H.n)
+    open_detail_for_hist(H.idx);
 }
 
 static void tick(float dt) {
@@ -1571,6 +1603,9 @@ static void draw(void) {
           } else {
             gfx_ring(x, rowY, CW_CARD_W, CW_CARD_H, 16.0f, 1.0f, H.editMode ? RGBA(230, 80, 80, 75) : WHITE_A(22));
           }
+          float hp = foc && !H.editMode && !H.sheetOpen ? app_hold_progress() : 0.0f;
+          if (hp > 0.0f)
+            hold_trace_draw(x, rowY, CW_CARD_W, CW_CARD_H, 16.0f, ease_apply(EASE_IN_OUT, hp));
           lift_end(lk, x, rowY, CW_CARD_W, CW_CARD_H, 16.0f);
           if (!H.sheetOpen)
             hit_add(x, rowY, CW_CARD_W, CW_CARD_H, h_cw_foc, h_cw_act, i, 0);
@@ -1666,6 +1701,9 @@ static void draw(void) {
         } else {
           gfx_ring(x, y, cw, ch, 16.0f, 1.0f, H.editMode ? RGBA(230, 80, 80, 75) : WHITE_A(20));
         }
+        float hp = foc && !H.editMode && !H.sheetOpen ? app_hold_progress() : 0.0f;
+        if (hp > 0.0f)
+          hold_trace_draw(x, y, cw, ch, 16.0f, ease_apply(EASE_IN_OUT, hp));
         lift_end(lk, x, y, cw, ch, 16.0f);
         if (!H.sheetOpen)
           hit_add(x, y, cw, ch, h_card_foc, h_card_act, i, 0);
@@ -1879,7 +1917,8 @@ Screen historyTabScreen = {
   .enter = enter,
   .leave = leave,
   .key = key,
-  .menu = menu,
   .tick = tick,
   .draw = draw,
+  .focused = focused,
+  .open = open_focused,
 };

@@ -581,7 +581,7 @@ int traktrows_defs(CatalogDef *out, int max) {
   return n;
 }
 
-/* CUSTOM_FORK: Home only adds personalized Trakt For You rows (no duplicate generic Trending rows). */
+/* CUSTOM_FORK: Home adds personalized Trakt For You + "Because you watched" rows right alongside TMDB For You. */
 int traktrows_home_defs(CatalogDef *out, int max) {
   if (!traktrows_available() || max <= 0)
     return 0;
@@ -589,6 +589,18 @@ int traktrows_home_defs(CatalogDef *out, int max) {
   int n = 0;
   add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Movies"), "movie", "trakt:recommendations/movies");
   add_def(out, &n, max, T("Trakt For You \xe2\x80\x94 Series"), "series", "trakt:recommendations/shows");
+  if (nMovieSeeds > 0 && n < max) {
+    char t[128], u[96];
+    snprintf(t, sizeof t, "%s", T1("Because you watched {s}", "s", movieSeeds[0].title));
+    snprintf(u, sizeof u, "trakt:related/movies/%s", movieSeeds[0].imdb);
+    add_def(out, &n, max, t, "movie", u);
+  }
+  if (nShowSeeds > 0 && n < max) {
+    char t[128], u[96];
+    snprintf(t, sizeof t, "%s", T1("Because you watched {s}", "s", showSeeds[0].title));
+    snprintf(u, sizeof u, "trakt:related/shows/%s", showSeeds[0].imdb);
+    add_def(out, &n, max, t, "series", u);
+  }
   return n;
 }
 

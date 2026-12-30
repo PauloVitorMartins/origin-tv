@@ -109,7 +109,7 @@ typedef struct {
   const Opt *opts;
   int nopts;
   const char *d;
-  int action, info, raw, off, sub;
+  int action, info, raw, off, sub, divider;
   Opt dyn[40];
   char dynS[40][64];
 } Setting; /* off: greyed, not selectable */
@@ -511,7 +511,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "blue", "Blue" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
-#define NCAT 17 /* CUSTOM_FORK: unified Audio & Subtitles + Autoplay & Quality, separate Profiles/Trakt/Stremio */
+#define NCAT 15 /* CUSTOM_FORK: clean audited Settings (unified Audio & Subtitles, Autoplay & Quality, fixed Home/Catalogue) */
 /* CUSTOM_FORK: Unified Audio & Subtitles (languages + smart subs + style + audio output) + Autoplay & Quality */
 enum {
   PB_UNIFIED,
@@ -544,7 +544,7 @@ static Setting prefBase[PB_N], autoBase[AB_N], autoS[AB_N + 4];
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
 static Setting playBase[22], playS[23]; /* (and the Trailer row) */
-static Setting subsBase[18], subsS[36]; /* CUSTOM_FORK: unified Audio & Subtitles page */
+static Setting subsBase[18], subsS[40]; /* CUSTOM_FORK: unified Audio & Subtitles with visual section dividers */
 static int nsubsBase, naudBase;
 static Setting audS[5];
 static Setting
@@ -641,6 +641,19 @@ static void set_s(Setting *s, const char *k, const char *lb, const char *ds, con
 static void set_act(Setting *s, const char *k, const char *lb, const char *ds) {
   set_s(s, k, lb, ds, NULL, 0, "");
   s->action = 1;
+}
+static void set_div(Setting *s, const char *k, const char *lb) {
+  set_s(s, k, lb, "", NULL, 0, "");
+  s->divider = 1;
+  s->info = 1;
+}
+static int first_selectable_opt(const Cat *c) {
+  if (!c || c->n <= 0)
+    return 0;
+  for (int i = 0; i < c->n; i++)
+    if (!c->opts[i].divider)
+      return i;
+  return 0;
 }
 static void subs_provider_opts(void) {
   const cJSON *ad;
@@ -1060,34 +1073,11 @@ static void hero_opts(Setting *s, int *n) {
 }
 static int recs_opts(void) {
   int n = 0;
-  char st[320];
-  recs_status(st, sizeof st);
-  set_s(&recsS[n++], "recsOn", T("Recommendations"), st, OO, 2, "true");
-  recsS[0].raw = 1; /* (the status is said in the language already, so the title is translated here) */
-  if (!tmdb_builtin()) { /* the key the picks need: pasted on a computer, from the phone on a TV, or from the Nuvio
-                            account by itself */
-    int ck = tmdb_key_check_state() == TK_CHECKING, has = tmdb_has_key(), nv = tmdb_key_from_nuvio();
-    /* the TV's words, or where the key is added on the device itself (a computer pastes it, a phone opens the page) */
-#define HERE(tv, here) FORM_SAYS(tv, here, here)
-    const char *d =
-        ck    ? "Checking the key with TMDB\xe2\x80\xa6"
-        : nv  ? HERE("In use, from your Nuvio account. Nothing to do. OK to use a different key from your phone",
-                     "Using the key from your Nuvio account. OK to use your own instead (Settings \xe2\x80\xba Keys can "
-                      "remove it)")
-        : has ? HERE("In use. OK to use a different key from your phone", "Using your own key. OK to change it")
-              : HERE("Needed for picks. OK to add it from your phone", "Needed for picks. OK to add your key");
-#undef HERE
-    set_act(&recsS[n++], "__tmdbKey", "TMDB key", d);
-  }
-  if (!form_touch()) { /* (a phone's Home is one layout, and no card opens by itself there) */
-    const char *hl = store_get("homeLayout", "cinematic");
-    set_s(&recsS[n++], "homeLayout", "Home layout",
-          !strcmp(hl, "combined") ? "Combined: the billboard, then the selected title stays at the top over the rows"
-                                  : "Cinematic: a billboard and cards that open, as on Netflix",
-          HLAY, (int)(sizeof HLAY / sizeof HLAY[0]), "cinematic");
-    if (strcmp(hl, "classic") && strcmp(hl, "combined"))
-      set_s(&recsS[n++], "cardDelay", "Card opens after", "How long a card waits once you stop on it", CDLY,
-            (int)(sizeof CDLY / sizeof CDLY[0]), "250");
+  /* CUSTOM_FORK: Audited For You — Home layout is fixed to Cinematic and recommendations stay always active;
+     only keep controls that genuinely complement our Home, Movies & Shows experience without conflicts! */
+  if (!form_touch()) {
+    set_s(&recsS[n++], "cardDelay", "Card opens after", "How long a card waits before expanding into preview", CDLY,
+          (int)(sizeof CDLY / sizeof CDLY[0]), "250");
   }
   hero_opts(&recsS[n], &n);
   {
@@ -1118,9 +1108,6 @@ static int recs_opts(void) {
     set_s(s, "recsLang2", "Second language", "Shown too, a little less often than the main one", NULL, 0, "");
     lang_choices(s, "None", store_get("recsLang1", ""));
   }
-  /* more languages (a main one chosen and a second one too): one row each, in order, then one empty row to add the
-     next. Each gets a few rows of its own (new films and series, the best rated, a genre), mixed into Home, Shows and
-     Movies by its place here */
   if (store_get("recsLang1", "")[0] && store_get("recsLang2", "")[0]) {
     static char keys[RECS_MAX_LANGS][16];
     for (int i = 2; i < RECS_MAX_LANGS; i++) {
@@ -1142,8 +1129,8 @@ static int recs_opts(void) {
       PREV, 4, strcmp(store_get("bgTrailer", bgt_default_on()), "false") ? "imdb" : "off");
   set_s(&recsS[n++], "recsHideCinema", "Hide films still in cinemas", "Leaves out films out less than 30 days ago", OO,
         2, "false");
-  set_s(&recsS[n++], "recsPaused", "Pause history", "What you watch from now on is not used for picks", OO, 2, "false");
-  set_act(&recsS[n++], "__recsNow", "Refresh picks now", "Ask TMDB again with your latest watching");
+  set_act(&recsS[n++], "__recsNow", "Refresh picks now",
+          "Re-fetches TMDB For You suggestions on Home, Movies and Shows using your latest watching");
   return n;
 }
 static void recs_rows_again(void);
@@ -1209,10 +1196,7 @@ static int keys_opts(void) {
   int n = 0;
   tmdbOn = tmdb_has_key();
   traktOn = trakt_has_key();
-  set_act(&keyS[n++], "__coll", "Collections",
-          FORM_SAYS("Rows of tiles on Home. OK to import or remove them from your phone",
-                    "Rows of tiles on Home. OK to import or remove them from your phone",
-                    "Rows of tiles on Home. OK to import or remove them"));
+  /* CUSTOM_FORK: Legacy Origin "__coll" removed (replaced by CinePaulo's native Collections tab + OTA Sagas) */
   if (!tmdb_builtin()) { /* where the key comes from, said plainly, with each choice its own row: keep the Nuvio
        account's key, remove it and add your own, or go back to the account's */
     int nv = tmdbOn && tmdb_key_from_nuvio(), nvHas = acct_is_nuvio() && nv_has_tmdb_key();
@@ -1897,7 +1881,32 @@ static void play_layout(void) {
 #endif
   int lw = rank_lang_wanted(), ns = 0, na = 0;
   int unified = !strcmp(store_get("langUnified", "false"), "true");
-  /* CUSTOM_FORK: Centralized Audio & Subtitles page — Languages (unified or independent), Smart Subtitles, Style, Audio */
+  /* CUSTOM_FORK: Centralized Audio & Subtitles with clear visual section dividers:
+     1) Subtitle Appearance RIGHT BELOW the live subtitle preview!
+     2) Subtitles — Smart Engine & Languages
+     3) Audio & Languages */
+  set_div(&subsS[ns++], "__div_sub_style", "SUBTITLE APPEARANCE");
+  static const int styleOrder[] = { 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+  for (int i = 0; i < (int)(sizeof styleOrder / sizeof *styleOrder); i++) {
+    int idx = styleOrder[i];
+    if (idx < nsubsBase && ns < (int)(sizeof subsS / sizeof *subsS))
+      subsS[ns++] = subsBase[idx];
+  }
+
+  set_div(&subsS[ns++], "__div_sub_engine", "SUBTITLES — SMART ENGINE & LANGUAGES");
+  static const int engineOrder[] = { 1, 2, 3, 4, 0, 5, 6 };
+  for (int i = 0; i < (int)(sizeof engineOrder / sizeof *engineOrder); i++) {
+    int idx = engineOrder[i];
+    if (idx < nsubsBase && ns < (int)(sizeof subsS / sizeof *subsS))
+      subsS[ns++] = subsBase[idx];
+  }
+  if (!unified) {
+    subsS[ns++] = prefBase[PB_SUBS];
+    subsS[ns++] = prefBase[PB_SUBS2];
+    subsS[ns++] = prefBase[PB_SUBS3];
+  }
+
+  set_div(&subsS[ns++], "__div_audio", "AUDIO & LANGUAGES");
   subsS[ns++] = prefBase[PB_UNIFIED];
   subsS[ns++] = prefBase[PB_AUTO];
   subsS[ns] = prefBase[PB_LANG];
@@ -1924,19 +1933,6 @@ static void play_layout(void) {
   if (lw && !rank_custom())
     subsS[ns++] = prefBase[PB_BEST];
   subsS[ns++] = prefBase[PB_ORIG];
-  if (!unified) {
-    subsS[ns++] = prefBase[PB_SUBS];
-    subsS[ns++] = prefBase[PB_SUBS2];
-    subsS[ns++] = prefBase[PB_SUBS3];
-  }
-  /* Smart subtitle engine (file-first, auto-translate, auto-sync, shown, provider, OpenSubtitles, forced) + Style */
-  static const int subsOrder[] = { 1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
-  for (int i = 0; i < (int)(sizeof subsOrder / sizeof *subsOrder); i++) {
-    int idx = subsOrder[i];
-    if (idx < nsubsBase && ns < (int)(sizeof subsS / sizeof *subsS))
-      subsS[ns++] = subsBase[idx];
-  }
-  /* Audio hardware & interface sound */
   for (int i = 0; i < naudBase && ns < (int)(sizeof subsS / sizeof *subsS); i++)
     subsS[ns++] = audS[i];
 
@@ -2352,13 +2348,12 @@ static void build(void) {
         "A series you are up to date with stays in Continue Watching, counting down to its next episode", OO, 2,
         "true");
   lookS[nlook++] = upcomingBase;
-  set_s(&lookS[nlook++], "homeMyList", "My List on Home",
-        "A row of the films and series you saved, right under Continue Watching", OO, 2, "false");
+  /* CUSTOM_FORK: Removed legacy local "homeMyList" toggle (Home always shows Trakt Watchlist Series & Movies) */
 #if SB_WATCH_NEXT
   if (plat_watch_next_ok())
     set_s(&lookS[nlook++], "watchNextRow", "Continue Watching on the TV's home screen",
-          "What you are watching, in the launcher's own row (synced with Trakt; hidden for PIN-locked profiles)", OO, 2,
-          "true");
+          "Classic Android TV & Projectivy launcher row (synced with Trakt; Google TV restricts non-Play Store apps)",
+          OO, 2, "true");
 #endif
 #if SB_SHORTCUTS
   if (form_touch())
@@ -2464,10 +2459,6 @@ static void build(void) {
     { "Screens", "Appearance", "set_look", form_touch() ? "Accent colour" : "Accent colour, poster cards, card shine",
       "look", lookS, nlook, 0 },
     { "Screens", "Tabs", "set_tabs", "Choose which tabs to show", NULL, tabS, ntabs, 0 },
-    { "Screens", "Home rows", "ph_home", "Choose the addons, their catalogues and the order", NULL, homeS,
-      rowsPg[ROWS_HOME].n, 0 },
-    { "Screens", "Catalogue rows", "g_stack", "Choose the addons, their catalogues and the order", NULL, catalogueS,
-      rowsPg[ROWS_CATALOGUE].n, 0 },
     { "Screens", "Search", "ph_search", "Where the results come from, and their language", NULL, searchS, nsearch, 0 },
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Profiles", "set_acct", "Switch, add, rename, avatars & PINs", NULL, profS, nprof, 0 },
@@ -3271,12 +3262,17 @@ static void layout(void) {
   memcpy(oldY, S.optY, sizeof oldY);
   for (int i = 0; i < S.optN; i++) {
     const Setting *o = &c->opts[i];
-    int nl = ds_lines(o);
-    float h = 16 + 34 + (nl ? 4 + nl * DS_LH : 0) + 16;
-    if (h < 68)
-      h = 68;
-    if (!strcmp(o->k, "__support"))
-      h = SUP_H; /* never squeezed: its codes are scanned from across the room */
+    float h;
+    if (o->divider) {
+      h = i == 0 ? 40.0f : 56.0f;
+    } else {
+      int nl = ds_lines(o);
+      h = 16 + 34 + (nl ? 4 + nl * DS_LH : 0) + 16;
+      if (h < 68)
+        h = 68;
+      if (!strcmp(o->k, "__support"))
+        h = SUP_H; /* never squeezed: its codes are scanned from across the room */
+    }
     S.optY[i] = y;
     S.optH[i] = h;
     y += h + ROWGAP;
@@ -3322,6 +3318,8 @@ static void layout(void) {
   S.optN0 = S.optN;
   S.optTot = y - ROWGAP + 28;
   S.raShown = S.shown;
+  if (S.cat == S.shown && S.idx >= 0 && S.idx < c->n && c->opts[S.idx].divider)
+    S.idx = first_selectable_opt(c);
 }
 
 /* ---- the highlight ---- */
@@ -4190,11 +4188,11 @@ static int key(int k) {
       }
     } else if (k == K_RIGHT || k == K_OK) {
       S.zone = 1;
-      S.idx = 0;
+      S.idx = first_selectable_opt(&cats[S.cat]);
     } else if (k == K_BACK)
       return 0;
     if (S.cat != c && !cats[S.cat].out) {
-      S.idx = 0;
+      S.idx = first_selectable_opt(&cats[S.cat]);
       show_cat(S.cat, S.cat > c ? 1 : -1);
     } /* on Log out the last settings stay, dimmed */
     return 1;
@@ -4239,13 +4237,17 @@ static int key(int k) {
   } /* (and Left goes back to the list: it has no values to flick through) */
   if (k == K_DOWN) {
     int j = S.idx + 1;
+    while (j < cat->n && cat->opts[j].divider)
+      j++;
     if (j < cat->n)
       S.idx = j;
     else
       nudge_start(&S.nudge, k);
-  } /* greyed rows can be reached (and read), they just do nothing */
+  } /* greyed rows can be reached (and read), dividers are skipped cleanly */
   else if (k == K_UP) {
     int j = S.idx - 1;
+    while (j >= 0 && cat->opts[j].divider)
+      j--;
     if (j >= 0)
       S.idx = j;
     else
@@ -5228,6 +5230,15 @@ static void draw_support(const Setting *o, float x, float y, float h, int f, flo
   support_draw(qx, qy, Q, gh[0] ? supK.v : 0, f, welcome_support_url(), NULL, gh, NULL);
 }
 static void draw_row(const Setting *o, int i, float x, float y, float h, int f, float nx, float ny) {
+  if (o->divider) {
+    int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
+    float L = (rtl ? x + CLW - 24.0f : x + 24.0f) + nx;
+    float yy = y + ny;
+    if (i > 0)
+      gfx_rrect(x + 24.0f + nx, yy + 10.0f, CLW - 48.0f, 1.0f, 0, WHITE_A(30));
+    text_draw(T(o->lb), L, yy + (i > 0 ? 24.0f : 10.0f), 16, 700, RGB(142, 198, 255), 1.6f, CLW - 48.0f, al);
+    return;
+  }
   if (!strcmp(o->k, "__support")) {
     draw_support(o, x, y, h, f, nx, ny);
     return;
@@ -5812,7 +5823,7 @@ static void draw(void) {
         continue; /* only what can be seen */
       float ry = S.optY[i] + S.ra[i].dy.v;
       int f = inZ && i == S.idx;
-      if (S.zone != 2 && S.cat == S.shown)
+      if (S.zone != 2 && S.cat == S.shown && !c->opts[i].divider)
 #if SB_PRECISE_POINTER_NAV
         hit_act(clx, ry, CLW, S.optH[i], settings_click, i, SCROLL_OPTIONS);
 #else

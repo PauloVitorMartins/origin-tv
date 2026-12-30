@@ -64,8 +64,11 @@ static struct {
   RecRow rows[RT_MAX_ROWS];
   int nRows;
   int rowIdx;
-  int zone;   /* 0 = top action pills (Watch Party code / Remove), 1 = carousels */
-  int actIdx; /* 0 = Join Watch Party code, 1 = Remove focused recommendation */
+  int zone;   /* 0 = top action pills (Watch Party code / Edit), 1 = carousels */
+  int actIdx; /* 0 = Join Watch Party code, 1 = Edit mode toggle */
+  int editMode;
+  int sheetOpen;
+  int sheetIdx; /* 0 = Remove, 1 = Open details, 2 = Cancel */
   int loading;
   int profId;
   unsigned reqGen;
@@ -94,6 +97,14 @@ static const RecCard *focused_card(void) {
 }
 
 static void rebuild_rows(void) {
+  /* Preserve per-sender focused column & horizontal scroll so deleting a card NEVER flickers or jumps focus! */
+  int savedPid[RT_MAX_ROWS], savedCol[RT_MAX_ROWS], nSaved = R.nRows;
+  float savedScroll[RT_MAX_ROWS];
+  for (int r = 0; r < nSaved; r++) {
+    savedPid[r] = R.rows[r].fromProfileId;
+    savedCol[r] = R.rows[r].col;
+    savedScroll[r] = R.rows[r].scrollX.v;
+  }
   R.nRows = 0;
   for (int i = 0; i < R.nItems; i++) {
     RecCard *c = &R.items[i];
@@ -124,7 +135,15 @@ static void rebuild_rows(void) {
           break;
         }
       }
-      tween_set(&R.rows[found].scrollX, 0);
+      float sx = 0.0f;
+      for (int s = 0; s < nSaved; s++) {
+        if (savedPid[s] == c->fromProfileId) {
+          R.rows[found].col = savedCol[s];
+          sx = savedScroll[s];
+          break;
+        }
+      }
+      tween_set(&R.rows[found].scrollX, sx);
     }
     RecRow *rw = &R.rows[found];
     if (rw->count < RT_MAX_ITEMS)
@@ -136,8 +155,11 @@ static void rebuild_rows(void) {
     if (R.rows[r].col >= R.rows[r].count)
       R.rows[r].col = R.rows[r].count > 0 ? R.rows[r].count - 1 : 0;
   }
-  if (R.nRows == 0)
+  if (R.nRows == 0) {
     R.zone = 0;
+    R.editMode = 0;
+    R.sheetOpen = 0;
+  }
 }
 
 static void ensure_scroll(int snap) {
@@ -279,10 +301,16 @@ static void delete_focused_rec(void) {
     R.bgPrev[0] = 0;
     R.actIdx = 0;
     R.zone = 0;
+    R.editMode = 0;
   }
+  R.sheetOpen = 0;
   ensure_scroll(0);
   sound_play(SND_TOGGLE);
   toast(T("Recommendation removed"), 2200, NULL);
+}
+
+void recs_tab_remove_focused(void) {
+  delete_focused_rec();
 }
 
 static void open_card(const RecCard *c) {
@@ -316,9 +344,58 @@ static void leave(void) {
   }
 }
 
+static void toggle_edit_mode(void) {
+  if (R.nRows <= 0) {
+    R.editMode = 0;
+    return;
+  }
+  R.editMode = !R.editMode;
+  R.sheetOpen = 0;
+  sound_play(SND_TOGGLE);
+  if (R.editMode)
+    R.zone = 1;
+}
+
+static void h_sheet_foc(int i, int b) { (void)b; R.sheetIdx = i; }
+static void h_sheet_act(int i, int b) {
+  (void)b;
+  R.sheetIdx = i;
+  if (i == 0) {
+    delete_focused_rec();
+  } else if (i == 1) {
+    R.sheetOpen = 0;
+    open_card(focused_card());
+  } else {
+    R.sheetOpen = 0;
+    sound_focus();
+  }
+}
+
 static int key(int k) {
+  if (R.sheetOpen) {
+    if (k == K_UP && R.sheetIdx > 0) {
+      R.sheetIdx--;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_DOWN && R.sheetIdx < 2) {
+      R.sheetIdx++;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_OK) {
+      h_sheet_act(R.sheetIdx, 0);
+      return 1;
+    }
+    if (k == K_BACK) {
+      R.sheetOpen = 0;
+      sound_focus();
+      return 1;
+    }
+    return 1;
+  }
   if (R.zone == 0) {
-    int nAct = focused_card() ? 2 : 1;
+    int nAct = R.nRows > 0 ? 2 : 1;
     if (k == K_LEFT && R.actIdx > 0) {
       R.actIdx--;
       sound_focus();
@@ -342,7 +419,12 @@ static int key(int k) {
       if (R.actIdx == 0)
         party_ui_show_join_code();
       else
-        delete_focused_rec();
+        toggle_edit_mode();
+      return 1;
+    }
+    if (k == K_BACK && R.editMode) {
+      R.editMode = 0;
+      sound_focus();
       return 1;
     }
     return 0;
@@ -372,7 +454,7 @@ static int key(int k) {
       ensure_scroll(0);
     } else {
       R.zone = 0;
-      R.actIdx = 0;
+      R.actIdx = R.editMode ? 1 : 0;
     }
     sound_focus();
     return 1;
@@ -384,15 +466,22 @@ static int key(int k) {
     return 1;
   }
   if (k == K_OK) {
-    open_card(focused_card());
-    return 1;
-  }
-  if (k == K_MENU || k == K_RED) {
-    delete_focused_rec();
+    if (R.editMode && focused_card()) {
+      R.sheetOpen = 1;
+      R.sheetIdx = 0;
+      sound_focus();
+    } else {
+      open_card(focused_card());
+    }
     return 1;
   }
   if (k == K_BACK) {
-    topnav_focus();
+    if (R.editMode) {
+      R.editMode = 0;
+      sound_focus();
+    } else {
+      topnav_focus();
+    }
     return 1;
   }
   return 0;
@@ -416,7 +505,7 @@ static void h_act_go(int i, int b) {
   if (i == 0)
     party_ui_show_join_code();
   else
-    delete_focused_rec();
+    toggle_edit_mode();
 }
 static void h_card_foc(int r, int c) { topnav_leave(); R.zone = 1; R.rowIdx = r; R.rows[r].col = c; ensure_scroll(0); }
 static void h_card_act(int r, int c) {
@@ -424,7 +513,13 @@ static void h_card_act(int r, int c) {
   R.zone = 1;
   R.rowIdx = r;
   R.rows[r].col = c;
-  open_card(focused_card());
+  if (R.editMode && focused_card()) {
+    R.sheetOpen = 1;
+    R.sheetIdx = 0;
+    sound_focus();
+  } else {
+    open_card(focused_card());
+  }
 }
 
 static void draw(void) {
@@ -480,24 +575,25 @@ static void draw(void) {
     snprintf(meta, sizeof meta, "%s   \xc2\xb7   %s", fc->year[0] ? fc->year : "-",
              T(!strcmp(fc->type, "series") ? "Series" : "Movie"));
     text_draw(meta, padX, 212.0f, 20, 500, WHITE_A(190), 0, 800.0f, ALIGN_LEFT);
-    text_draw(T("OK opens details  \xc2\xb7  Hold OK removes"), padX, 244.0f, 14, 500, WHITE_A(120), 0.2f, 800.0f,
-              ALIGN_LEFT);
+    text_draw(R.editMode ? T("Edit mode: select a title and press OK to remove")
+                         : T("OK opens details  \xc2\xb7  Hold OK opens menu"),
+              padX, 244.0f, 14, 600, R.editMode ? RGB(251, 113, 133) : WHITE_A(120), 0.2f, 800.0f, ALIGN_LEFT);
   } else {
     text_draw(T("Recommended for you"), padX, 138.0f, 44, 700, WHITE_A(252), -1.0f, 900.0f, ALIGN_LEFT);
     text_draw(T("Titles recommended by family profiles appear here"), padX, 204.0f, 20, 400, WHITE_A(155), 0, 900.0f,
               ALIGN_LEFT);
   }
 
-  /* Compact Liquid Glass action pills on top-right: Join Watch Party (CP-XXXX) + Remove */
+  /* Compact Liquid Glass action pills on top-right: Join Watch Party (CP-XXXX) + Edit mode (like History!) */
   float ay = 132.0f, ah = 46.0f;
   const char *p0 = T("Watch Party code");
-  const char *p1 = T("Remove");
+  const char *p1 = R.editMode ? T("Done editing") : T("Edit recommendations");
   float w0 = text_width(p0, 17, 700, 0) + 42.0f;
-  float w1 = fc ? text_width(p1, 17, 700, 0) + 38.0f : 0.0f;
+  float w1 = R.nRows > 0 ? text_width(p1, 17, 700, 0) + 38.0f : 0.0f;
   float x1 = SB_W - padX - w1;
-  float x0 = fc ? (x1 - 14.0f - w0) : (SB_W - padX - w0);
+  float x0 = R.nRows > 0 ? (x1 - 14.0f - w0) : (SB_W - padX - w0);
 
-  int f0 = !topNav.active && R.zone == 0 && R.actIdx == 0;
+  int f0 = !topNav.active && !R.sheetOpen && R.zone == 0 && R.actIdx == 0;
   gfx_rrect(x0, ay, w0, ah, ah * 0.5f, f0 ? WHITE_A(248) : RGBA(20, 22, 32, 195));
   if (!f0)
     gfx_ring(x0, ay, w0, ah, ah * 0.5f, 1.0f, WHITE_A(48));
@@ -505,13 +601,15 @@ static void draw(void) {
             0, w0 - 16.0f, ALIGN_CENTER);
   hit_add(x0, ay, w0, ah, h_act_foc, h_act_go, 0, 0);
 
-  if (fc) {
-    int f1 = !topNav.active && R.zone == 0 && R.actIdx == 1;
-    gfx_rrect(x1, ay, w1, ah, ah * 0.5f, f1 ? RGB(224, 62, 74) : RGBA(20, 22, 32, 195));
+  if (R.nRows > 0) {
+    int f1 = !topNav.active && !R.sheetOpen && R.zone == 0 && R.actIdx == 1;
+    uint32_t bg1 = f1 ? (R.editMode ? RGB(236, 72, 86) : WHITE_A(248))
+                      : R.editMode ? RGBA(224, 62, 74, 190) : RGBA(20, 22, 32, 195);
+    gfx_rrect(x1, ay, w1, ah, ah * 0.5f, bg1);
     if (!f1)
-      gfx_ring(x1, ay, w1, ah, ah * 0.5f, 1.0f, WHITE_A(40));
-    text_draw(p1, x1 + w1 * 0.5f, ay + (ah - text_line_height(17)) * 0.5f, 17, 700, WHITE_A(248), 0, w1 - 14.0f,
-              ALIGN_CENTER);
+      gfx_ring(x1, ay, w1, ah, ah * 0.5f, 1.0f, R.editMode ? RGBA(255, 168, 176, 120) : WHITE_A(40));
+    text_draw(p1, x1 + w1 * 0.5f, ay + (ah - text_line_height(17)) * 0.5f, 17, 700,
+              (f1 && !R.editMode) ? RGB(10, 11, 16) : WHITE_A(248), 0, w1 - 14.0f, ALIGN_CENTER);
     hit_add(x1, ay, w1, ah, h_act_foc, h_act_go, 1, 0);
   }
 
@@ -599,22 +697,80 @@ static void draw(void) {
           text_draw(tl, x + 10.0f + tw * 0.5f, cy + ch - 34.0f + (24.0f - text_line_height(13)) * 0.5f, 13, 700,
                     WHITE_A(240), 0, tw - 8.0f, ALIGN_CENTER);
         }
+        if (R.editMode) {
+          gfx_rrect(x + cw - 36.0f, cy + ch - 36.0f, 26.0f, 26.0f, 13.0f,
+                    foc ? RGB(236, 72, 86) : RGBA(224, 62, 74, 210));
+          icon_draw("minus", x + cw - 31.0f, cy + ch - 31.0f, 16.0f, WHITE_A(255));
+        }
         if (lifted > 0.04f) {
           lglass_rim(x, cy, cw, ch, 16.0f, 0.06f * lifted, 0.42f * lifted, 1);
-          gfx_ring(x, cy, cw, ch, 16.0f, 2.0f, WHITE_A((int)(228.0f * lifted)));
+          gfx_ring(x, cy, cw, ch, 16.0f, 2.2f,
+                   R.editMode ? RGBA(251, 113, 133, (int)(242.0f * lifted)) : WHITE_A((int)(228.0f * lifted)));
         } else {
-          gfx_ring(x, cy, cw, ch, 16.0f, 1.0f, WHITE_A(20));
+          gfx_ring(x, cy, cw, ch, 16.0f, 1.0f, R.editMode ? RGBA(251, 113, 133, 68) : WHITE_A(20));
         }
+        float hp = foc && !R.editMode && !R.sheetOpen ? app_hold_progress() : 0.0f;
+        if (hp > 0.0f)
+          hold_trace_draw(x, cy, cw, ch, 16.0f, ease_apply(EASE_IN_OUT, hp));
         lift_end(lk, x, cy, cw, ch, 16.0f);
         hit_add(x, cy, cw, ch, h_card_foc, h_card_act, r, c);
       }
     }
   }
   gfx_clip_pop();
+
+  /* Edit-mode confirmation sheet (same clean Apple glass pattern as History!) */
+  if (R.sheetOpen && fc) {
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A(176));
+    hit_shield(0, 0, SB_W, SB_H);
+    const char *opts[3] = {
+      T("Remove from Recommended"),
+      T("Open title details"),
+      T("Cancel")
+    };
+    float sw = 680.0f, sh = 148.0f + 3 * 70.0f;
+    float sx = (SB_W - sw) * 0.5f, sy = (SB_H - sh) * 0.5f;
+    lglass_shell(sx, sy, sw, sh, 28.0f, RGBA(15, 16, 24, 246), 1.0f);
+    text_draw(fc->title, sx + 36.0f, sy + 32.0f, 28, 700, WHITE_A(252), -0.4f, sw - 72.0f, ALIGN_LEFT);
+    char sSub[160];
+    snprintf(sSub, sizeof sSub, "%s %s", T("Recommended by"), fc->fromName);
+    text_draw(sSub, sx + 36.0f, sy + 72.0f, 17, 500, WHITE_A(158), 0, sw - 72.0f, ALIGN_LEFT);
+    float ry = sy + 124.0f;
+    for (int i = 0; i < 3; i++) {
+      int f = (R.sheetIdx == i);
+      int isDanger = (i == 0);
+      float rh = 58.0f;
+      gfx_rrect(sx + 28.0f, ry, sw - 56.0f, rh, 14.0f,
+                f ? (isDanger ? RGB(224, 68, 68) : WHITE_A(248)) : WHITE_A(16));
+      uint32_t fg = f ? (isDanger ? WHITE_A(255) : RGB(10, 11, 16)) : WHITE_A(230);
+      text_draw(opts[i], sx + 48.0f, ry + (rh - text_line_height(19)) * 0.5f, 19, f ? 600 : 500, fg, 0, sw - 96.0f,
+                ALIGN_LEFT);
+      hit_add(sx + 28.0f, ry, sw - 56.0f, rh, h_sheet_foc, h_sheet_act, i, 0);
+      ry += rh + 12.0f;
+    }
+  }
+}
+
+static const Item *focused(void) {
+  static Item it;
+  if (topNav.active || R.zone != 1 || R.editMode || R.sheetOpen)
+    return NULL;
+  const RecCard *fc = focused_card();
+  if (!fc || !fc->imdb[0])
+    return NULL;
+  memset(&it, 0, sizeof it);
+  snprintf(it.id, sizeof it.id, "%s", fc->imdb);
+  snprintf(it.type, sizeof it.type, "%s", fc->type[0] ? fc->type : "movie");
+  snprintf(it.name, sizeof it.name, "%s", fc->title);
+  snprintf(it.metaLine, sizeof it.metaLine, "%s", fc->year);
+  snprintf(it.poster, sizeof it.poster, "%s", fc->poster);
+  snprintf(it.background, sizeof it.background, "%s", fc->backdrop[0] ? fc->backdrop : fc->poster);
+  snprintf(it.logo, sizeof it.logo, "https://images.metahub.space/logo/medium/%s/img", fc->imdb);
+  return &it;
 }
 
 void recs_tab_from_bar(void) {
   R.zone = R.nRows > 0 ? 1 : 0;
 }
 
-Screen recsTabScreen = { enter, leave, key, tick, draw, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+Screen recsTabScreen = { enter, leave, key, tick, draw, focused, NULL, NULL, NULL, NULL, NULL, NULL };

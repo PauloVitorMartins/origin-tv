@@ -947,6 +947,9 @@ static void draw_detail_view(void) {
       } else {
         gfx_ring(cx, cy, cw, ch, 16.0f, 1.0f, WHITE_A(20));
       }
+      float hp = foc ? app_hold_progress() : 0.0f;
+      if (hp > 0.0f)
+        hold_trace_draw(cx, cy, cw, ch, 16.0f, ease_apply(EASE_IN_OUT, hp));
       lift_end(lk, cx, cy, cw, ch, 16.0f);
       hit_add(cx, cy, cw, ch, h_item_foc, h_item_act, i, 0);
     }

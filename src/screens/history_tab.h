@@ -5,5 +5,6 @@
 
 extern Screen historyTabScreen;
 void history_tab_from_bar(void);
+void history_tab_remove_focused(void);
 
 #endif

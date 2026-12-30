@@ -19,8 +19,12 @@
 #include "screens/lib.h"
 #include "screens/board.h"
 #include "screens/party_ui.h"
+#include "screens/history_tab.h"
+#include "screens/recs_tab.h"
 #include "core/app.h"
 #include "core/cloudsync.h"
+#include "core/net.h"
+#include "core/tmdb.h"
 #include "core/traktrows.h" /* CUSTOM_FORK: sync Watchlist, Lists, Ratings & Mark as Watched to Trakt */
 #include "core/keys.h"
 #include "core/i18n.h"
@@ -58,6 +62,8 @@ enum {
   A_REVIEWS,
   A_LIB,
   A_REMOVE_CW,
+  A_REMOVE_HIST,
+  A_REMOVE_REC,
   A_REFRESH,
   A_COLLECTIONS,
   A_WATCH,
@@ -86,7 +92,51 @@ static struct {
   Nudge nudge;
   float h, titleLines;
   float from[5]; /* the card that was held, as it sat on screen: Reviews grows out of it */
+  unsigned tmdbGen, tmdbReq;
+  int pendingAct;
 } M;
+static void act(int a);
+static void on_cw_tmdb_ids(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != M.tmdbGen)
+    return;
+  M.tmdbReq = 0;
+  if (st == 200 && body) {
+    cJSON *j = net_json(body);
+    const char *im = js_str(j, "imdb_id", "");
+    if (im && *im) {
+      snprintf(M.it.id, sizeof M.it.id, "%s", im);
+      if (!M.it.logo[0])
+        snprintf(M.it.logo, sizeof M.it.logo, "https://images.metahub.space/logo/medium/%s/img", im);
+      /* Refresh Trakt rating & saved-list badges in-place if menu is still open! */
+      if (M.open && traktrows_available()) {
+        int isSer = !strcmp(M.it.type, "series");
+        int rt = traktrows_effective_rating(im, isSer, NULL);
+        int inAny = traktrows_in_any_list(im);
+        for (int i = 0; i < M.n; i++) {
+          if (M.acts[i] == A_RATE && rt > 0) {
+            M.icons[i] = "lt_star";
+            snprintf(M.labels[i], sizeof M.labels[i], "%s  \xc2\xb7  \xe2\x98\x85 %.1f", T("Rate on Trakt"),
+                     (float)rt * 0.5f);
+          } else if (M.acts[i] == A_COLLECTIONS) {
+            M.icons[i] = inAny ? "check" : "plus";
+            snprintf(M.labels[i], sizeof M.labels[i], "%s", T(inAny ? "Saved in Trakt lists" : "Add to Trakt lists"));
+          }
+        }
+      }
+    }
+    net_json_free(j);
+  }
+  if (M.pendingAct >= 0) {
+    int pa = M.pendingAct;
+    M.pendingAct = -1;
+    if (sb_is_imdb(M.it.id))
+      act(pa);
+    else
+      toast(T("Could not resolve title ID"), 2400, NULL);
+  }
+}
 static void menu_close(void) {
   if (!M.open)
     return;
@@ -543,6 +593,13 @@ static void collection_submit(void) {
 static void act(int a) {
   Item it = M.it;
   fpill_press(&M.pill);
+  /* CUSTOM_FORK: If opened from a TMDB card (Search/Streamings) and external_ids is still in flight, defer briefly */
+  if (!strncmp(it.id, "tmdb:", 5) && M.tmdbReq &&
+      (a == A_TRAKT_WATCHLIST || a == A_RATE || a == A_RECOMMEND || a == A_COLLECTIONS || a == A_WATCHED ||
+       a == A_DETAILS || a == A_REFRESH || a == A_REVIEWS || a >= A_COLLECTION_ENTRY)) {
+    M.pendingAct = a;
+    return;
+  }
   if (a >= A_COLLECTION_ENTRY) {
     if (traktrows_available() && sb_is_imdb(it.id)) {
       char nm[72] = "", slug[96] = "";
@@ -630,6 +687,14 @@ static void act(int a) {
     }
     break;
   }
+  case A_REMOVE_HIST:
+    menu_close();
+    history_tab_remove_focused();
+    break;
+  case A_REMOVE_REC:
+    menu_close();
+    recs_tab_remove_focused();
+    break;
   case A_DETAILS: {
     menu_close();
     if (it.video == VID_CHANNEL) { /* its page of videos (a card of Continue Watching would play the last one) */
@@ -910,7 +975,30 @@ void cwmenu_show(const Item *it) {
   M.from[4] = held ? fr : 0;
   float cur = M.closing ? M.out.v : M.open ? M.op.v : 0;
   M.it = *it;
-  int live = !form_touch() && sb_is_channel(it) && !it->video && !it->ep, plays = live && live_plays_itself(it),
+  M.pendingAct = -1;
+  if (M.tmdbReq) {
+    net_cancel_queued(M.tmdbReq);
+    M.tmdbReq = 0;
+  }
+  M.tmdbGen++;
+  /* CUSTOM_FORK: Transparently resolve tmdb:<id> (Search / Streamings / Home Seasonal) -> IMDb so ALL modern Trakt &
+     family actions work everywhere instead of falling back to the legacy menu! */
+  if (!strncmp(M.it.id, "tmdb:", 5)) {
+    int tid = atoi(M.it.id + 5);
+    int isS = !strcmp(M.it.type, "series");
+    const char *cachedIm = tid > 0 ? traktrows_imdb_for_tmdb(tid, isS) : NULL;
+    if (cachedIm && *cachedIm) {
+      snprintf(M.it.id, sizeof M.it.id, "%s", cachedIm);
+      if (!M.it.logo[0])
+        snprintf(M.it.logo, sizeof M.it.logo, "https://images.metahub.space/logo/medium/%s/img", cachedIm);
+    } else if (tid > 0 && tmdb_has_key()) {
+      char path[96];
+      snprintf(path, sizeof path, "/%s/%d/external_ids", isS ? "tv" : "movie", tid);
+      M.tmdbReq = tmdb_request(path, on_cw_tmdb_ids, (void *)(uintptr_t)M.tmdbGen);
+    }
+  }
+  int hasTitleId = sb_is_imdb(M.it.id) || !strncmp(M.it.id, "tmdb:", 5);
+  int live = !form_touch() && sb_is_channel(&M.it) && !M.it.video && !M.it.ep, plays = live && live_plays_itself(&M.it),
       page = plays && !live_opens_now();
   M.open = 1;
   M.closing = 0;
@@ -956,8 +1044,12 @@ void cwmenu_show(const Item *it) {
   CwInfo ci;
   if (lib_cw_info(it, &ci) && (!it->ep || !strcmp(ci.vid, it->videoId)))
     add(A_RESTART, "restart", T("Watch from the beginning"));
-  if (it->cw)
+  if (it->cw && SCR != SCR_HISTORY)
     add(A_REMOVE_CW, "minus", T("Remove from Continue Watching"));
+  if (SCR == SCR_HISTORY)
+    add(A_REMOVE_HIST, "minus", T("Remove from History"));
+  if (SCR == SCR_RECS)
+    add(A_REMOVE_REC, "minus", T("Remove from Recommended"));
   if (!it->ep)
     add(A_DETAILS, "info", T("Details"));
   if (plays && !page)
@@ -967,16 +1059,16 @@ void cwmenu_show(const Item *it) {
   int canMark = !it->airs && it->video != VID_CHANNEL &&
                 ((!plays && strcmp(it->type, "series")) || strchr(it->videoId, ':'));
   if (canMark) {
-    int w = traktrows_effective_ep_watched(it, lib_is_marked_watched(it));
+    int w = traktrows_effective_ep_watched(&M.it, lib_is_marked_watched(&M.it));
     add(A_WATCHED, w ? "eyeOff" : "eye", T(w ? "Mark as unwatched" : "Mark as watched"));
   }
-  if (trailer_available(sb_meta_cached(it->type, it->id), it->id))
+  if (trailer_available(sb_meta_cached(M.it.type, M.it.id), M.it.id))
     add(A_TRAILER, "trailer", T("Trailer"));
   if (!it->ep && !it->video && !plays)
     add(A_SIMILAR, "similar", T("Watch something similar"));
-  if (!it->ep && sb_is_imdb(it->id)) {
+  if (!it->ep && hasTitleId) {
     if (traktrows_available()) {
-      int rt = traktrows_effective_rating(it->id, !strcmp(it->type, "series"), NULL);
+      int rt = sb_is_imdb(M.it.id) ? traktrows_effective_rating(M.it.id, !strcmp(M.it.type, "series"), NULL) : 0;
       char rlbl[96];
       if (rt > 0)
         snprintf(rlbl, sizeof rlbl, "%s  \xc2\xb7  \xe2\x98\x85 %.1f", T("Rate on Trakt"), (float)rt * 0.5f);
@@ -989,13 +1081,13 @@ void cwmenu_show(const Item *it) {
     add(A_REVIEWS, "reviews", T("Reviews"));
   }
   if (live)
-    add(A_FAV, live_favourite(it->id) ? "lt_star" : "g_star",
-        T(live_favourite(it->id) ? "Remove from favorites" : "Add to favorites"));
-  else if (traktrows_available() && sb_is_imdb(it->id)) {
-    int inAny = traktrows_in_any_list(it->id);
+    add(A_FAV, live_favourite(M.it.id) ? "lt_star" : "g_star",
+        T(live_favourite(M.it.id) ? "Remove from favorites" : "Add to favorites"));
+  else if (traktrows_available() && hasTitleId) {
+    int inAny = sb_is_imdb(M.it.id) ? traktrows_in_any_list(M.it.id) : 0;
     add(A_COLLECTIONS, inAny ? "check" : "plus", T(inAny ? "Saved in Trakt lists" : "Add to Trakt lists"));
   } else {
-    int inL = lib_has(it->id);
+    int inL = lib_has(M.it.id);
     add(A_LIB, inL ? "minus" : "plus", T(inL ? "Remove from Library" : "Add to Library"));
   }
   if (getenv("SB_SLOWLOG"))

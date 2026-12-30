@@ -5,5 +5,6 @@
 
 extern Screen recsTabScreen;
 void recs_tab_from_bar(void);
+void recs_tab_remove_focused(void);
 
 #endif
