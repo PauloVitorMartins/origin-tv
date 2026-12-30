@@ -1372,6 +1372,8 @@ static void mark_watched(int completed) {
     } else if (epMode) {
       traktrows_mark_ep_watched_local(P.id, P.season, P.episode, 1);
     }
+    if (!epMode && P.id[0])
+      partyapp_remove_rec_by_imdb(P.id); /* CUSTOM_FORK: auto-clean watched movie from Recommended */
   }
   Item it = lib_item();
   mark_watched_of(&it, P.vid, P.videos, episodic());
@@ -8954,6 +8956,8 @@ static void ext_tick(void) {
         if (traktrows_available())
           traktrows_record_watched_now(X.it.id, X.eps, X.season, X.episode);
       }
+      if (!X.eps && X.it.id[0])
+        partyapp_remove_rec_by_imdb(X.it.id); /* CUSTOM_FORK: auto-clean watched movie from Recommended */
     }
     app_refresh_boards();
     if (SCR == SCR_DETAIL)

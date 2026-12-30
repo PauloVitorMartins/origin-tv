@@ -190,7 +190,7 @@ static void on_recs_loaded(int st, const unsigned char *body, size_t len, void *
     cJSON_ArrayForEach(it, arr) {
       if (R.nItems >= RT_MAX_ITEMS)
         break;
-      RecCard *c = &R.items[R.nItems++];
+      RecCard *c = &R.items[R.nItems];
       memset(c, 0, sizeof *c);
       snprintf(c->id, sizeof c->id, "%s", js_str(it, "id", ""));
       c->fromProfileId = (int)js_num(it, "fromProfileId", 1);
@@ -200,6 +200,18 @@ static void on_recs_loaded(int st, const unsigned char *body, size_t len, void *
       snprintf(c->type, sizeof c->type, "%s", js_str(it, "type", "movie"));
       snprintf(c->title, sizeof c->title, "%s", js_str(it, "title", ""));
       snprintf(c->year, sizeof c->year, "%s", js_str(it, "year", ""));
+      /* CUSTOM_FORK: Auto-prune titles already watched by this profile so Recommended stays clean! */
+      {
+        Item chk;
+        memset(&chk, 0, sizeof chk);
+        snprintf(chk.id, sizeof chk.id, "%s", c->imdb);
+        snprintf(chk.type, sizeof chk.type, "%s", c->type);
+        if (c->imdb[0] && traktrows_effective_item_watched(&chk, lib_item_watched(&chk))) {
+          partyapp_remove_rec_by_imdb(c->imdb);
+          continue;
+        }
+      }
+      R.nItems++;
       const char *po = js_str(it, "poster", "");
       if (*po)
         snprintf(c->poster, sizeof c->poster, "%s", po);

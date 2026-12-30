@@ -6,7 +6,8 @@ enum {
   THEME_OFF = 0,
   THEME_CHRISTMAS = 1,
   THEME_NEWYEAR = 2,
-  THEME_HALLOWEEN = 3
+  THEME_HALLOWEEN = 3,
+  THEME_VALENTINE = 4
 };
 
 void themes_init(void);

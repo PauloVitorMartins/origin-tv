@@ -7,7 +7,9 @@
 #include "core/kidslock.h"
 #include "core/net.h"
 #include "core/store.h"
+#include "core/stremio.h"
 #include "core/stprof.h"
+#include "core/traktrows.h"
 #include "platform/plat.h"
 #include "screens/party_ui.h"
 #include "screens/player.h"
@@ -19,8 +21,10 @@
 #include <time.h>
 
 #define WP_POLL_MS 2000.0
-#define WP_INBOX_MS 12000.0
+#define WP_INBOX_MS 8000.0
 #define WP_LOCAL_CHECK_MS 250.0
+#define WP_MAX_RECS 64
+#define WP_MAX_ACT 8
 
 static struct {
   int active, connected, busy;
@@ -50,14 +54,27 @@ static struct {
   double suppressUntil; /* ignore local echo right after applying remote state */
   int pollInflight;
 
-  /* Unified family inbox (Watch Party invite + unseen recommendations count) */
+  /* Unified family inbox (Watch Party invite + recommendations + quick messages + live activity hub) */
   double lastInboxAt;
   int inboxInflight;
   int inboxProfId;
   char dismissedCode[16];
   char toastedCode[16];
+  char alertedRecId[64];
+  char lastMsgId[64];
   int unseenRecs;
   unsigned recsVersion;
+  unsigned recsFetchedVer;
+  unsigned recsListVer;
+  int recsInflight;
+  FamilyRec recs[WP_MAX_RECS];
+  int nRecs;
+  FamilyActivity acts[WP_MAX_ACT];
+  int nActs;
+  unsigned lastWatchedVer;
+  int hasPendingRecAlert;
+  FamilyRec pendingRecAlert;
+  int pendingRecCount;
 
   /* Active create/join callback */
   PartyAppCb pendingCb;
@@ -388,6 +405,150 @@ static void on_poll_room(int st, const unsigned char *body, size_t len, void *ud
   }
 }
 
+static void url_enc_part(const char *s, char *out, size_t cap) {
+  static const char hx[] = "0123456789ABCDEF";
+  size_t o = 0;
+  for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p && o + 4 < cap; p++) {
+    unsigned char c = *p;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+        c == '.' || c == '~') {
+      out[o++] = (char)c;
+    } else {
+      out[o++] = '%';
+      out[o++] = hx[c >> 4];
+      out[o++] = hx[c & 15];
+    }
+  }
+  out[o] = 0;
+}
+
+static void parse_rec_obj(const cJSON *o, FamilyRec *r) {
+  memset(r, 0, sizeof *r);
+  if (!o)
+    return;
+  snprintf(r->id, sizeof r->id, "%s", js_str(o, "id", ""));
+  r->fromProfileId = (int)js_num(o, "fromProfileId", 0);
+  snprintf(r->fromName, sizeof r->fromName, "%s", js_str(o, "fromName", "CinePaulo"));
+  snprintf(r->fromAvatar, sizeof r->fromAvatar, "%s", js_str(o, "fromAvatar", ""));
+  snprintf(r->imdb, sizeof r->imdb, "%s", js_str(o, "imdb", ""));
+  snprintf(r->type, sizeof r->type, "%s", js_str(o, "type", "movie"));
+  snprintf(r->title, sizeof r->title, "%s", js_str(o, "title", ""));
+  snprintf(r->year, sizeof r->year, "%s", js_str(o, "year", ""));
+  snprintf(r->poster, sizeof r->poster, "%s", js_str(o, "poster", ""));
+  snprintf(r->backdrop, sizeof r->backdrop, "%s", js_str(o, "backdrop", ""));
+  snprintf(r->tag, sizeof r->tag, "%s", js_str(o, "tag", ""));
+  r->seen = js_bool(o, "seen", 0);
+  /* Prefer up-to-date local profile name/avatar */
+  for (int i = 0; i < sp_count(); i++) {
+    NvProfile pf;
+    if (sp_get(i, &pf) && pf.index == r->fromProfileId) {
+      if (pf.name[0])
+        snprintf(r->fromName, sizeof r->fromName, "%s", pf.name);
+      if (pf.avatar[0])
+        snprintf(r->fromAvatar, sizeof r->fromAvatar, "%s", pf.avatar);
+      break;
+    }
+  }
+}
+
+static int rec_is_watched(const FamilyRec *r) {
+  if (!r || !r->imdb[0])
+    return 0;
+  Item it;
+  memset(&it, 0, sizeof it);
+  snprintf(it.id, sizeof it.id, "%s", r->imdb);
+  snprintf(it.type, sizeof it.type, "%s", r->type[0] ? r->type : "movie");
+  return traktrows_effective_item_watched(&it, lib_item_watched(&it));
+}
+
+static void delete_rec_imdb_remote(int pid, const char *imdb) {
+  if (pid <= 0 || !imdb || !*imdb || !cloudsync_connected())
+    return;
+  char base[320], enc[96], url[512], hdr[384];
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 0))
+    return;
+  url_enc_part(imdb, enc, sizeof enc);
+  snprintf(url, sizeof url, "%s/api/profile/%d/recs/by-imdb/%s", base, pid, enc);
+  net_send("DELETE", url, hdr, NULL, 0, 8000, NULL, NULL);
+}
+
+static void prune_watched_recs(void) {
+  int pid = sp_current();
+  if (pid <= 0 || W.nRecs <= 0)
+    return;
+  int out = 0, removed = 0;
+  for (int i = 0; i < W.nRecs; i++) {
+    if (rec_is_watched(&W.recs[i])) {
+      delete_rec_imdb_remote(pid, W.recs[i].imdb);
+      removed = 1;
+      continue;
+    }
+    if (out != i)
+      W.recs[out] = W.recs[i];
+    out++;
+  }
+  if (removed) {
+    W.nRecs = out;
+    W.recsListVer++;
+  }
+}
+
+static void on_recs_list_done(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  int pid = (int)(uintptr_t)ud;
+  W.recsInflight = 0;
+  if (pid != sp_current() || st != 200 || !body)
+    return;
+  cJSON *j = net_json(body);
+  if (!j || !js_bool(j, "ok", 0)) {
+    net_json_free(j);
+    return;
+  }
+  W.recsFetchedVer = (unsigned)js_num(j, "version", W.recsVersion);
+  W.nRecs = 0;
+  const cJSON *arr = js_arr(j, "items"), *el;
+  cJSON_ArrayForEach(el, arr) {
+    if (W.nRecs >= WP_MAX_RECS)
+      break;
+    FamilyRec r;
+    parse_rec_obj(el, &r);
+    if (!r.imdb[0] || !r.title[0])
+      continue;
+    if (rec_is_watched(&r)) {
+      delete_rec_imdb_remote(pid, r.imdb);
+      continue;
+    }
+    W.recs[W.nRecs++] = r;
+  }
+  W.recsListVer++;
+  net_json_free(j);
+}
+
+static void fetch_recs_list(int pid) {
+  if (W.recsInflight || pid <= 0 || !cloudsync_connected())
+    return;
+  char base[320], url[440], hdr[384];
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 0))
+    return;
+  snprintf(url, sizeof url, "%s/api/profile/%d/recs", base, pid);
+  W.recsInflight = 1;
+  net_get_hdr(url, hdr, on_recs_list_done, (void *)(uintptr_t)pid);
+}
+
+static void ack_msg_remote(int pid, const char *msgId) {
+  if (pid <= 0 || !msgId || !*msgId || !cloudsync_connected())
+    return;
+  char base[320], url[440], hdr[384], body[160];
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1))
+    return;
+  snprintf(url, sizeof url, "%s/api/profile/%d/message/ack", base, pid);
+  snprintf(body, sizeof body, "{\"id\":\"%s\"}", msgId);
+  net_post_hdr_t(url, body, NULL, hdr, 6000, NULL, NULL);
+}
+
 static void on_inbox_done(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
   int pid = (int)(uintptr_t)ud;
@@ -403,6 +564,62 @@ static void on_inbox_done(int st, const unsigned char *body, size_t len, void *u
     unsigned rv = (unsigned)js_num(j, "recsVersion", 0);
     if (rv != W.recsVersion)
       W.recsVersion = rv;
+    if (W.recsFetchedVer != W.recsVersion || (W.nRecs == 0 && W.recsVersion > 0))
+      fetch_recs_list(pid);
+
+    /* 1) Update live Family Activity Hub */
+    const cJSON *acts = js_arr(j, "activities"), *ae;
+    if (acts) {
+      W.nActs = 0;
+      cJSON_ArrayForEach(ae, acts) {
+        if (W.nActs >= WP_MAX_ACT)
+          break;
+        FamilyActivity *fa = &W.acts[W.nActs++];
+        memset(fa, 0, sizeof *fa);
+        fa->profileId = (int)js_num(ae, "profileId", 0);
+        snprintf(fa->name, sizeof fa->name, "%s", js_str(ae, "name", ""));
+        snprintf(fa->state, sizeof fa->state, "%s", js_str(ae, "state", "offline"));
+        snprintf(fa->title, sizeof fa->title, "%s", js_str(ae, "title", ""));
+        snprintf(fa->ep, sizeof fa->ep, "%s", js_str(ae, "ep", ""));
+        fa->agoSec = (int)js_num(ae, "agoSec", 999);
+      }
+    }
+
+    /* 2) Live Quick Family Message (instant animated pop-up in menu OR compact HUD in player!) */
+    const cJSON *msg = js_obj(j, "message");
+    if (msg) {
+      const char *mid = js_str(msg, "id", "");
+      if (*mid && strcmp(mid, W.lastMsgId) != 0) {
+        snprintf(W.lastMsgId, sizeof W.lastMsgId, "%s", mid);
+        ack_msg_remote(pid, mid);
+        FamilyMessage fm;
+        memset(&fm, 0, sizeof fm);
+        snprintf(fm.id, sizeof fm.id, "%s", mid);
+        fm.fromProfileId = (int)js_num(msg, "fromProfileId", 0);
+        snprintf(fm.fromName, sizeof fm.fromName, "%s", js_str(msg, "fromName", "CinePaulo"));
+        snprintf(fm.fromAvatar, sizeof fm.fromAvatar, "%s", js_str(msg, "fromAvatar", ""));
+        snprintf(fm.text, sizeof fm.text, "%s", js_str(msg, "text", ""));
+        snprintf(fm.effect, sizeof fm.effect, "%s", js_str(msg, "effect", "greeting"));
+        for (int i = 0; i < sp_count(); i++) {
+          NvProfile pf;
+          if (sp_get(i, &pf) && pf.index == fm.fromProfileId) {
+            if (pf.name[0])
+              snprintf(fm.fromName, sizeof fm.fromName, "%s", pf.name);
+            if (pf.avatar[0])
+              snprintf(fm.fromAvatar, sizeof fm.fromAvatar, "%s", pf.avatar);
+            break;
+          }
+        }
+        if (fm.text[0]) {
+          if (player_open() || app_overlay || SCR == SCR_LOGIN)
+            party_ui_show_player_msg(&fm);
+          else
+            party_ui_show_menu_msg(&fm);
+        }
+      }
+    }
+
+    /* 3) Live Watch Party Invite */
     const cJSON *inv = js_obj(j, "invite");
     if (inv && !W.active) {
       const char *code = js_str(inv, "code", "");
@@ -420,14 +637,26 @@ static void on_inbox_done(int st, const unsigned char *body, size_t len, void *u
         if (player_open()) {
           if (strcmp(code, W.toastedCode) != 0) {
             snprintf(W.toastedCode, sizeof W.toastedCode, "%s", code);
-            char msg[192];
-            snprintf(msg, sizeof msg, "%s",
+            char msg2[192];
+            snprintf(msg2, sizeof msg2, "%s",
                      T2("{name} invited you to Watch Party ({code})", "name", pi.fromName, "code", pi.code));
-            toast(msg, 6500, NULL);
+            toast(msg2, 6500, NULL);
           }
         } else if (!app_overlay && SCR != SCR_LOGIN) {
           party_ui_show_invite(&pi);
         }
+      }
+    }
+
+    /* 4) Latest Unseen Recommendation Welcome Pop-up (zero flood — only latest rec + total new count!) */
+    const cJSON *lrec = js_obj(j, "latestRec");
+    if (lrec && W.unseenRecs > 0) {
+      FamilyRec fr;
+      parse_rec_obj(lrec, &fr);
+      if (fr.id[0] && fr.title[0] && strcmp(fr.id, W.alertedRecId) != 0 && !rec_is_watched(&fr)) {
+        W.pendingRecAlert = fr;
+        W.pendingRecCount = W.unseenRecs;
+        W.hasPendingRecAlert = 1;
       }
     }
   }
@@ -721,6 +950,110 @@ unsigned partyapp_recs_version(void) {
 }
 void partyapp_clear_unseen_recs(void) {
   W.unseenRecs = 0;
+  W.hasPendingRecAlert = 0;
+}
+void partyapp_mark_recs_seen(void) {
+  W.unseenRecs = 0;
+  W.hasPendingRecAlert = 0;
+  int pid = sp_current();
+  if (pid <= 0 || !cloudsync_connected())
+    return;
+  char base[320], url[440], hdr[384];
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1))
+    return;
+  snprintf(url, sizeof url, "%s/api/profile/%d/recs/seen", base, pid);
+  net_post_hdr_t(url, "{}", NULL, hdr, 6000, NULL, NULL);
+}
+void partyapp_remove_rec_by_imdb(const char *imdb) {
+  if (!imdb || !*imdb)
+    return;
+  int pid = sp_current();
+  int out = 0, removed = 0;
+  for (int i = 0; i < W.nRecs; i++) {
+    if (!strcmp(W.recs[i].imdb, imdb)) {
+      removed = 1;
+      continue;
+    }
+    if (out != i)
+      W.recs[out] = W.recs[i];
+    out++;
+  }
+  if (removed) {
+    W.nRecs = out;
+    W.recsListVer++;
+  }
+  if (pid > 0 && cloudsync_connected())
+    delete_rec_imdb_remote(pid, imdb);
+}
+int partyapp_get_recs(FamilyRec *out, int max) {
+  if (!out || max <= 0)
+    return W.nRecs;
+  int n = W.nRecs < max ? W.nRecs : max;
+  if (n > 0)
+    memcpy(out, W.recs, (size_t)n * sizeof *out);
+  return n;
+}
+unsigned partyapp_recs_list_version(void) {
+  return W.recsListVer;
+}
+static void on_msg_sent(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)body;
+  (void)len;
+  (void)ud;
+  if (st == 200)
+    toast(T("Message sent!"), 2400, NULL);
+  else
+    toast(T("Could not send message"), 2800, NULL);
+}
+void partyapp_send_message(const int *toPids, int nTo, const char *text, const char *effect) {
+  if (!toPids || nTo <= 0 || !text || !*text || !cloudsync_connected())
+    return;
+  char base[320], url[440], hdr[384], meName[64], meAv[400];
+  int pid = 1;
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1))
+    return;
+  current_profile_info(&pid, meName, sizeof meName, meAv, sizeof meAv);
+  snprintf(url, sizeof url, "%s/api/messages/send", base);
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddNumberToObject(j, "fromProfileId", pid);
+  cJSON_AddStringToObject(j, "fromName", meName);
+  cJSON_AddStringToObject(j, "fromAvatar", meAv);
+  cJSON_AddStringToObject(j, "text", text);
+  cJSON_AddStringToObject(j, "effect", effect && *effect ? effect : "greeting");
+  cJSON *arr = cJSON_CreateArray();
+  for (int i = 0; i < nTo; i++)
+    if (toPids[i] > 0 && toPids[i] != pid)
+      cJSON_AddItemToArray(arr, cJSON_CreateNumber(toPids[i]));
+  cJSON_AddItemToObject(j, "toProfileIds", arr);
+  char *body = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (!body)
+    return;
+  net_post_hdr_t(url, body, NULL, hdr, 8000, on_msg_sent, NULL);
+  free(body);
+}
+int partyapp_get_activities(FamilyActivity *out, int max) {
+  if (!out || max <= 0)
+    return W.nActs;
+  int n = W.nActs < max ? W.nActs : max;
+  if (n > 0)
+    memcpy(out, W.acts, (size_t)n * sizeof *out);
+  return n;
+}
+int partyapp_activity_for(int profileId, FamilyActivity *out) {
+  for (int i = 0; i < W.nActs; i++) {
+    if (W.acts[i].profileId == profileId) {
+      if (out)
+        *out = W.acts[i];
+      return 1;
+    }
+  }
+  return 0;
+}
+void partyapp_refresh_inbox_now(void) {
+  W.lastInboxAt = 0;
 }
 
 const char *partyapp_error_text(int err) {
@@ -790,16 +1123,52 @@ void partyapp_tick(void) {
     W.lastInboxAt = 0;
     W.dismissedCode[0] = 0;
     W.toastedCode[0] = 0;
+    W.alertedRecId[0] = 0;
+    W.lastMsgId[0] = 0;
     W.unseenRecs = 0;
+    W.recsVersion = 0;
+    W.recsFetchedVer = 0;
+    W.nRecs = 0;
+    W.recsListVer++;
+    W.hasPendingRecAlert = 0;
   }
 
-  /* 1) Lightweight unified inbox poll every 12s when NOT in a party */
-  if (!W.active && !W.inboxInflight && !app_away() && pid > 0 && SCR != SCR_LOGIN &&
+  /* Auto-prune watched titles from Recommended whenever Trakt watched state updates */
+  unsigned wv = traktrows_watched_version();
+  if (wv != W.lastWatchedVer) {
+    W.lastWatchedVer = wv;
+    prune_watched_recs();
+  }
+
+  /* Deliver pending recommendation welcome pop-up once the user lands cleanly on Home / menu (zero flood!) */
+  if (W.hasPendingRecAlert && !player_open() && !app_overlay && SCR != SCR_LOGIN && SCR != SCR_RECS) {
+    W.hasPendingRecAlert = 0;
+    snprintf(W.alertedRecId, sizeof W.alertedRecId, "%s", W.pendingRecAlert.id);
+    party_ui_show_rec_alert(&W.pendingRecAlert, W.pendingRecCount);
+  }
+
+  /* 1) Lightweight unified inbox + live presence poll every 8s (works both in menu AND player!) */
+  if (!W.inboxInflight && !app_away() && pid > 0 && SCR != SCR_LOGIN &&
       (W.lastInboxAt == 0 || (now - W.lastInboxAt) * 1000.0 >= WP_INBOX_MS)) {
-    char base[320], url[440], hdr[384];
+    char base[320], url[960], hdr[384], meName[64], meAv[400];
+    char encName[192], encTitle[360], encEp[64];
+    int dummyPid = 1;
     cloudsync_base_url(base, sizeof base);
     if (make_auth_hdr(hdr, sizeof hdr, 0)) {
-      snprintf(url, sizeof url, "%s/api/profile/%d/inbox", base, pid);
+      current_profile_info(&dummyPid, meName, sizeof meName, meAv, sizeof meAv);
+      url_enc_part(meName, encName, sizeof encName);
+      PartyMedia pm;
+      if (player_open() && player_party_describe(&pm) && pm.title[0]) {
+        url_enc_part(pm.title, encTitle, sizeof encTitle);
+        char epStr[24] = "";
+        if (pm.season > 0 && pm.episode > 0)
+          snprintf(epStr, sizeof epStr, "S%dE%d", pm.season, pm.episode);
+        url_enc_part(epStr, encEp, sizeof encEp);
+        snprintf(url, sizeof url, "%s/api/profile/%d/inbox?act=watching&name=%s&title=%s&ep=%s", base, pid, encName,
+                 encTitle, encEp);
+      } else {
+        snprintf(url, sizeof url, "%s/api/profile/%d/inbox?act=menu&name=%s", base, pid, encName);
+      }
       W.lastInboxAt = now;
       W.inboxInflight = 1;
       net_get_hdr(url, hdr, on_inbox_done, (void *)(uintptr_t)pid);

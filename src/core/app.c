@@ -9,6 +9,7 @@
 #include "screens/history_tab.h"     /* CUSTOM_FORK: Dedicated Trakt-synced Watch History + Edit History */
 #include "screens/letterboxd_tab.h"  /* CUSTOM_FORK: Per-Profile Letterboxd Watchlist, Diary & Lists */
 #include "screens/recs_tab.h"        /* CUSTOM_FORK: Family Recommendations Tab */
+#include "screens/party_ui.h"        /* CUSTOM_FORK: Watch Party, Recs & Quick Messages HUD */
 #include "screens/mcu_prime.h" /* CUSTOM_FORK: Prime Collection #1 — MCU & Multiverse */
 #include "core/app.h"
 #include "platform/plat.h"
@@ -3311,6 +3312,7 @@ void app_tick(float dt) {
     trakt_gate_maybe_open(); /* CUSTOM_FORK: open intuitive Trakt QR onboarding if profile has no Trakt */
   }
   partyapp_tick();
+  party_ui_tick_hud(dt);
   recs_tick();
   anilist_tick();
   if (app_splash_done && !player_open() && app_anime_on())
@@ -3587,6 +3589,7 @@ void app_draw(void) {
     player_draw();
     sx_layer(0);
     sx_flush();
+    party_ui_draw_hud();
     toast_draw();
     saver_draw();
     return;
@@ -3597,6 +3600,7 @@ void app_draw(void) {
   } /* nothing under it is seen: not drawn */
   page_draw();
   sx_flush(); /* a logo or poster on its way from the last page */
+  party_ui_draw_hud();
   toast_draw();
   saver_draw();
 }

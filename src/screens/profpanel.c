@@ -6,11 +6,13 @@
 #include "screens/profpanel.h"
 #include "screens/profiles.h"
 #include "screens/logcard.h"
+#include "screens/party_ui.h"
 #include "core/app.h"
 #include "core/keys.h"
 #include "core/hit.h"
 #include "core/i18n.h"
 #include "core/nuvio.h"
+#include "core/partyapp.h"
 #include "core/prof.h"
 #include "core/update.h"
 #include "core/stremio.h"
@@ -36,13 +38,13 @@
 #define PILL_ON RGB(0xe5, 0xe5, 0xe5)
 #define INK_ON RGB(0x14, 0x14, 0x14)
 
-enum { R_SET, R_LOGS, R_EXIT };
-/* the rows under the profiles: Settings, Share logs and Exit; not Exit where the app is never ended from inside
-   (SB_NO_SELF_QUIT: iOS and tvOS, where the system's Home and app switcher do that) */
+enum { R_MSG, R_SET, R_LOGS, R_EXIT };
+/* the rows under the profiles: Send message, Settings, Share logs and Exit; not Exit where the app is never ended
+   from inside (SB_NO_SELF_QUIT: iOS and tvOS) */
 #if SB_NO_SELF_QUIT
-#define NROWS 2
-#else
 #define NROWS 3
+#else
+#define NROWS 4
 #endif
 static struct {
   int open, idx; /* idx: the focusable rows, top to bottom */
@@ -132,7 +134,9 @@ static void act(int i) {
     return;
   }
   close_now();
-  if (r == R_SET) {
+  if (r == R_MSG) {
+    party_ui_show_send_msg(-1);
+  } else if (r == R_SET) {
     if (update_avail())
       update_open(); /* an update waiting: straight to Settings > About */
     else
@@ -213,15 +217,43 @@ static void pic(const NvProfile *p, float x, float y) {
     ini[0] -= 32;
   text_draw(ini, x + PIC_D / 2, y + PIC_D / 2 - text_line_height(24) / 2.0f, 24, 600, WHITE_A(255), 0, 0, ALIGN_CENTER);
 }
+static void format_activity_line(int profileId, char *out, size_t cap, int *stateKind) {
+  /* stateKind: 0 = offline, 1 = menu/online, 2 = watching */
+  FamilyActivity fa;
+  if (partyapp_activity_for(profileId, &fa)) {
+    if (!strcmp(fa.state, "watching") && fa.title[0]) {
+      if (stateKind)
+        *stateKind = 2;
+      if (fa.ep[0]) {
+        char te[160];
+        snprintf(te, sizeof te, "%s %s", fa.title, fa.ep);
+        snprintf(out, cap, "%s", T1("Watching: {s}", "s", te));
+      } else {
+        snprintf(out, cap, "%s", T1("Watching: {s}", "s", fa.title));
+      }
+      return;
+    }
+    if (!strcmp(fa.state, "menu")) {
+      if (stateKind)
+        *stateKind = 1;
+      snprintf(out, cap, "%s", T("Browsing menu"));
+      return;
+    }
+  }
+  if (stateKind)
+    *stateKind = 0;
+  snprintf(out, cap, "%s", T("Offline"));
+}
+
 static void draw(void) {
   float a = PP.a.v;
   if (a <= 0.001f)
     return;
   float e = ease_apply(GLIDE_EASE, a);
   int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT, at[MAXP], np = profile_rows(at), nuv = nuvio();
-  static const char *const ic[3] = { "nav_set", "set_logs", "set_out" };
-  const char *lb[3] = { T("Settings"), T("Share logs"), T("Exit") };
-  /* its size: the rows' words decide the width (never narrower than 380), their number the height */
+  static const char *const ic[4] = { "g_heart", "nav_set", "set_logs", "set_out" };
+  const char *lb[4] = { T("Send message"), T("Settings"), T("Share logs"), T("Exit") };
+  /* its size: the rows' words & activity lines decide the width (never narrower than 420) */
   float tw = 0, upd = update_avail() ? 18 + text_width(T("Update available"), 20, 500, 0) : 0;
   for (int i = 0; i < NROWS; i++) {
     float w = text_width(lb[i], 28, 500, 0) + (i == R_SET ? upd : 0);
@@ -232,6 +264,14 @@ static void draw(void) {
     if (prof_get(at[i], &p)) {
       float w = text_width(p.name, 28, i ? 500 : 600, 0);
       tw = w > tw ? w : tw;
+      if (i > 0) {
+        char actStr[180];
+        format_activity_line(p.index, actStr, sizeof actStr, NULL);
+        float aw = 18.0f + text_width(actStr, 17, 500, 0);
+        if (aw > 360.0f)
+          aw = 360.0f;
+        tw = aw > tw ? aw : tw;
+      }
     }
   }
   if (np) {
@@ -241,8 +281,8 @@ static void draw(void) {
     float w = text_width(sb_user_email(), 24, 400, 0);
     tw = w > tw ? (w > 520 ? 520 : w) : tw;
   }
-  float W = TXT_X - CARD_X + tw + 48, H = 2 * PAD + TOP_H + (np ? np - 1 : 0) * ROW_H + NROWS * ROW_H;
-  W = W < 380 ? 380 : W;
+  float W = TXT_X - CARD_X + tw + 52, H = 2 * PAD + TOP_H + (np ? np - 1 : 0) * ROW_H + NROWS * ROW_H;
+  W = W < 420 ? 420 : (W > 560 ? 560 : W);
   /* it grows out of the picture: from the picture's own box to its size, the rows fading in as it opens */
   float sw = PIC_D + 2 * (PIC_X - CARD_X), sh = PIC_D + 2 * (56 - PIC_D / 2 - CARD_Y);
   float cw = sw + (W - sw) * e, ch = sh + (H - sh) * e, cx = mx(CARD_X, cw);
@@ -256,7 +296,7 @@ static void draw(void) {
   gfx_opacity_pop();
   gfx_clip_push(cx, CARD_Y, cw, ch);
   /* the focus: one light pill, gliding from row to row */
-  float rows[MAXP + 3], hts[MAXP + 3], y = CARD_Y + PAD;
+  float rows[MAXP + 4], hts[MAXP + 4], y = CARD_Y + PAD;
   int n = 0;
   if (!nuv) {
     y += TOP_H; /* a Stremio account: its letter and address, not a row to choose */
@@ -307,8 +347,23 @@ static void draw(void) {
       if (!i) {
         text_draw(p.name, mx(TXT_X, 0), cy - text_line_height(28) + 2, 28, 600, ink, 0, 0, al);
         text_draw(T("Switch profiles"), mx(TXT_X, 0), cy + 2, 24, 400, sub, 0, 0, al);
-      } else
-        text_draw(p.name, mx(TXT_X, 0), cy - text_line_height(28) / 2.0f, 28, 500, ink, 0, 0, al);
+      } else {
+        /* CUSTOM_FORK: Family Activity Hub status right below each family profile name */
+        char actStr[180];
+        int stKind = 0;
+        format_activity_line(p.index, actStr, sizeof actStr, &stKind);
+        uint32_t dotCol = stKind == 2 ? RGB(52, 211, 153) : stKind == 1 ? RGB(96, 165, 250) : RGB(130, 134, 146);
+        uint32_t stInk = on ? col_alpha(INK_ON, 0.78f)
+                            : stKind == 2 ? RGB(134, 239, 172)
+                            : stKind == 1 ? RGB(147, 197, 253)
+                                          : WHITE_A(135);
+        float maxW = W - (TXT_X - CARD_X) - 24.0f;
+        text_draw(p.name, mx(TXT_X, 0), cy - text_line_height(24) + 1.0f, 24, 600, ink, 0, maxW, al);
+        float dotX = rtl ? SB_W - TXT_X - 5.0f : TXT_X + 5.0f;
+        float actY = cy + 6.0f;
+        gfx_circle(dotX, actY + text_line_height(17) * 0.5f, 4.5f, on && stKind == 0 ? col_alpha(INK_ON, 0.5f) : dotCol);
+        text_draw(actStr, rtl ? dotX - 10.0f : dotX + 11.0f, actY, 17, stKind ? 600 : 400, stInk, 0, maxW - 18.0f, al);
+      }
       gfx_opacity_pop();
     } else {
       int r = i - np;
@@ -336,6 +391,7 @@ int profpanel_open(void) {
     return 0;
   PP.open = 1;
   PP.idx = 0; /* the profile in use ("Switch profiles"); a Stremio account: Settings */
+  partyapp_refresh_inbox_now(); /* CUSTOM_FORK: pull fresh family Activity Hub status immediately */
   tween_set(&PP.pillH, 0);
   tween_to(&PP.a, 1, 0.24f, GLIDE_EASE);
   app_overlay = &ov;

@@ -440,6 +440,7 @@ static const Opt ASPECT[] = { { "fit", "Original" }, { "fill", "Fill the screen"
 /* CUSTOM_FORK: seasonal theme options */
 static const Opt SEASONAL_THEMES[] = { { "auto", "Auto (Seasonal)" },
                                        { "off", "Off" },
+                                       { "valentine", "Valentine's Day" },
                                        { "christmas", "Christmas" },
                                        { "newyear", "New Year" },
                                        { "halloween", "Halloween" } };
@@ -2325,9 +2326,10 @@ static void build(void) {
   /* CUSTOM_FORK: high quality RGBA artwork toggle (disables lossy ETC1/ETC2 compression) */
   set_s(&lookS[nlook++], "highQualityArt", "High quality artwork",
         "Uncompressed RGBA posters, previews and avatars (restart to apply)", OO, 2, "true");
-  /* CUSTOM_FORK: seasonal themes (Christmas, New Year, Halloween) */
+  /* CUSTOM_FORK: seasonal themes (Valentine's Day, Christmas, New Year, Halloween) */
   set_s(&lookS[nlook++], "seasonalTheme", "Seasonal theme",
-        "Christmas, New Year and Halloween effects (Auto follows the calendar)", SEASONAL_THEMES, 5, "auto");
+        "Valentine's Day, Christmas, New Year and Halloween effects (Auto follows the calendar)", SEASONAL_THEMES, 6,
+        "auto");
   if (!form_touch()) /* (a phone's cards are the addons' posters) */
     set_s(&lookS[nlook++], "posterCards", "Poster cards",
           "The posters your addons give, or each title\xe2\x80\x99s wide picture cut to fit the card", POSC, 2,

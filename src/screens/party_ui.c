@@ -27,15 +27,39 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PU_NONE = 0, PU_INVITE = 1, PU_CODE = 2, PU_RECOMMEND = 3 };
+enum {
+  PU_NONE = 0,
+  PU_INVITE = 1,
+  PU_CODE = 2,
+  PU_RECOMMEND = 3,
+  PU_REC_ALERT = 4,
+  PU_MSG_POPUP = 5,
+  PU_SEND_MSG = 6
+};
 
 static const char *const REC_TAGS[] = { "", "A sua cara", "Clássico", "Para ver juntos", "Obra-prima" };
 #define REC_TAG_N 5
+
+typedef struct {
+  const char *text;
+  const char *effect;
+} QuickMsgPreset;
+
+static const QuickMsgPreset MSG_PRESETS[] = {
+  { "Te amo \xe2\x9d\xa4\xef\xb8\x8f", "love" },
+  { "E a\xc3\xad, bora ver algo?", "movie" },
+  { "Pede pra Bruna me responder \xf0\x9f\x98\x85", "nudge" },
+  { "Opa, b\xc3\xa3o?", "greeting" },
+  { "Vem ver isso comigo!", "movie" },
+  { "T\xc3\xb4 indo pra sala!", "greeting" }
+};
+#define MSG_PRESET_N ((int)(sizeof MSG_PRESETS / sizeof *MSG_PRESETS))
 
 static struct {
   int mode;
   int idx;
   int busy;
+  float fxClock;
   Tween openA;
 
   /* PU_INVITE */
@@ -45,14 +69,31 @@ static struct {
   char codeBuf[16];
   Osk osk;
 
-  /* PU_RECOMMEND */
+  /* PU_RECOMMEND & PU_SEND_MSG */
   Item recItem;
   NvProfile profs[SP_MAX];
   int nProfs;
   unsigned char picked[SP_MAX];
   int tagIdx;
-  int recZone; /* 0 = profile avatars, 1 = quick tag chips, 2 = Send button */
+  int recZone; /* 0 = profile avatars, 1 = quick tag chips / message presets, 2 = Send button */
+  int msgIdx;
+
+  /* PU_REC_ALERT */
+  FamilyRec recAlert;
+  int recUnseenCount;
+
+  /* PU_MSG_POPUP */
+  FamilyMessage incomingMsg;
+  float msgTimer;
 } U;
+
+/* Compact non-blocking HUD notification for Player & overlay-active messages */
+static struct {
+  int active;
+  FamilyMessage msg;
+  float age, life;
+  float fxClock;
+} HUD;
 
 static Screen uiOverlay;
 
@@ -210,6 +251,58 @@ static void h_rec_tag_foc(int i, int b) { (void)b; U.recZone = 1; U.tagIdx = i; 
 static void h_rec_tag_act(int i, int b) { (void)b; U.recZone = 1; U.tagIdx = i; sound_focus(); }
 static void h_rec_send(int a, int b) { (void)a; (void)b; U.recZone = 2; submit_recommend(); }
 
+static void h_recalert_foc(int i, int b) { (void)b; U.idx = i; }
+static void h_recalert_act(int i, int b) {
+  (void)b;
+  U.idx = i;
+  partyapp_mark_recs_seen();
+  close_ui();
+  sound_play(SND_TOGGLE);
+  if (i == 1) {
+    topnav_leave();
+    topNav.idx = NAV_RECS;
+    app_go(SCR_RECS, NULL, 1);
+  }
+}
+
+static void h_msgpop_foc(int i, int b) { (void)b; U.idx = i; }
+static void h_msgpop_act(int i, int b) {
+  (void)b;
+  int replyPid = U.incomingMsg.fromProfileId;
+  close_ui();
+  sound_play(SND_TOGGLE);
+  if (i == 1 && replyPid > 0)
+    party_ui_show_send_msg(replyPid);
+}
+
+static void submit_quick_msg(int presetIdx) {
+  if (presetIdx < 0 || presetIdx >= MSG_PRESET_N)
+    return;
+  int pids[SP_MAX], n = 0;
+  for (int i = 0; i < U.nProfs; i++)
+    if (U.picked[i])
+      pids[n++] = U.profs[i].index;
+  if (n == 0) {
+    toast(T("Select at least one profile"), 2200, NULL);
+    return;
+  }
+  sound_play(SND_TOGGLE);
+  partyapp_send_message(pids, n, MSG_PRESETS[presetIdx].text, MSG_PRESETS[presetIdx].effect);
+  close_ui();
+}
+static void h_smsg_prof_foc(int i, int b) { (void)b; U.recZone = 0; U.idx = i; }
+static void h_smsg_prof_act(int i, int b) {
+  (void)b;
+  U.recZone = 0;
+  U.idx = i;
+  if (i >= 0 && i < U.nProfs) {
+    U.picked[i] = !U.picked[i];
+    sound_play(SND_TOGGLE);
+  }
+}
+static void h_smsg_pre_foc(int i, int b) { (void)b; U.recZone = 1; U.msgIdx = i; }
+static void h_smsg_pre_act(int i, int b) { (void)b; U.recZone = 1; U.msgIdx = i; submit_quick_msg(i); }
+
 static int ui_key(int k) {
   if (U.mode == PU_NONE)
     return 0;
@@ -301,13 +394,105 @@ static int ui_key(int k) {
     }
     return 1;
   }
+  if (U.mode == PU_REC_ALERT) {
+    if (k == K_LEFT || k == K_RIGHT) {
+      U.idx = 1 - U.idx;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_OK) {
+      h_recalert_act(U.idx, 0);
+      return 1;
+    }
+    if (k == K_BACK) {
+      h_recalert_act(0, 0);
+      return 1;
+    }
+    return 1;
+  }
+  if (U.mode == PU_MSG_POPUP) {
+    if (k == K_LEFT || k == K_RIGHT) {
+      U.idx = 1 - U.idx;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_OK) {
+      h_msgpop_act(U.idx, 0);
+      return 1;
+    }
+    if (k == K_BACK) {
+      h_msgpop_act(0, 0);
+      return 1;
+    }
+    return 1;
+  }
+  if (U.mode == PU_SEND_MSG) {
+    if (k == K_BACK) {
+      close_ui();
+      return 1;
+    }
+    if (k == K_UP) {
+      if (U.recZone == 1 && U.msgIdx >= 2) {
+        U.msgIdx -= 2;
+        sound_focus();
+      } else if (U.recZone > 0) {
+        U.recZone = 0;
+        sound_focus();
+      }
+      return 1;
+    }
+    if (k == K_DOWN) {
+      if (U.recZone == 0) {
+        U.recZone = 1;
+        sound_focus();
+      } else if (U.recZone == 1 && U.msgIdx + 2 < MSG_PRESET_N) {
+        U.msgIdx += 2;
+        sound_focus();
+      }
+      return 1;
+    }
+    if (U.recZone == 0) {
+      if (k == K_LEFT && U.idx > 0) {
+        U.idx--;
+        sound_focus();
+      } else if (k == K_RIGHT && U.idx + 1 < U.nProfs) {
+        U.idx++;
+        sound_focus();
+      } else if (k == K_OK && U.idx >= 0 && U.idx < U.nProfs) {
+        U.picked[U.idx] = !U.picked[U.idx];
+        sound_play(SND_TOGGLE);
+      }
+      return 1;
+    }
+    if (U.recZone == 1) {
+      if (k == K_LEFT && (U.msgIdx % 2) == 1) {
+        U.msgIdx--;
+        sound_focus();
+      } else if (k == K_RIGHT && (U.msgIdx % 2) == 0 && U.msgIdx + 1 < MSG_PRESET_N) {
+        U.msgIdx++;
+        sound_focus();
+      } else if (k == K_OK) {
+        submit_quick_msg(U.msgIdx);
+      }
+      return 1;
+    }
+    return 1;
+  }
   return 0;
 }
 
 static void ui_tick(float dt) {
   if (U.mode == PU_NONE)
     return;
+  if (dt > 0.1f)
+    dt = 0.1f;
+  U.fxClock += dt;
   tween_tick(&U.openA, dt);
+  if (U.mode == PU_MSG_POPUP) {
+    U.msgTimer -= dt;
+    if (U.msgTimer <= 0.0f)
+      close_ui();
+  }
   if (U.mode == PU_CODE && osk_system() && nkb_lost()) {
     if (U.codeBuf[0])
       submit_code();
@@ -324,6 +509,90 @@ static void fmt_mmss(char *out, size_t cap, long long ms) {
     snprintf(out, cap, "%lld:%02lld:%02lld", s / 3600, (s / 60) % 60, s % 60);
   else
     snprintf(out, cap, "%lld:%02lld", s / 60, s % 60);
+}
+
+static void draw_heart_vec(float cx, float cy, float sz, uint32_t col) {
+  float r = sz * 0.30f;
+  gfx_circle(cx - r * 0.88f, cy - r * 0.32f, r, col);
+  gfx_circle(cx + r * 0.88f, cy - r * 0.32f, r, col);
+  float px[4] = { cx - r * 1.72f, cx + r * 1.72f, cx, cx };
+  float py[4] = { cy - r * 0.02f, cy - r * 0.02f, cy + r * 1.82f, cy + r * 1.82f };
+  uint32_t cols[4] = { col, col, col, col };
+  gfx_quad_pts(px, py, cols);
+}
+
+static void draw_fx_particles(const char *fx, float bx, float by, float bw, float bh, float t, float alpha, int compact) {
+  if (!fx || !*fx || alpha <= 0.02f)
+    return;
+  int n = compact ? 10 : 24;
+  float pad = compact ? 24.0f : 110.0f;
+  if (!strcmp(fx, "love")) {
+    /* Soft ruby glow + rising translucent hearts */
+    gfx_circle(bx + bw * 0.5f, by + bh * 0.5f, fmaxf(bw, bh) * 0.62f, RGBA(244, 63, 94, (int)(36.0f * alpha)));
+    for (int i = 0; i < n; i++) {
+      float seed = (float)(i * 73 % 97) / 97.0f;
+      float spd = 0.22f + (float)(i % 5) * 0.055f;
+      float prog = fmodf(t * spd + seed, 1.0f);
+      float px = bx - pad * 0.6f + (bw + pad * 1.2f) * ((float)((i * 41 + 13) % 89) / 89.0f) +
+                 sinf(t * 2.2f + i * 1.7f) * (compact ? 10.0f : 22.0f);
+      float py = by + bh + pad * 0.4f - prog * (bh + pad * 1.4f);
+      float env = sinf(prog * 3.14159f);
+      int a = (int)(env * (compact ? 185.0f : 210.0f) * alpha);
+      if (a < 8)
+        continue;
+      float sz = (compact ? 10.0f : 16.0f) + (float)(i % 4) * (compact ? 2.5f : 5.0f);
+      uint32_t c = (i % 3 == 0)   ? RGBA(244, 63, 94, a)
+                   : (i % 3 == 1) ? RGBA(251, 113, 133, a)
+                                  : RGBA(255, 198, 214, a);
+      gfx_circle(px, py, sz * 0.8f, RGBA(244, 63, 94, a / 4));
+      draw_heart_vec(px, py, sz, c);
+    }
+  } else if (!strcmp(fx, "movie")) {
+    /* Golden cinema sparkles & twinkling 4-point stars */
+    gfx_circle(bx + bw * 0.5f, by + bh * 0.5f, fmaxf(bw, bh) * 0.58f, RGBA(250, 204, 21, (int)(26.0f * alpha)));
+    for (int i = 0; i < n; i++) {
+      float seed = (float)(i * 59 % 83) / 83.0f;
+      float prog = fmodf(t * (0.28f + (i % 4) * 0.06f) + seed, 1.0f);
+      float px = bx - pad * 0.5f + (bw + pad) * ((float)((i * 37 + 7) % 79) / 79.0f);
+      float py = by + bh + pad * 0.3f - prog * (bh + pad * 1.1f);
+      float tw = 0.45f + 0.55f * sinf(t * 5.2f + i * 2.1f);
+      int a = (int)(sinf(prog * 3.14159f) * tw * 225.0f * alpha);
+      if (a < 8)
+        continue;
+      float r = (compact ? 4.5f : 7.5f) + (float)(i % 3) * 2.5f;
+      uint32_t c = (i % 2 == 0) ? RGBA(255, 224, 120, a) : RGBA(255, 250, 232, a);
+      gfx_circle(px, py, r * 1.4f, RGBA(250, 204, 21, a / 4));
+      gfx_rect(px - r, py - 1.1f, r * 2.0f, 2.2f, c);
+      gfx_rect(px - 1.1f, py - r, 2.2f, r * 2.0f, c);
+    }
+  } else if (!strcmp(fx, "nudge")) {
+    /* Pulsing electric-blue notification rings */
+    for (int k = 0; k < 3; k++) {
+      float prog = fmodf(t * 0.72f + k * 0.333f, 1.0f);
+      float exp = prog * (compact ? 44.0f : 96.0f);
+      int a = (int)((1.0f - prog) * (1.0f - prog) * 165.0f * alpha);
+      if (a > 6)
+        gfx_ring(bx - exp, by - exp * 0.65f, bw + exp * 2.0f, bh + exp * 1.3f,
+                 (compact ? 22.0f : 28.0f) + exp * 0.4f, 2.2f, RGBA(96, 185, 255, a));
+    }
+  } else {
+    /* Warm coral/champagne celebratory floating bokeh */
+    gfx_circle(bx + bw * 0.5f, by + bh * 0.5f, fmaxf(bw, bh) * 0.56f, RGBA(251, 146, 60, (int)(24.0f * alpha)));
+    for (int i = 0; i < n; i++) {
+      float seed = (float)(i * 67 % 89) / 89.0f;
+      float prog = fmodf(t * (0.24f + (i % 4) * 0.05f) + seed, 1.0f);
+      float px = bx - pad * 0.5f + (bw + pad) * ((float)((i * 29 + 11) % 73) / 73.0f) +
+                 sinf(t * 1.8f + i) * 14.0f;
+      float py = by + bh + pad * 0.3f - prog * (bh + pad * 1.1f);
+      int a = (int)(sinf(prog * 3.14159f) * 185.0f * alpha);
+      if (a < 8)
+        continue;
+      float r = (compact ? 4.0f : 6.5f) + (float)(i % 4) * 2.2f;
+      uint32_t c = (i % 2 == 0) ? RGBA(253, 186, 116, a) : RGBA(255, 237, 213, a);
+      gfx_circle(px, py, r * 1.8f, RGBA(251, 146, 60, a / 4));
+      gfx_circle(px, py, r, c);
+    }
+  }
 }
 
 static void draw_circle_avatar(const char *url, const char *name, unsigned rgb, float x, float y, float d) {
@@ -503,10 +772,349 @@ static void ui_draw(void) {
               WHITE_A(96), 0.1f, mw - 40.0f, ALIGN_CENTER);
     gfx_scale_pop();
     gfx_opacity_pop();
+    return;
+  }
+
+  if (U.mode == PU_REC_ALERT) {
+    /* Welcome Recommendation Pop-up (latest rec + total new count; floating hearts ONLY for "Para ver juntos") */
+    int isTogether = !strcasecmp(U.recAlert.tag, "Para ver juntos") || !strcasecmp(U.recAlert.tag, "Watch together");
+    int isSeries = !strcmp(U.recAlert.type, "series");
+    float mw = 820.0f, mh = 368.0f;
+    float mx = (SB_W - mw) * 0.5f, my = (SB_H - mh) * 0.5f;
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(182.0f * a)));
+    hit_shield(0, 0, SB_W, SB_H);
+    gfx_opacity_push(a);
+    if (isTogether && !app_motion_reduced())
+      draw_fx_particles("love", mx, my, mw, mh, U.fxClock, a, 0);
+    gfx_scale_push(sc, sc, SB_W * 0.5f, SB_H * 0.5f);
+    gfx_shadow(mx, my + 24.0f, mw, mh, 28.0f, 74.0f, isTogether ? RGBA(90, 12, 34, 210) : BLACK_A(220));
+    lglass_shell(mx, my, mw, mh, 28.0f, isTogether ? RGBA(24, 12, 20, 248) : RGBA(14, 15, 22, 248), 1.0f);
+    if (isTogether)
+      gfx_ring(mx, my, mw, mh, 28.0f, 1.8f, RGBA(251, 113, 133, 150));
+
+    /* Poster on left */
+    float pw = 176.0f, ph = 264.0f, px = mx + 34.0f, py = my + (mh - ph) * 0.5f;
+    gfx_shadow(px, py + 12.0f, pw, ph, 16.0f, 36.0f, BLACK_A(185));
+    GLuint ptex = U.recAlert.poster[0] ? img_get_shaped(U.recAlert.poster, (int)pw, (int)ph, 16.0f, 0) : 0;
+    if (ptex) {
+      gfx_image(ptex, px, py, pw, ph, 0, WHITE_A(255), 0, 0, 1, 1);
+    } else {
+      gfx_rrect(px, py, pw, ph, 16.0f, RGB(24, 26, 36));
+      text_draw(U.recAlert.title, px + pw * 0.5f, py + ph * 0.44f, 18, 700, WHITE_A(210), 0, pw - 20.0f, ALIGN_CENTER);
+    }
+    gfx_ring(px, py, pw, ph, 16.0f, 1.0f, WHITE_A(38));
+
+    /* Content on right */
+    float tx = px + pw + 30.0f, tw = mw - (tx - mx) - 34.0f;
+    /* Sender mini avatar + New recommendations counter badge */
+    draw_circle_avatar(U.recAlert.fromAvatar, U.recAlert.fromName, 0xE11D48, tx, my + 32.0f, 44.0f);
+    gfx_ring(tx, my + 32.0f, 44.0f, 44.0f, 22.0f, 1.4f, isTogether ? RGBA(251, 113, 133, 180) : WHITE_A(70));
+    char cntTxt[80];
+    if (U.recUnseenCount > 1) {
+      char nb[12];
+      snprintf(nb, sizeof nb, "%d", U.recUnseenCount);
+      snprintf(cntTxt, sizeof cntTxt, "%s", T1("{n} new recommendations", "n", nb));
+    } else {
+      snprintf(cntTxt, sizeof cntTxt, "%s", T("New recommendation"));
+    }
+    float bdgW = text_width(cntTxt, 14, 700, 0.5f) + 26.0f;
+    gfx_rrect(tx + 56.0f, my + 38.0f, bdgW, 30.0f, 15.0f,
+              isTogether ? RGBA(244, 63, 94, 64) : RGBA(255, 255, 255, 24));
+    gfx_ring(tx + 56.0f, my + 38.0f, bdgW, 30.0f, 15.0f, 1.0f,
+             isTogether ? RGBA(251, 113, 133, 140) : WHITE_A(48));
+    text_draw(cntTxt, tx + 56.0f + bdgW * 0.5f, my + 38.0f + (30.0f - text_line_height(14)) * 0.5f, 14, 700,
+              isTogether ? RGB(255, 198, 214) : WHITE_A(235), 0.5f, bdgW - 10.0f, ALIGN_CENTER);
+
+    /* Personalized headline */
+    char headline[220];
+    if (isTogether) {
+      snprintf(headline, sizeof headline, "%s",
+               T1(isSeries ? "{name} wants to watch a new series together with you"
+                           : "{name} wants to watch a new movie together with you",
+                  "name", U.recAlert.fromName));
+    } else {
+      snprintf(headline, sizeof headline, "%s",
+               T1(isSeries ? "{name} recommended a series for you" : "{name} recommended a movie for you", "name",
+                  U.recAlert.fromName));
+    }
+    text_draw_wrapped(headline, tx, my + 90.0f, tw, 2, 24, 700, WHITE_A(252), 0, ALIGN_LEFT, 0);
+
+    /* Latest title + tag pill */
+    text_draw(U.recAlert.title, tx, my + 168.0f, 22, 700, isTogether ? RGB(255, 206, 220) : RGB(156, 206, 255), -0.2f, tw,
+              ALIGN_LEFT);
+    if (U.recAlert.tag[0]) {
+      char tg[64];
+      snprintf(tg, sizeof tg, "%s%s", isTogether ? "\xe2\x99\xa5  " : "", T(U.recAlert.tag));
+      float tgw = text_width(tg, 15, 700, 0) + 24.0f;
+      gfx_rrect(tx, my + 206.0f, tgw, 28.0f, 14.0f, isTogether ? RGBA(244, 63, 94, 80) : WHITE_A(22));
+      text_draw(tg, tx + tgw * 0.5f, my + 206.0f + (28.0f - text_line_height(15)) * 0.5f, 15, 700,
+                isTogether ? RGB(255, 220, 230) : WHITE_A(220), 0, tgw - 10.0f, ALIGN_CENTER);
+    }
+
+    /* Action Buttons: OK & Go to Recommended */
+    float bw = (tw - 16.0f) * 0.5f, bh = 54.0f, by = my + mh - 34.0f - bh;
+    for (int i = 0; i < 2; i++) {
+      float bx = tx + i * (bw + 16.0f);
+      int f = (U.idx == i);
+      gfx_rrect(bx, by, bw, bh, 16.0f, f ? WHITE_A(248) : WHITE_A(18));
+      if (!f)
+        gfx_ring(bx, by, bw, bh, 16.0f, 1.0f, isTogether ? RGBA(251, 113, 133, 72) : WHITE_A(34));
+      const char *lb = i == 0 ? T("OK") : T("Go to Recommended");
+      text_draw(lb, bx + bw * 0.5f, by + (bh - text_line_height(19)) * 0.5f, 19, 700,
+                f ? RGB(10, 11, 16) : WHITE_A(235), 0, bw - 16.0f, ALIGN_CENTER);
+      hit_add(bx, by, bw, bh, h_recalert_foc, h_recalert_act, i, 0);
+    }
+    gfx_scale_pop();
+    gfx_opacity_pop();
+    return;
+  }
+
+  if (U.mode == PU_MSG_POPUP) {
+    /* Menu Pop-up for incoming Quick Family Message with themed 60fps effects */
+    int isLove = !strcmp(U.incomingMsg.effect, "love");
+    int isMovie = !strcmp(U.incomingMsg.effect, "movie");
+    int isNudge = !strcmp(U.incomingMsg.effect, "nudge");
+    float mw = 680.0f, mh = 296.0f;
+    float mx = (SB_W - mw) * 0.5f, my = (SB_H - mh) * 0.5f;
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(168.0f * a)));
+    hit_shield(0, 0, SB_W, SB_H);
+    gfx_opacity_push(a);
+    if (!app_motion_reduced())
+      draw_fx_particles(U.incomingMsg.effect, mx, my, mw, mh, U.fxClock, a, 0);
+    gfx_scale_push(sc, sc, SB_W * 0.5f, SB_H * 0.5f);
+    gfx_shadow(mx, my + 22.0f, mw, mh, 28.0f, 68.0f, BLACK_A(215));
+    uint32_t bg = isLove    ? RGBA(26, 12, 20, 248)
+                  : isMovie ? RGBA(22, 18, 12, 248)
+                  : isNudge ? RGBA(12, 20, 30, 248)
+                            : RGBA(16, 16, 24, 248);
+    uint32_t accent = isLove    ? RGBA(251, 113, 133, 175)
+                      : isMovie ? RGBA(250, 204, 21, 165)
+                      : isNudge ? RGBA(96, 185, 255, 175)
+                                : RGBA(253, 186, 116, 155);
+    lglass_shell(mx, my, mw, mh, 28.0f, bg, 1.0f);
+    gfx_ring(mx, my, mw, mh, 28.0f, 1.8f, accent);
+
+    float avD = 76.0f;
+    draw_circle_avatar(U.incomingMsg.fromAvatar, U.incomingMsg.fromName, 0x3A78E0, mx + 34.0f, my + 34.0f, avD);
+    gfx_ring(mx + 34.0f, my + 34.0f, avD, avD, avD * 0.5f, 1.8f, accent);
+
+    float tx = mx + 34.0f + avD + 22.0f, tw = mw - (tx - mx) - 34.0f;
+    text_draw(T("FAMILY MESSAGE"), tx, my + 34.0f, 13, 700, accent, 1.6f, tw, ALIGN_LEFT);
+    text_draw(U.incomingMsg.fromName, tx, my + 56.0f, 24, 700, WHITE_A(250), -0.3f, tw, ALIGN_LEFT);
+    text_draw_wrapped(U.incomingMsg.text, mx + 34.0f, my + 130.0f, mw - 68.0f, 2, 28, 700, WHITE_A(255), -0.3f,
+                      ALIGN_LEFT, 0);
+
+    float bw = (mw - 68.0f - 18.0f) * 0.5f, bh = 54.0f, by = my + mh - 32.0f - bh;
+    for (int i = 0; i < 2; i++) {
+      float bx = mx + 34.0f + i * (bw + 18.0f);
+      int f = (U.idx == i);
+      gfx_rrect(bx, by, bw, bh, 16.0f, f ? WHITE_A(248) : WHITE_A(18));
+      if (!f)
+        gfx_ring(bx, by, bw, bh, 16.0f, 1.0f, WHITE_A(36));
+      const char *lb = i == 0 ? T("OK") : T("Reply");
+      text_draw(lb, bx + bw * 0.5f, by + (bh - text_line_height(20)) * 0.5f, 20, 700,
+                f ? RGB(10, 11, 16) : WHITE_A(235), 0, bw - 20.0f, ALIGN_CENTER);
+      hit_add(bx, by, bw, bh, h_msgpop_foc, h_msgpop_act, i, 0);
+    }
+    gfx_scale_pop();
+    gfx_opacity_pop();
+    return;
+  }
+
+  if (U.mode == PU_SEND_MSG) {
+    /* Quick Family Message Composer: circular avatars with live status dot + 2x3 preset grid */
+    float mw = 820.0f, mh = 516.0f;
+    float mx = (SB_W - mw) * 0.5f, my = (SB_H - mh) * 0.5f;
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(185.0f * a)));
+    hit_shield(0, 0, SB_W, SB_H);
+    gfx_opacity_push(a);
+    gfx_scale_push(sc, sc, SB_W * 0.5f, SB_H * 0.5f);
+    gfx_shadow(mx, my + 24.0f, mw, mh, 28.0f, 70.0f, BLACK_A(220));
+    lglass_shell(mx, my, mw, mh, 28.0f, RGBA(14, 15, 22, 250), 1.0f);
+
+    text_draw(T("FAMILY MESSAGE"), SB_W * 0.5f, my + 26.0f, 13, 700, RGB(251, 113, 133), 1.8f, mw - 64.0f, ALIGN_CENTER);
+    text_draw(T("Send a quick message"), SB_W * 0.5f, my + 48.0f, 26, 700, WHITE_A(250), -0.4f, mw - 68.0f, ALIGN_CENTER);
+
+    /* Zone 0: Recipients with live Activity Hub status dots */
+    float avD = 88.0f, avGap = 28.0f;
+    float totW = U.nProfs * avD + (U.nProfs > 1 ? (U.nProfs - 1) * avGap : 0);
+    float px0 = SB_W * 0.5f - totW * 0.5f, py = my + 102.0f;
+    if (U.nProfs == 0) {
+      text_draw(T("No other family profiles found"), SB_W * 0.5f, py + 38.0f, 20, 500, WHITE_A(145), 0, mw - 64.0f,
+                ALIGN_CENTER);
+    }
+    for (int i = 0; i < U.nProfs; i++) {
+      float px = px0 + i * (avD + avGap);
+      int foc = (U.recZone == 0 && U.idx == i);
+      int sel = U.picked[i];
+      if (foc)
+        gfx_shadow(px, py + 4.0f, avD, avD, avD * 0.5f, 20.0f, WHITE_A(54));
+      draw_circle_avatar(U.profs[i].avatar, U.profs[i].name, U.profs[i].color, px, py, avD);
+      if (sel) {
+        gfx_ring(px - 3.0f, py - 3.0f, avD + 6.0f, avD + 6.0f, (avD + 6.0f) * 0.5f, 3.0f, RGB(88, 232, 152));
+        gfx_rrect(px + avD - 26.0f, py + avD - 26.0f, 26.0f, 26.0f, 13.0f, RGB(16, 175, 112));
+        icon_draw("check", px + avD - 20.0f, py + avD - 20.0f, 14.0f, WHITE_A(255));
+      } else if (foc) {
+        gfx_ring(px - 3.0f, py - 3.0f, avD + 6.0f, avD + 6.0f, (avD + 6.0f) * 0.5f, 2.5f, WHITE_A(245));
+      } else {
+        gfx_ring(px, py, avD, avD, avD * 0.5f, 1.0f, WHITE_A(35));
+      }
+      /* Live activity dot (top-left of avatar) */
+      FamilyActivity fa;
+      int online = partyapp_activity_for(U.profs[i].index, &fa) && strcmp(fa.state, "offline") != 0;
+      int watching = online && !strcmp(fa.state, "watching");
+      uint32_t dotCol = watching ? RGB(52, 211, 153) : online ? RGB(96, 165, 250) : RGB(115, 118, 130);
+      gfx_circle(px + 12.0f, py + 12.0f, 8.5f, RGB(14, 15, 22));
+      gfx_circle(px + 12.0f, py + 12.0f, 5.5f, dotCol);
+      text_draw(U.profs[i].name, px + avD * 0.5f, py + avD + 10.0f, 17, foc || sel ? 700 : 500,
+                foc || sel ? WHITE_A(250) : WHITE_A(170), 0, avD + 24.0f, ALIGN_CENTER);
+      hit_add(px - 8.0f, py - 8.0f, avD + 16.0f, avD + 40.0f, h_smsg_prof_foc, h_smsg_prof_act, i, 0);
+    }
+
+    /* Zone 1: 2x3 Grid of Predefined Quick Messages with Effect Badges */
+    float gx0 = mx + 36.0f, gy0 = my + 244.0f;
+    float gw = (mw - 72.0f - 16.0f) * 0.5f, gh = 62.0f;
+    for (int i = 0; i < MSG_PRESET_N; i++) {
+      int col = i % 2, row = i / 2;
+      float bx = gx0 + col * (gw + 16.0f);
+      float by = gy0 + row * (gh + 14.0f);
+      int foc = (U.recZone == 1 && U.msgIdx == i);
+      int isLove = !strcmp(MSG_PRESETS[i].effect, "love");
+      int isMovie = !strcmp(MSG_PRESETS[i].effect, "movie");
+      int isNudge = !strcmp(MSG_PRESETS[i].effect, "nudge");
+      uint32_t dot = isLove ? RGB(244, 63, 94) : isMovie ? RGB(250, 204, 21) : isNudge ? RGB(96, 185, 255) : RGB(253, 186, 116);
+      gfx_rrect(bx, by, gw, gh, 16.0f, foc ? WHITE_A(248) : WHITE_A(16));
+      if (!foc)
+        gfx_ring(bx, by, gw, gh, 16.0f, 1.0f, WHITE_A(30));
+      gfx_circle(bx + 22.0f, by + gh * 0.5f, 5.5f, dot);
+      text_draw(MSG_PRESETS[i].text, bx + 38.0f, by + (gh - text_line_height(19)) * 0.5f, 19, 700,
+                foc ? RGB(10, 11, 16) : WHITE_A(238), -0.1f, gw - 52.0f, ALIGN_LEFT);
+      hit_add(bx, by, gw, gh, h_smsg_pre_foc, h_smsg_pre_act, i, 0);
+    }
+
+    text_draw(T("Down chooses a message  \xc2\xb7  OK sends instantly"), SB_W * 0.5f, my + mh - 32.0f, 14, 500,
+              WHITE_A(102), 0.1f, mw - 48.0f, ALIGN_CENTER);
+    gfx_scale_pop();
+    gfx_opacity_pop();
   }
 }
 
 static Screen uiOverlay = { NULL, NULL, ui_key, ui_tick, ui_draw, NULL, NULL, NULL };
+
+void party_ui_tick_hud(float dt) {
+  if (!HUD.active)
+    return;
+  if (dt > 0.1f)
+    dt = 0.1f;
+  HUD.age += dt;
+  HUD.fxClock += dt;
+  if (HUD.age >= HUD.life)
+    HUD.active = 0;
+}
+
+void party_ui_draw_hud(void) {
+  if (!HUD.active)
+    return;
+  float inA = clampf(HUD.age / 0.28f, 0.0f, 1.0f);
+  float outA = clampf((HUD.life - HUD.age) / 0.35f, 0.0f, 1.0f);
+  float a = fminf(inA, outA);
+  if (a <= 0.01f)
+    return;
+  float slide = (1.0f - ease_apply(EASE_OUT, inA)) * 42.0f;
+  float bw = 470.0f, bh = 104.0f;
+  float bx = SB_W - bw - 38.0f + slide, by = 36.0f;
+  int isLove = !strcmp(HUD.msg.effect, "love");
+  int isMovie = !strcmp(HUD.msg.effect, "movie");
+  int isNudge = !strcmp(HUD.msg.effect, "nudge");
+  uint32_t bg = isLove    ? RGBA(28, 12, 22, 238)
+                : isMovie ? RGBA(24, 20, 12, 238)
+                : isNudge ? RGBA(12, 22, 34, 238)
+                          : RGBA(16, 17, 26, 238);
+  uint32_t accent = isLove    ? RGBA(251, 113, 133, 190)
+                    : isMovie ? RGBA(250, 204, 21, 180)
+                    : isNudge ? RGBA(96, 185, 255, 190)
+                              : RGBA(253, 186, 116, 175);
+  gfx_opacity_push(a);
+  if (!app_motion_reduced())
+    draw_fx_particles(HUD.msg.effect, bx, by, bw, bh, HUD.fxClock, a, 1);
+  gfx_shadow(bx, by + 12.0f, bw, bh, 22.0f, 40.0f, BLACK_A(190));
+  lglass_shell(bx, by, bw, bh, 22.0f, bg, 1.0f);
+  gfx_ring(bx, by, bw, bh, 22.0f, 1.6f, accent);
+
+  draw_circle_avatar(HUD.msg.fromAvatar, HUD.msg.fromName, 0x3A78E0, bx + 18.0f, by + (bh - 58.0f) * 0.5f, 58.0f);
+  gfx_ring(bx + 18.0f, by + (bh - 58.0f) * 0.5f, 58.0f, 58.0f, 29.0f, 1.5f, accent);
+  float tx = bx + 92.0f, tw = bw - 108.0f;
+  text_draw(HUD.msg.fromName, tx, by + 20.0f, 16, 700, accent, 0.2f, tw, ALIGN_LEFT);
+  text_draw_wrapped(HUD.msg.text, tx, by + 44.0f, tw, 2, 20, 700, WHITE_A(252), -0.1f, ALIGN_LEFT, 0);
+  gfx_opacity_pop();
+}
+
+void party_ui_show_rec_alert(const FamilyRec *latest, int unseenCount) {
+  if (!latest || !latest->title[0])
+    return;
+  memset(&U, 0, sizeof U);
+  U.mode = PU_REC_ALERT;
+  U.recAlert = *latest;
+  U.recUnseenCount = unseenCount > 0 ? unseenCount : 1;
+  U.idx = 1; /* default focus on "Go to Recommended" for 1-click flow */
+  tween_set(&U.openA, 0.0f);
+  tween_to(&U.openA, 1.0f, 0.26f, EASE_OUT);
+  app_overlay = &uiOverlay;
+  sound_play(SND_TOGGLE);
+}
+
+void party_ui_show_menu_msg(const FamilyMessage *msg) {
+  if (!msg || !msg->text[0])
+    return;
+  memset(&U, 0, sizeof U);
+  U.mode = PU_MSG_POPUP;
+  U.incomingMsg = *msg;
+  U.msgTimer = 10.0f;
+  U.idx = 0;
+  tween_set(&U.openA, 0.0f);
+  tween_to(&U.openA, 1.0f, 0.24f, EASE_OUT);
+  app_overlay = &uiOverlay;
+  sound_play(SND_TOGGLE);
+}
+
+void party_ui_show_player_msg(const FamilyMessage *msg) {
+  if (!msg || !msg->text[0])
+    return;
+  memset(&HUD, 0, sizeof HUD);
+  HUD.active = 1;
+  HUD.msg = *msg;
+  HUD.life = 7.5f;
+  sound_play(SND_TOGGLE);
+}
+
+void party_ui_show_send_msg(int preselectProfileId) {
+  if (!cloudsync_connected()) {
+    toast(T("Connect Cloud Sync first to send messages"), 3000, NULL);
+    return;
+  }
+  partyapp_refresh_inbox_now();
+  memset(&U, 0, sizeof U);
+  U.mode = PU_SEND_MSG;
+  int me = sp_current();
+  for (int i = 0; i < sp_count() && U.nProfs < SP_MAX; i++) {
+    NvProfile p;
+    if (sp_get(i, &p) && p.index != me) {
+      int k = U.nProfs++;
+      U.profs[k] = p;
+      if (preselectProfileId > 0 && p.index == preselectProfileId) {
+        U.picked[k] = 1;
+        U.recZone = 1; /* jump straight to message picker when replying! */
+      }
+    }
+  }
+  if (preselectProfileId <= 0 && U.nProfs == 1) {
+    U.picked[0] = 1;
+    U.recZone = 1;
+  }
+  tween_set(&U.openA, 0.0f);
+  tween_to(&U.openA, 1.0f, 0.22f, EASE_OUT);
+  app_overlay = &uiOverlay;
+}
 
 void party_ui_show_invite(const PartyInvite *inv) {
   if (!inv || !inv->code[0])

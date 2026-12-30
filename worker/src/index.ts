@@ -2732,12 +2732,65 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       return `CP-${s}`;
     };
 
-    // Unified lightweight inbox poll (Watch Party invite + unseen recommendations count)
+    // Unified lightweight inbox poll (Watch Party invite + unseen recommendations + latestRec + quick messages + family activity presence)
     const inboxMatch = path.match(/^\/api\/profile\/([1-6])\/inbox$/);
     if (inboxMatch && request.method === "GET") {
       if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
       const pid = Number(inboxMatch[1]);
       const nowMs = Date.now();
+      const nowSec = Math.floor(nowMs / 1000);
+
+      // Update live family presence heartbeat inside the SAME inbox poll (zero extra Worker calls!)
+      const actState = (url.searchParams.get("act") || "").slice(0, 16);
+      const actTitle = (url.searchParams.get("title") || "").slice(0, 120);
+      const actEp = (url.searchParams.get("ep") || "").slice(0, 24);
+      const actName = (url.searchParams.get("name") || "").slice(0, 48);
+      let presenceMap: Record<string, {
+        profileId: number; name: string; state: string; title: string; ep: string; updatedAt: number;
+      }> = {};
+      const presRaw = await storeGet(env, "family_presence");
+      if (presRaw) {
+        try {
+          presenceMap = JSON.parse(presRaw) as typeof presenceMap;
+        } catch {
+          presenceMap = {};
+        }
+      }
+      if (actState === "menu" || actState === "watching") {
+        const key = String(pid);
+        const prev = presenceMap[key];
+        const changed = !prev || prev.state !== actState || prev.title !== actTitle || prev.ep !== actEp ||
+          (actName && prev.name !== actName) || (nowSec - (prev.updatedAt || 0) >= 20);
+        if (changed) {
+          presenceMap[key] = {
+            profileId: pid,
+            name: actName || prev?.name || `Perfil ${pid}`,
+            state: actState,
+            title: actState === "watching" ? actTitle : "",
+            ep: actState === "watching" ? actEp : "",
+            updatedAt: nowSec,
+          };
+          await storePut(env, "family_presence", JSON.stringify(presenceMap), 3600);
+        }
+      }
+      const activities: Array<{
+        profileId: number; name: string; state: string; title: string; ep: string; agoSec: number;
+      }> = [];
+      for (const k of Object.keys(presenceMap)) {
+        const p = presenceMap[k];
+        if (!p || !p.profileId) continue;
+        const ago = Math.max(0, nowSec - (p.updatedAt || 0));
+        const online = ago <= 45;
+        activities.push({
+          profileId: p.profileId,
+          name: p.name || `Perfil ${p.profileId}`,
+          state: online ? p.state : "offline",
+          title: online && p.state === "watching" ? (p.title || "") : "",
+          ep: online && p.state === "watching" ? (p.ep || "") : "",
+          agoSec: ago,
+        });
+      }
+
       let invite: Record<string, unknown> | null = null;
       const invRaw = await storeGet(env, `wp_invite:${pid}`);
       if (invRaw) {
@@ -2770,21 +2823,140 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           // ignore corrupted invite
         }
       }
+
       let unseenRecs = 0;
       let recsVersion = 0;
+      let latestRec: Record<string, unknown> | null = null;
       const recsRaw = await storeGet(env, `recs_inbox:${pid}`);
       if (recsRaw) {
         try {
-          const parsed = JSON.parse(recsRaw) as { version?: number; items?: Array<{ seen?: boolean }> };
+          const parsed = JSON.parse(recsRaw) as { version?: number; items?: Array<Record<string, unknown>> };
           recsVersion = parsed.version || 0;
           if (Array.isArray(parsed.items)) {
-            for (const r of parsed.items) if (!r.seen) unseenRecs++;
+            for (const r of parsed.items) {
+              if (!r.seen) {
+                unseenRecs++;
+                if (!latestRec) latestRec = r;
+              }
+            }
           }
         } catch {
           // ignore
         }
       }
-      return jsonResponse({ ok: true, serverNowMs: nowMs, invite, unseenRecs, recsVersion });
+
+      let message: Record<string, unknown> | null = null;
+      const msgRaw = await storeGet(env, `msg_inbox:${pid}`);
+      if (msgRaw) {
+        try {
+          const m = JSON.parse(msgRaw) as Record<string, unknown>;
+          const createdAt = Number(m.createdAt || 0);
+          if (m.id && nowSec - createdAt <= 900) {
+            message = m;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      return jsonResponse({ ok: true, serverNowMs: nowMs, invite, unseenRecs, recsVersion, latestRec, message, activities });
+    }
+
+    // Quick Family Messages API
+    if (path === "/api/messages/send" && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const fromPid = Number(body.fromProfileId || 1);
+      const fromName = String(body.fromName || "CinePaulo").slice(0, 48);
+      const fromAvatar = String(body.fromAvatar || "").slice(0, 400);
+      const text = String(body.text || "").trim().slice(0, 140);
+      const effect = String(body.effect || "greeting").slice(0, 24);
+      if (!text) return jsonResponse({ error: "missing_text" }, 400);
+      const targets = Array.isArray(body.toProfileIds)
+        ? body.toProfileIds.map(Number).filter((x) => x >= 1 && x <= 6 && x !== fromPid)
+        : [];
+      const nowSec = Math.floor(Date.now() / 1000);
+      const msgId = `${Date.now()}-${fromPid}`;
+      for (const pid of targets) {
+        await storePut(env, `msg_inbox:${pid}`, JSON.stringify({
+          id: msgId,
+          fromProfileId: fromPid,
+          fromName,
+          fromAvatar,
+          text,
+          effect,
+          createdAt: nowSec,
+        }), 900);
+      }
+      return jsonResponse({ ok: true, id: msgId, sentTo: targets });
+    }
+
+    const msgAckMatch = path.match(/^\/api\/profile\/([1-6])\/message\/ack$/);
+    if (msgAckMatch && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = msgAckMatch[1];
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const ackId = String(body.id || "");
+      if (ackId) {
+        const raw = await storeGet(env, `msg_inbox:${pid}`);
+        if (raw) {
+          try {
+            const m = JSON.parse(raw) as { id?: string };
+            if (!m.id || m.id === ackId) await storeDelete(env, `msg_inbox:${pid}`);
+          } catch {
+            await storeDelete(env, `msg_inbox:${pid}`);
+          }
+        }
+      } else {
+        await storeDelete(env, `msg_inbox:${pid}`);
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    const recsSeenMatch = path.match(/^\/api\/profile\/([1-6])\/recs\/seen$/);
+    if (recsSeenMatch && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = Number(recsSeenMatch[1]);
+      const raw = await storeGet(env, `recs_inbox:${pid}`);
+      if (raw) {
+        try {
+          const p = JSON.parse(raw) as { version?: number; items?: Array<Record<string, unknown>> };
+          if (Array.isArray(p.items)) {
+            let changed = false;
+            for (const it of p.items) {
+              if (!it.seen) {
+                it.seen = true;
+                changed = true;
+              }
+            }
+            if (changed) await storePut(env, `recs_inbox:${pid}`, JSON.stringify(p));
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    const recsDelImdbMatch = path.match(/^\/api\/profile\/([1-6])\/recs\/by-imdb\/([^/]+)$/);
+    if (recsDelImdbMatch && request.method === "DELETE") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = Number(recsDelImdbMatch[1]);
+      const imdb = decodeURIComponent(recsDelImdbMatch[2]);
+      const raw = await storeGet(env, `recs_inbox:${pid}`);
+      if (raw) {
+        try {
+          const p = JSON.parse(raw) as { version?: number; items?: Array<{ imdb?: string }> };
+          const prev = Array.isArray(p.items) ? p.items : [];
+          const items = prev.filter((x) => x.imdb !== imdb);
+          if (items.length !== prev.length) {
+            await storePut(env, `recs_inbox:${pid}`, JSON.stringify({ version: (p.version || 0) + 1, items }));
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return jsonResponse({ ok: true });
     }
 
     const dismissInvMatch = path.match(/^\/api\/profile\/([1-6])\/invite\/dismiss$/);

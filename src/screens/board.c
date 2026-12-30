@@ -1,5 +1,6 @@
 #include "core/videos.h"
 #include "core/traktrows.h" /* CUSTOM_FORK */
+#include "core/partyapp.h"  /* CUSTOM_FORK: Home Recommended carousel */
 #include "screens/discover.h" /* CUSTOM_FORK */
 #include "core/a11y.h"
 #include "core/saved_collections.h"
@@ -116,6 +117,7 @@ typedef struct {
   int rank;
   float extra; /* rank: a Top 10 row (numerals); extra: the details under the open card (cinematic Home) */
   int isCw; /* the Continue Watching row itself, not a catalogue that has its name */
+  int isRecs; /* CUSTOM_FORK: Home Recommended-by-family row right below Continue Watching */
   int isMl; /* Home's My List row (Settings > Appearance > My List on Home) */
   int alIdx1, poster; /* the Anime tab: its row's place in the plan (+1; 0 none) and "portrait cover cards, no logo" */
 } Row;
@@ -199,6 +201,7 @@ typedef struct {
   int combo; /* the combined layout: the cinematic billboard, then the classic hero over the rows */
   int recsFeat; /* feat[] holds a For You page's billboard (else the Cinemeta spotlight's titles) */
   unsigned recsVer;
+  unsigned familyRecsVer; /* CUSTOM_FORK: tracks partyapp_recs_list_version() for Home Recommended row */
   double tabReadyAt;
   int fy; /* Shows / Movies built from their For You page (else Cinemeta rows) */
   Tween topY;
@@ -294,7 +297,8 @@ static float card_h(const Row *r) {
   return r->wide ? RW_H : RC_H;
 }
 static float row_h(const Row *r) {
-  return (18 + text_line_height(31) + 26 + card_h(r) + 34 + r->extra) * (r->closing ? r->hk : 1);
+  return (18 + text_line_height(31) + 26 + card_h(r) + 34 + (r->isRecs ? 28.0f : 0.0f) + r->extra) *
+         (r->closing ? r->hk : 1);
 } /* (a row closing: its height goes as the ones under it move up) */
 static float step_of(const Row *r) {
   return card_w(r) + RGAP + (r->rank ? RANK_W : 0);
@@ -1017,6 +1021,65 @@ static void board_ml_refresh(Board *b) {
       return;
     }
 }
+/* CUSTOM_FORK: Home "Recommended" carousel right below Continue Watching (shows sender name under each poster!) */
+static void board_recs_fill(Row *r) {
+  FamilyRec recs[60];
+  int nr = partyapp_get_recs(recs, 60);
+  ItemList l = { 0 };
+  if (nr > 0) {
+    l.items = calloc((size_t)nr, sizeof *l.items);
+    if (l.items) {
+      for (int i = 0; i < nr; i++) {
+        Item *it = &l.items[l.n];
+        snprintf(it->id, sizeof it->id, "%s", recs[i].imdb);
+        snprintf(it->type, sizeof it->type, "%s", recs[i].type[0] ? recs[i].type : "movie");
+        snprintf(it->name, sizeof it->name, "%s", recs[i].title);
+        if (recs[i].poster[0])
+          snprintf(it->poster, sizeof it->poster, "%s", recs[i].poster);
+        else if (recs[i].imdb[0])
+          snprintf(it->poster, sizeof it->poster, "https://images.metahub.space/poster/large/%s/img", recs[i].imdb);
+        if (recs[i].backdrop[0])
+          snprintf(it->background, sizeof it->background, "%s", recs[i].backdrop);
+        else if (recs[i].imdb[0])
+          snprintf(it->background, sizeof it->background, "https://images.metahub.space/background/medium/%s/img",
+                   recs[i].imdb);
+        snprintf(it->metaLine, sizeof it->metaLine, "%s", recs[i].year);
+        snprintf(it->epName, sizeof it->epName, "%s", recs[i].fromName);
+        if (traktrows_effective_item_watched(it, lib_item_watched(it)))
+          continue;
+        l.n++;
+      }
+      if (!l.n) {
+        free(l.items);
+        l.items = NULL;
+      }
+    }
+  }
+  int col = l.n && r->items.n && !strcmp(l.items[0].id, r->items.items[0].id) ? r->col : 0;
+  row_clear(r);
+  r->isRecs = 1;
+  r->items = l;
+  r->asked = 1;
+  r->hidden = !l.n;
+  r->closing = 0;
+  r->col = col < l.n ? col : l.n ? l.n - 1 : 0;
+  tween_set(&r->off, r->col * step_of(r));
+  tween_set(&r->pos, (float)r->col);
+}
+static void board_recs_row(Board *b) {
+  Row *r = row_add(b, "Recommended", 0, 0);
+  if (r)
+    board_recs_fill(r);
+  b->familyRecsVer = partyapp_recs_list_version();
+}
+static void board_recs_refresh(Board *b) {
+  b->familyRecsVer = partyapp_recs_list_version();
+  for (int i = 0; i < b->n; i++)
+    if (b->rows[i].isRecs) {
+      board_recs_fill(&b->rows[i]);
+      return;
+    }
+}
 static void watch_again_row(Board *b, int noAnime, int slot) {
   ItemList items;
   if (lib_watch_again_items(&items, noAnime, RECS_PAGE_CARDS) < 8) {
@@ -1463,6 +1526,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     layout_set(b, b->kind == 0 ? layout_want() : LAY_CLASSIC);
     bill_fill(b, !keep, 0);
     board_cw_row(b);
+    board_recs_row(b);
     board_ml_row(b);
     home_recs_rows(b);
   }
@@ -3861,7 +3925,8 @@ static void board_tick(float dt) {
   /* Home with nothing to continue and no billboard: the rows kept for Continue Watching and My List are hidden, so the
      focus goes to the first row there is, and up with it as rows come in above, until a key or the pointer moves it */
   if (b->kind == 0 && b->n && !spotOn(b) && !b->userMoved && !topNav.active &&
-      (b->autoRow || (b->rows[b->rowIdx].hidden && (b->rows[b->rowIdx].isCw || b->rows[b->rowIdx].isMl)))) {
+      (b->autoRow || (b->rows[b->rowIdx].hidden &&
+                      (b->rows[b->rowIdx].isCw || b->rows[b->rowIdx].isRecs || b->rows[b->rowIdx].isMl)))) {
     int first = first_visible_row(b, 0, 1);
     if (first >= 0) {
       b->autoRow = 1;
@@ -3928,15 +3993,18 @@ static void board_tick(float dt) {
     b->recsVer = recs_version();
     board_rebuild(); /* (a tab's page just became ready, or changed: the rows swap in place, the focus row kept) */
   } else if (b->cwStale || (b->kind == 0 && b->libVer != lib_version()) ||
+             (b->kind == 0 && b->familyRecsVer != partyapp_recs_list_version()) ||
              b->traktVer != traktrows_watched_version()) {
     if (b->kind == 0)
       b->libVer = lib_version();
     b->traktVer = traktrows_watched_version();
     Row *cw = board_cw_find(b), *fr = b->rowIdx < b->n ? &b->rows[b->rowIdx] : NULL;
     board_cw_refresh(b);
-    if (b->kind == 0)
+    if (b->kind == 0) {
+      board_recs_refresh(b);
       board_ml_refresh(b);
-    if (fr && (fr == cw || fr->isMl)) { /* (the focused row emptied: the focus goes to the next one shown) */
+    }
+    if (fr && (fr == cw || fr->isRecs || fr->isMl)) { /* (the focused row emptied: the focus goes to the next one shown) */
       if (fr->hidden) {
         int next = first_visible_row(b, b->rowIdx + 1, 1);
         if (next < 0)
@@ -4850,6 +4918,11 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
     crop_logo(&r->items.items[i], cp, x, cy, cw, ch, 1);
     fill_card(r, i, x, cy, cw, ch, cp && cp->crop, 0);
     lift_end(lk, x, cy, cw, ch, CARD_R);
+    if (r->isRecs && r->items.items[i].epName[0]) {
+      char by[80];
+      snprintf(by, sizeof by, "\xe2\x99\xa5  %s", r->items.items[i].epName);
+      text_draw(by, x + cw * 0.5f, cy + ch + 8.0f, 16, 600, WHITE_A(178), 0, cw, ALIGN_CENTER);
+    }
   }
   if (ca < 1)
     gfx_opacity_pop();
@@ -4935,8 +5008,13 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
         gfx_ring(ox, cy, ow, ch, CARD_R, 3, WHITE_A((int)(235 * va)));
       }
     } /* the video shows through, under the card's own edge */
+    if (r->isRecs && r->items.items[r->col].epName[0]) {
+      char by[80];
+      snprintf(by, sizeof by, "\xe2\x99\xa5  %s", r->items.items[r->col].epName);
+      text_draw(by, ox + ow * 0.5f, cy + ch + 10.0f, 17, 700, RGB(255, 206, 220), 0, ow, ALIGN_CENTER);
+    }
     if (b->cine && r->extra > 0)
-      cine_details(b, rtl ? ox + ow : ox, cy + ch + 24, rtl);
+      cine_details(b, rtl ? ox + ow : ox, cy + ch + (r->isRecs ? 38.0f : 24.0f), rtl);
     if (ra < 1)
       gfx_opacity_pop();
   }

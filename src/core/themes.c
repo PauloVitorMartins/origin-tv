@@ -2,6 +2,7 @@
    Halloween moon/bats/web/embers) for Origin+ */
 #include "core/themes.h"
 #include "core/app.h"
+#include "core/i18n.h"
 #include "core/store.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
@@ -101,18 +102,23 @@ int themes_active(void) {
     return THEME_NEWYEAR;
   if (!strcmp(m, "halloween"))
     return THEME_HALLOWEEN;
+  if (!strcmp(m, "valentine"))
+    return THEME_VALENTINE;
   time_t now = time(NULL);
   struct tm lt;
   if (!localtime_r(&now, &lt))
     return THEME_OFF;
   int mon = lt.tm_mon + 1;
   int day = lt.tm_mday;
-  if (mon == 12 && day >= 1 && day <= 26)
-    return THEME_CHRISTMAS;
-  if ((mon == 12 && day >= 27) || (mon == 1 && day <= 7))
-    return THEME_NEWYEAR;
-  if ((mon == 10 && day >= 20) || (mon == 11 && day <= 1))
-    return THEME_HALLOWEEN;
+  /* CUSTOM_FORK: Extended pre/post celebration windows for EVERY seasonal theme */
+  if (mon == 6 && day >= 4 && day <= 19)
+    return THEME_VALENTINE; /* Dia dos Namorados (12/06): 8 days before + 7 days after */
+  if ((mon == 10 && day >= 18) || (mon == 11 && day <= 6))
+    return THEME_HALLOWEEN; /* Halloween (31/10): 13 days before + 6 days after */
+  if ((mon == 11 && day >= 28) || (mon == 12 && day <= 27))
+    return THEME_CHRISTMAS; /* Christmas (25/12): starts late Nov + stays through Dec 27 */
+  if ((mon == 12 && day >= 28) || (mon == 1 && day <= 12))
+    return THEME_NEWYEAR;   /* New Year (01/01): Dec 28 through Jan 12 */
   return THEME_OFF;
 }
 
@@ -130,12 +136,12 @@ void themes_tick(float dt) {
     Particle *p = &pts[i];
     float sway = sinf(clockT * 1.4f + p->phase) * (th == THEME_CHRISTMAS ? 22.0f : 16.0f);
     p->rot += p->vrot * dt;
-    if (th == THEME_HALLOWEEN) {
-      p->y -= p->vy * 0.65f * dt;
+    if (th == THEME_HALLOWEEN || th == THEME_VALENTINE) {
+      p->y -= p->vy * (th == THEME_VALENTINE ? 0.52f : 0.65f) * dt;
       p->x += (p->vx + sway) * dt;
-      if (p->y < -30.0f) {
+      if (p->y < -36.0f) {
         reset_particle(p, 0);
-        p->y = SB_H + 20.0f + frand() * 90.0f;
+        p->y = SB_H + 24.0f + frand() * 110.0f;
       }
     } else {
       p->y += p->vy * (th == THEME_NEWYEAR ? 0.92f : 1.0f) * dt;
@@ -394,6 +400,70 @@ static void draw_halloween(int motion) {
   }
 }
 
+static void draw_heart_shape(float cx, float cy, float sz, uint32_t col) {
+  float r = sz * 0.30f;
+  gfx_circle(cx - r * 0.88f, cy - r * 0.32f, r, col);
+  gfx_circle(cx + r * 0.88f, cy - r * 0.32f, r, col);
+  float px[4] = { cx - r * 1.72f, cx + r * 1.72f, cx, cx };
+  float py[4] = { cy - r * 0.02f, cy - r * 0.02f, cy + r * 1.82f, cy + r * 1.82f };
+  uint32_t cols[4] = { col, col, col, col };
+  gfx_quad_pts(px, py, cols);
+}
+
+static void draw_valentine(int motion) {
+  /* Soft rose-ruby top ambient ribbon + warm fairy lights */
+  gfx_rect(0, 0, SB_W, 4, RGBA(244, 63, 94, 155));
+  gfx_rect(0, 4, SB_W, 2, RGBA(251, 113, 133, 95));
+  for (int i = 0; i < 22; i++) {
+    float bx = (i + 0.5f) * (SB_W / 22.0f);
+    float pulse = motion ? (0.55f + 0.45f * sinf(clockT * 2.6f + i * 0.85f)) : 0.80f;
+    int a = (int)(pulse * 195.0f);
+    uint32_t c = (i % 3 == 0)   ? RGBA(251, 113, 133, a)
+                 : (i % 3 == 1) ? RGBA(244, 63, 94, a)
+                                : RGBA(255, 228, 236, a);
+    gfx_circle(bx, 11.0f, 11.0f, RGBA(244, 63, 94, a / 4));
+    gfx_circle(bx, 11.0f, 3.4f, c);
+  }
+
+  /* Refined Valentine badge in bottom-right safe corner */
+  char badge[64];
+  snprintf(badge, sizeof badge, "\xe2\x99\xa5  %s  \xe2\x99\xa5", T("Valentine's Day"));
+  float tw = text_width(badge, 18, 700, 0.6f);
+  float bw = tw + 38.0f, bh = 38.0f, bx = SB_W - bw - 34.0f, by = SB_H - bh - 26.0f;
+  gfx_rrect(bx, by, bw, bh, 19.0f, RGBA(28, 12, 22, 165));
+  gfx_ring(bx, by, bw, bh, 19.0f, 1.6f, RGBA(251, 113, 133, 165));
+  text_draw(badge, bx + bw * 0.5f, by + (bh - text_line_height(18)) * 0.5f, 18, 700, RGBA(255, 206, 220, 240), 0.6f,
+            bw - 12.0f, ALIGN_CENTER);
+
+  if (!motion)
+    return;
+
+  /* Gentle rising translucent vector hearts + warm champagne/rose bokeh */
+  for (int i = 0; i < MAX_PARTICLES; i++) {
+    const Particle *p = &pts[i];
+    float pulse = 0.72f + 0.28f * sinf(clockT * 2.1f + p->phase);
+    int a = (int)(p->alpha * pulse * 205.0f);
+    if (a < 10)
+      continue;
+    if (i % 3 != 0) {
+      /* Translucent rising heart */
+      float sz = 11.0f + p->r * 2.1f;
+      uint32_t glow = (p->kind % 2 == 0) ? RGBA(244, 63, 94, a / 4) : RGBA(251, 113, 133, a / 4);
+      uint32_t col = (p->kind == 0)   ? RGBA(244, 63, 94, a)
+                     : (p->kind == 1) ? RGBA(251, 113, 133, a)
+                     : (p->kind == 2) ? RGBA(253, 164, 175, a)
+                                      : RGBA(255, 228, 236, a);
+      gfx_circle(p->x, p->y, sz * 0.85f, glow);
+      draw_heart_shape(p->x, p->y, sz, col);
+    } else {
+      /* Soft rose/gold bokeh orb */
+      uint32_t col = (p->kind % 2 == 0) ? RGBA(255, 220, 230, a / 2) : RGBA(251, 146, 176, a / 2);
+      gfx_circle(p->x, p->y, p->r * 2.2f, RGBA(244, 63, 94, a / 6));
+      gfx_circle(p->x, p->y, p->r * 0.95f, col);
+    }
+  }
+}
+
 void themes_draw(void) {
   if (SCR == SCR_MCU)
     return; /* CUSTOM_FORK: MCU Prime has its own dedicated 60fps Multiverse visual engine */
@@ -409,4 +479,6 @@ void themes_draw(void) {
     draw_newyear(motion);
   else if (th == THEME_HALLOWEEN)
     draw_halloween(motion);
+  else if (th == THEME_VALENTINE)
+    draw_valentine(motion);
 }
