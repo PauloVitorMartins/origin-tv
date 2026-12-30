@@ -9,7 +9,8 @@ enum {
   SAGA_CAT_FANTASY = 1,   /* Fantasia & Aventura */
   SAGA_CAT_ACTION = 2,    /* Ação & Sci-Fi */
   SAGA_CAT_ANIMATION = 3, /* Animação & Família */
-  SAGA_CAT_CLASSICS = 4   /* Séries, Drama & Clássicos */
+  SAGA_CAT_CLASSICS = 4,  /* Séries, Drama & Clássicos */
+  SAGA_CAT_HORROR = 5     /* Terror & Suspense */
 };
 
 typedef struct {

@@ -22,7 +22,7 @@
 | :---: | :---: |
 | ![Home CinePaulo](docs/screenshots/04-home.png) | ![Histórico CinePaulo](docs/screenshots/05-historico.png) |
 
-| Conexão Trakt Obrigatória (QR 1-Toque & PKCE) | Aba Coleções (56 Sagas Auditadas + Catálogo OTA) |
+| Conexão Trakt Obrigatória (QR 1-Toque & PKCE) | Aba Coleções (71 Sagas Auditadas + Terror & Catálogo OTA) |
 | :---: | :---: |
 | ![Trakt Gate QR 1-Toque](docs/screenshots/03-trakt-gate.png) | ![Aba Coleções](docs/screenshots/06-colecoes.png) |
 
@@ -59,6 +59,7 @@ O CinePaulo usa o package exclusivo `io.github.paulovitormartins.origin`, podend
 ### 1. Identidade Visual & Design Apple tvOS Liquid Glass
 - **Branding CinePaulo (Preto & Branco):** monograma **CP**, animação de abertura fluida em 60 fps e tela inicial *"Quem está assistindo?"* com elevação física estilo Apple TV Focus Engine, dock unificado em Liquid Glass e assinatura *"feito com amor para Bruna e família"*.
 - **Imagens sem Compressão (RGBA 32-bit):** desativação de compressão ETC1/ETC2 em pôsteres, fundos, prévias e avatares + reamostragem fracionária de área sem serrilhado + **suporte nativo a PNG transparente circular com sombra radial pura** (sem borda ou sombra quadrada) e **decodificação nativa de GIF**.
+- **Card de Destaque Cinematográfico (Billboard em Início, Séries & Filmes):** bordas arredondadas `28px` com gradientes SDF sem nenhum vazamento quadrado, sombra suave em Liquid Glass, sinopse em 2 linhas, selos Trakt (`✓ Assistido` e `★` 3 níveis), **barras segmentadas estilo Netflix** com preenchimento de progresso ao vivo, rotação automática corrigida (`8s`, pausando apenas durante trailer ao vivo) e navegação 1-toque em ambos os sentidos (`‹` / `›`, Direcional e `CH±`/`FF`/`REW`).
 - **Barra Superior em Carrossel Fluido:** navegação horizontal animada com todas as abas (`Início`, `Descobrir`, `Séries`, `Filmes`, `Novelas`, `Catálogo`, `Coleções`, `Streamings`, `Netflix`, `Apple TV+`, `Max`, `Prime Video`, `Disney+`, `Globoplay`, `Paramount+`, `Canais`, `Trakt`, `Histórico`, `Letterboxd`, `Minha Lista` e **`MCU`** sempre ao final).
 - **Temas Sazonais Vetoriais em 60 fps:** *Ano Novo*, *Natal*, *Halloween* e *Automático por data* (suprimidos automaticamente dentro da aba MCU para preservar o visual do Multiverso).
 
@@ -90,7 +91,8 @@ O CinePaulo usa o package exclusivo `io.github.paulovitormartins.origin`, podend
 
 ### 5. Coleções Auditadas, MCU Prime, Streamings, Novelas & Canais
 - **Coleção Prime: MCU & Multiverso (`MCU`):** sempre na última aba da barra superior, com **96 títulos Marvel pós-2000** (filmes e séries, sem os derivados mal avaliados da Sony) em ordem cronológica auditada, filtros *Multiverso Completo*, *Universo Principal (616)* e *Navegando o Multiverso*, além de *Filmes & Séries / Só Filmes / Só Séries* e progresso da maratona integrado ao Trakt.
-- **Aba Coleções (`Collections`) + Catálogo Remoto OTA:** **56 sagas auditadas (859 títulos verificados ao vivo no Cinemeta)** + busca ao vivo no TMDB + atualização instantânea de coleções via **`catalogs/sagas.json`** direto da CDN do GitHub (`raw.githubusercontent.com`, 0% de carga no Cloudflare Worker, cache local em disco de 0 ms e fallback automático para o backup standalone e para o catálogo embutido):
+- **Aba Coleções (`Collections`) + Categoria Dedicada `Terror` + Catálogo Remoto OTA:** **71 sagas auditadas (1.028 títulos verificados ao vivo no Cinemeta)** + busca ao vivo no TMDB + atualização instantânea via **`catalogs/sagas.json`** direto da CDN do GitHub (`raw.githubusercontent.com`, 0% de carga no Cloudflare Worker, cache local em disco de 0 ms e fallback automático para o backup standalone e para o catálogo embutido):
+  - ***Categoria Especial Terror & Suspense (19 Coleções Completas):*** *Residência Hill & Universo Mike Flanagan* (*A Maldição da Residência Hill*, *Mansão Bly*, *Missa da Meia-Noite*, *Clube da Meia-Noite*, *A Queda da Casa de Usher* + filmes), *Universo Invocação do Mal (9)*, *Pânico / Scream (6)*, *Premonição (6)*, *Jogos Mortais / Saw (10)*, *Halloween (13)*, *Sexta-Feira 13 (12)*, *A Hora do Pesadelo / Freddy Krueger (9)*, *Brinquedo Assassino / Chucky (9)*, *Sobrenatural / Insidious (5)*, *Um Lugar Silencioso (3)*, *Atividade Paranormal (7)*, *O Exorcista & Possessões (10)*, *O Massacre da Serra Elétrica (8)*, *A Morte do Demônio / Evil Dead (6)*, *Terror de Stephen King (16)*, *Terror Moderno Aclamado A24 & Blumhouse (28)*, *Apocalipse Zumbi & Infectados (17)* e *Séries de Terror Obrigatórias (16 — From, AHS, Marianne, Hannibal, Penny Dreadful, Evil, etc.)*.
   - ***Clássicos TV Cultura, Futura & Discovery Kids (95 títulos):*** *Castelo Rá-Tim-Bum*, *Cocoricó*, *Mundo da Lua*, *Os Sete Monstrinhos*, *Os Backyardigans*, *Charlie e Lola*, *As Pistas de Blue*, *Dora*, *Barney*, *Bob o Construtor*, *LazyTown*, *Hi-5*, *Pinky Dinky Doo*, *Sid o Cientista*, *Super Why!*, *Sagwa*, *Urso na Casa Azul*, *Historinhas de Dragões*, *O Pequeno George*, *Wishbone*, *Carmen Sandiego*, *Teca na TV*, *Cyberchase*, *Zoboomafoo*, *O Mundo de Beakman*, *O Ônibus Mágico*, *Pingu*, *Pequeno Urso*, *Kipper*, *Peixonauta*, *Show da Luna*, *Irmão do Jorel*, *Tromba Trem*, etc.
   - ***Desenhos Clássicos de Baixo Estímulo (65 títulos):*** *O Pequeno Urso*, *Os Sete Monstrinhos*, *Charlie e Lola*, *Os Backyardigans*, *Pingu*, *Kipper*, *Bluey*, *Puffin Rock*, *Hilda*, *Tumble Leaf*, *Sarah & Duck*, *Oswald*, *Maisy*, *Max & Ruby*, *George o Curioso*, *Pocoyo*, *Stillwater*, *Sapo e Sapão*, etc.
   - ***Sagas Completas:*** *Barbie Completo (48 filmes e séries, de Quebra-Nozes 2001 até 2025 + Live-Action)*, *Monster High, Ever After High & Clube das Winx (16)*, *Transformers (8)*, *Clássicos Disney (65 filmes)*, *Pixar (28)*, *DreamWorks (44)*, *Looney Tunes (21)*, *Tom & Jerry (13)*, *Scooby-Doo (27)*, *Cartoon Network (37)*, *Hanna-Barbera (29)*, *Nickelodeon & Disney Channel (30)*, *Terra-Média (Senhor dos Anéis & Hobbit, sem Anéis de Poder)*, *Harry Potter (12)*, *Jogos Vorazes*, *007 James Bond (25)*, *Exterminador do Futuro (8)*, *Alien & Predador (13)*, *Planeta dos Macacos (9)*, *DC Snyderverse (16)*, *DCU*, *Gotham & Cavaleiro das Trevas (12)*, *Animações DC (30)*, *Star Wars (21)*, *Jogos Mortais (10)*, *Premonição (6)*, *Invocação do Mal (9)* e dezenas de outras.
@@ -140,7 +142,7 @@ bash tests/cinepaulo/run.sh
 ```bash
 export ANDROID_HOME=~/Android/Sdk ANDROID_SDK=~/Android/Sdk
 NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n1)
-NDK="$NDK" SB_VERSION=4.9.0 ABIS=x86_64 bash tools/android/build-apk.sh
+NDK="$NDK" SB_VERSION=4.10.0 ABIS=x86_64 bash tools/android/build-apk.sh
 ```
 Para publicar a release assinada multi-ABI (`arm64` + `armv7` + `x86_64` + Universal), execute a workflow [`android-custom-release.yml`](.github/workflows/android-custom-release.yml) no GitHub Actions informando o número da versão.
 

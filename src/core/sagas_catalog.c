@@ -1093,6 +1093,20 @@ static const SagaTitle S_MONSTER[] = {
 
 #define ARR_LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
+/* Residência Hill & Universo Mike Flanagan (Compiled fallback; full 19 Horror sagas loaded via OTA v470) */
+static const SagaTitle S_FLANAGAN[] = {
+  { "tt6763664",  "series", "A Maldição da Residência Hill", "2018", "Antologia Haunting #01 · Mike Flanagan" },
+  { "tt10970552", "series", "A Maldição da Mansão Bly", "2020", "Antologia Haunting #02 · Mike Flanagan" },
+  { "tt10574558", "series", "Missa da Meia-Noite", "2021", "Minissérie de Terror · Mike Flanagan" },
+  { "tt13444912", "series", "O Clube da Meia-Noite", "2022", "Série de Terror · Mike Flanagan" },
+  { "tt15567174", "series", "A Queda da Casa de Usher", "2023", "Minissérie · Edgar Allan Poe / Flanagan" },
+  { "tt2388715",  "movie",  "O Espelho (Oculus)", "2013", "Filme · Mike Flanagan" },
+  { "tt5022702",  "movie",  "Hush: A Morte Ouve", "2016", "Filme · Mike Flanagan" },
+  { "tt4361050",  "movie",  "Ouija: Origem do Mal", "2016", "Filme · Mike Flanagan" },
+  { "tt3748172",  "movie",  "Jogo Perigoso (Gerald's Game)", "2017", "Filme · Stephen King / Flanagan" },
+  { "tt5606664",  "movie",  "Doutor Sono", "2019", "Filme · Sequência de O Iluminado" },
+};
+
 static const SagaDef SAGAS[] = {
   { "lotr",       "Terra-Média: Senhor dos Anéis & Hobbit", "Os 6 épicos de Peter Jackson + A Guerra dos Rohirrim em ordem cronológica", "tt0120737", SAGA_CAT_FANTASY,   ARR_LEN(S_LOTR),       S_LOTR },
   { "hp",         "Mundo Bruxo: Harry Potter",              "Animais Fantásticos, os 8 filmes de Hogwarts e o Especial de 20 Anos",      "tt0241527", SAGA_CAT_FANTASY,   ARR_LEN(S_HP),         S_HP },
@@ -1143,10 +1157,11 @@ static const SagaDef SAGAS[] = {
   { "minions",    "Meu Malvado Favorito & Minions",         "Gru, as meninas e os Minions em ordem cronológica",                         "tt1323594", SAGA_CAT_ANIMATION, ARR_LEN(S_MINIONS),    S_MINIONS },
   { "atla",       "Avatar: A Lenda de Aang & Korra",        "Os dobradores dos quatro elementos nas animações originais e live-action",  "tt0417299", SAGA_CAT_ANIMATION, ARR_LEN(S_ATLA),       S_ATLA },
   { "kfp",        "Kung Fu Panda",                          "Todas as aventuras de Po e os Cinco Furiosos no Vale da Paz",               "tt0441773", SAGA_CAT_ANIMATION, ARR_LEN(S_KFP),        S_KFP },
-  { "conj",       "Universo Invocação do Mal",              "Todos os 9 filmes dos Warren, Annabelle e A Freira em ordem cronológica",   "tt1457767", SAGA_CAT_CLASSICS,  ARR_LEN(S_CONJ),       S_CONJ },
-  { "scream",     "Pânico (Scream — Completo)",             "Todos os 6 filmes do icônico slasher Ghostface",                            "tt0117571", SAGA_CAT_CLASSICS,  ARR_LEN(S_SCREAM),     S_SCREAM },
-  { "findest",    "Premonição (Final Destination)",         "Todos os 6 filmes incluindo Laços de Sangue (2025) em ordem cronológica",   "tt0195714", SAGA_CAT_CLASSICS,  ARR_LEN(S_FINDEST),    S_FINDEST },
-  { "saw",        "Jogos Mortais (Saw — Completo)",         "Todos os 10 filmes de Jigsaw em ordem cronológica incluindo Saw X",         "tt0387564", SAGA_CAT_CLASSICS,  ARR_LEN(S_SAW),        S_SAW },
+  { "flanagan",   "Residência Hill & Universo Mike Flanagan", "Antologia Haunting (Residência Hill, Mansão Bly), Missa da Meia-Noite, Casa de Usher & Filmes", "tt6763664", SAGA_CAT_HORROR, ARR_LEN(S_FLANAGAN), S_FLANAGAN },
+  { "conj",       "Universo Invocação do Mal",              "Todos os 9 filmes dos Warren, Annabelle e A Freira em ordem cronológica",   "tt1457767", SAGA_CAT_HORROR,    ARR_LEN(S_CONJ),       S_CONJ },
+  { "scream",     "Pânico (Scream — Completo)",             "Todos os 6 filmes do icônico slasher Ghostface",                            "tt0117571", SAGA_CAT_HORROR,    ARR_LEN(S_SCREAM),     S_SCREAM },
+  { "findest",    "Premonição (Final Destination)",         "Todos os 6 filmes incluindo Laços de Sangue (2025) em ordem cronológica",   "tt0195714", SAGA_CAT_HORROR,    ARR_LEN(S_FINDEST),    S_FINDEST },
+  { "saw",        "Jogos Mortais (Saw — Completo)",         "Todos os 10 filmes de Jigsaw em ordem cronológica incluindo Saw X",         "tt0387564", SAGA_CAT_HORROR,    ARR_LEN(S_SAW),        S_SAW },
   { "mafia",      "Poderoso Chefão & Clássicos da Máfia",   "Trilogia Corleone, Bons Companheiros, Scarface e Família Soprano",          "tt0068646", SAGA_CAT_CLASSICS,  ARR_LEN(S_MAFIA),      S_MAFIA },
   { "twilight",   "Crepúsculo",                             "A saga completa de Bella, Edward e Jacob em Forks",                         "tt1099212", SAGA_CAT_FANTASY,   ARR_LEN(S_TWILIGHT),   S_TWILIGHT },
   { "narnia",     "As Crônicas de Nárnia",                  "A trilogia mágica através do guarda-roupa até o Peregrino da Alvorada",     "tt0363771", SAGA_CAT_FANTASY,   ARR_LEN(S_NARNIA),     S_NARNIA },
@@ -1156,7 +1171,7 @@ static const SagaDef SAGAS[] = {
    Zero Cloudflare Worker traffic: downloads catalogs/sagas.json directly from GitHub raw CDN
    (with automatic fallback to cinepaulo-standalone-backup), validates, caches locally on TV disk
    for instant 0ms startup, and hot-swaps in memory without requiring a new APK build! */
-#define SAGAS_BUILTIN_VER 460
+#define SAGAS_BUILTIN_VER 469
 #define SAGAS_OTA_URL_PRIMARY "https://raw.githubusercontent.com/PauloVitorMartins/origin-tv/main/catalogs/sagas.json"
 #define SAGAS_OTA_URL_BACKUP  "https://raw.githubusercontent.com/PauloVitorMartins/cinepaulo-standalone-backup/main/catalogs/sagas.json"
 
@@ -1253,7 +1268,7 @@ static int ota_parse_and_install(const char *jsonText, size_t len, int minVer) {
     defs[outN].name = name;
     defs[outN].subtitle = sub;
     defs[outN].heroImdb = *hero ? hero : tb[0].imdb;
-    defs[outN].category = (cat >= SAGA_CAT_FANTASY && cat <= SAGA_CAT_CLASSICS) ? cat : SAGA_CAT_CLASSICS;
+    defs[outN].category = (cat >= SAGA_CAT_FANTASY && cat <= SAGA_CAT_HORROR) ? cat : SAGA_CAT_CLASSICS;
     defs[outN].count = tout;
     defs[outN].titles = tb;
     blocks[outN] = tb;

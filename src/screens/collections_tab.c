@@ -51,9 +51,9 @@ typedef struct {
 static struct {
   int viewMode; /* 0 = Collections Hub, 1 = Inside a Collection */
   int searchOpen;
-  int cat;      /* SAGA_CAT_ALL..SAGA_CAT_CLASSICS */
+  int cat;      /* SAGA_CAT_ALL..SAGA_CAT_HORROR */
   int zone;     /* 0 = floating glass bar, 1 = grid */
-  int barIdx;   /* Hub: 0..4 categories, 5=search, 6=clear; Detail: 0=back, 1=next */
+  int barIdx;   /* Hub: 0..5 categories, 6=search, 7=clear; Detail: 0=back, 1=next */
 
   /* Hub state */
   ColCard cards[COL_MAX_CARDS];
@@ -351,8 +351,8 @@ static void apply_search_query(const char *q) {
   size_t len = strlen(C.query);
   while (len && C.query[len - 1] == ' ')
     C.query[--len] = 0;
-  if (!C.query[0] && C.barIdx > 5)
-    C.barIdx = 5;
+  if (!C.query[0] && C.barIdx > 6)
+    C.barIdx = 6;
   if (C.query[0] && tmdb_has_key()) {
     C.tmdbLoading = 1;
     C.tmdbReq = tmcol_search(C.query, i18n_lang(), on_tmdb_search, (void *)(uintptr_t)C.searchGen);
@@ -385,7 +385,7 @@ static void search_commit(void) {
 
 static void activate_hub_bar(int b) {
   C.barIdx = b;
-  if (b >= 0 && b <= 4) {
+  if (b >= 0 && b <= 5) {
     if (C.cat != b || C.query[0]) {
       C.cat = b;
       if (C.query[0])
@@ -398,11 +398,11 @@ static void activate_hub_bar(int b) {
       C.zone = 1;
       sound_focus();
     }
-  } else if (b == 5) {
+  } else if (b == 6) {
     search_open();
-  } else if (b == 6 && C.query[0]) {
+  } else if (b == 7 && C.query[0]) {
     apply_search_query("");
-    C.barIdx = 5;
+    C.barIdx = 6;
     sound_play(SND_TOGGLE);
   }
 }
@@ -618,7 +618,7 @@ static int key(int k) {
 
   /* ---- Mode 0: Collections Hub ---- */
   if (C.zone == 0) {
-    int maxBar = C.query[0] ? 6 : 5;
+    int maxBar = C.query[0] ? 7 : 6;
     if (k == K_UP) {
       topNav.idx = NAV_COLLECTIONS;
       topnav_focus();
@@ -999,30 +999,31 @@ static void draw(void) {
   /* ---- 2) Unified Floating Apple Liquid Glass Bar (Categories + Search) ---- */
   float barY = 394.0f, barH = 52.0f;
   int barFoc = !topNav.active && C.zone == 0 && !C.searchOpen;
-  const char *catLbl[5] = {
+  const char *catLbl[6] = {
     T("All"),
     T("Fantasy"),
     T("Action & Sci-Fi"),
     T("Animation"),
-    T("Classics")
+    T("Classics"),
+    T("Horror")
   };
-  float segW[5], segX[5], segPad = 5.0f, segGap = 4.0f, capW = segPad * 2.0f;
-  for (int i = 0; i < 5; i++) {
-    segW[i] = text_width(catLbl[i], 19, 600, 0) + 38.0f;
-    capW += segW[i] + (i < 4 ? segGap : 0.0f);
+  float segW[6], segX[6], segPad = 5.0f, segGap = 4.0f, capW = segPad * 2.0f;
+  for (int i = 0; i < 6; i++) {
+    segW[i] = text_width(catLbl[i], 19, 600, 0) + 34.0f;
+    capW += segW[i] + (i < 5 ? segGap : 0.0f);
   }
   float sx = padX + segPad;
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 6; i++) {
     segX[i] = sx;
     sx += segW[i] + segGap;
   }
-  int pillT = (barFoc && C.barIdx < 5) ? C.barIdx : C.cat;
+  int pillT = (barFoc && C.barIdx < 6) ? C.barIdx : C.cat;
   pill_to(&C.catPill, segX[pillT], barY + 5.0f, segW[pillT], barH - 10.0f);
 
-  lglass_light(0.16f + 0.18f * pillT);
+  lglass_light(0.14f + 0.15f * pillT);
   lglass_shell(padX, barY, capW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.92f);
-  if (C.catPill.a.v > 0.01f && ((barFoc && C.barIdx < 5) || !C.query[0])) {
-    int lit = barFoc && C.barIdx < 5;
+  if (C.catPill.a.v > 0.01f && ((barFoc && C.barIdx < 6) || !C.query[0])) {
+    int lit = barFoc && C.barIdx < 6;
     float px0 = C.catPill.x.v, py0 = C.catPill.y.v, pw0 = C.catPill.w.v, ph0 = C.catPill.h.v, pa = C.catPill.a.v;
     if (lit) {
       gfx_shadow(px0, py0 + 4.0f, pw0, ph0, ph0 * 0.5f, 16.0f, WHITE_A((int)(32 * pa)));
@@ -1032,7 +1033,7 @@ static void draw(void) {
       gfx_ring(px0, py0, pw0, ph0, ph0 * 0.5f, 1.0f, WHITE_A((int)(62 * pa)));
     }
   }
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 6; i++) {
     int f = barFoc && C.barIdx == i;
     int act = !C.query[0] && C.cat == i;
     text_draw(catLbl[i], segX[i] + segW[i] * 0.5f, barY + (barH - text_line_height(19)) * 0.5f, 19,
@@ -1047,14 +1048,14 @@ static void draw(void) {
     const char *clrLbl = T("Clear");
     float clrW = text_width(clrLbl, 18, 600, 0) + 40.0f;
     float clrX = rightEdge - clrW;
-    int cf = barFoc && C.barIdx == 6;
+    int cf = barFoc && C.barIdx == 7;
     if (cf)
       gfx_rrect(clrX, barY, clrW, barH, barH * 0.5f, WHITE_A(248));
     else
       lglass_shell(clrX, barY, clrW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
     text_draw(clrLbl, clrX + clrW * 0.5f, barY + (barH - text_line_height(18)) * 0.5f, 18, 600,
               cf ? RGB(10, 11, 16) : WHITE_A(222), 0, clrW - 16.0f, ALIGN_CENTER);
-    hit_add(clrX, barY, clrW, barH, h_hbar_foc, h_hbar_act, 6, 0);
+    hit_add(clrX, barY, clrW, barH, h_hbar_foc, h_hbar_act, 7, 0);
     rightEdge = clrX - 12.0f;
   }
 
@@ -1065,7 +1066,7 @@ static void draw(void) {
     snprintf(srchLbl, sizeof srchLbl, "%s", T("Search collection"));
   float srchW = fminf(340.0f, fmaxf(220.0f, text_width(srchLbl, 19, 600, 0) + 70.0f));
   float srchX = rightEdge - srchW;
-  int sf = barFoc && C.barIdx == 5;
+  int sf = barFoc && C.barIdx == 6;
   if (sf) {
     gfx_shadow(srchX, barY + 6.0f, srchW, barH, barH * 0.5f, 20.0f, WHITE_A(36));
     gfx_rrect(srchX, barY, srchW, barH, barH * 0.5f, WHITE_A(248));
@@ -1075,7 +1076,7 @@ static void draw(void) {
   icon_draw("nav_search", srchX + 20.0f, barY + (barH - 20.0f) * 0.5f, 20.0f, sf ? RGB(10, 11, 16) : WHITE_A(220));
   text_draw(srchLbl, srchX + 50.0f, barY + (barH - text_line_height(19)) * 0.5f, 19, sf || C.query[0] ? 600 : 500,
             sf ? RGB(10, 11, 16) : WHITE_A(232), -0.1f, srchW - 64.0f, ALIGN_LEFT);
-  hit_add(srchX, barY, srchW, barH, h_hbar_foc, h_hbar_act, 5, 0);
+  hit_add(srchX, barY, srchW, barH, h_hbar_foc, h_hbar_act, 6, 0);
 
   /* Clean hairline divider */
   gfx_rrect_h(padX, 470.0f, (SB_W - padX * 2.0f) * 0.5f, 1.0f, 0, WHITE_A(0), WHITE_A(38));

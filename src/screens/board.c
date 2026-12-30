@@ -69,6 +69,7 @@
 #define BILL_Y 112.0f
 #define BILL_W (SB_W - 96.0f)
 #define BILL_H 816.0f
+#define BILL_SLIDE_S 8.0 /* CUSTOM_FORK: auto-rotate cadence on the cinematic billboard */
 #define HOME_SPOT_DY 466.0f /* the rows under the billboard: the first row's title just below it */
 #define CINE_TOP 104.0f /* the focused row's top, docked under the bar */
 #define CINE_DET_H 150.0f /* the details under the open card */
@@ -146,7 +147,9 @@ typedef struct {
   int nfeat, featIdx, featOn, featLoad, featGotM, featGotS;
   unsigned featGen;
   ItemList featM, featS;
-  double featAt;
+  double featAt, featStart, featDur; /* CUSTOM_FORK: smooth Netflix-style progress bar fill & auto-rotate */
+  int billStepDir;
+  double billStepAt;
   Tween spotY, rowsA, spotA, dotsA, dotW[NFEAT];
   int heroSpot, dotsWant;
   double dotsGo;
@@ -1206,6 +1209,8 @@ static void rows_window(Board *b) {
   }
 }
 static void feat_fill(Board *b);
+static void feat_arm(Board *b);
+static void feat_go(Board *b, int step);
 /* Settings > Home hero: the first titles of an addon catalogue in the place of the Top picks. heroCat keeps the ones of
    the catalogue chosen that have a backdrop, as they came; it is asked once, and Home rebuilds when the answer is in. A
    catalogue that is gone, silent or without backdrops leaves the billboard to the Top picks, never empty */
@@ -1297,14 +1302,19 @@ static void bill_fill(Board *b, int first, int pg) {
   b->bill = b->nfeat > 0;
   if (!b->bill) {
     b->featOn = 0;
+    /* CUSTOM_FORK: On cinematic Home without For You picks yet, fall back to Cinemeta trending billboard cleanly */
+    if (!pg && b->kind == 0 && billed(b) && !b->featLoad)
+      feat_fill(b);
     return;
   }
   if (b->featIdx >= b->nfeat)
     b->featIdx = 0;
   for (int i = 0; i < NFEAT; i++)
-    tween_set(&b->dotW[i], i == b->featIdx ? 34 : 10);
-  if ((first || !was) && billed(b))
+    tween_set(&b->dotW[i], i == b->featIdx ? (lay0(b) ? 52 : 34) : (lay0(b) ? 20 : 10));
+  if ((first || !was) && billed(b)) {
     b->featOn = 1; /* Home opens on its billboard */
+    feat_arm(b);
+  }
 }
 /* ---- the Anime tab (dtype 4): the rows are planned by core/anime_page.c from AniList and the taste; this is only the
    board's side: Continue Watching of anime, the rows made and asked near the focus, the lists cleaned as they come ----
@@ -1734,8 +1744,10 @@ static void feat_done(Board *b) {
   }
   b->featIdx = 0;
   for (int i = 0; i < NFEAT; i++)
-    tween_set(&b->dotW[i], i == 0 ? 34 : 10);
+    tween_set(&b->dotW[i], i == 0 ? (lay0(b) ? 52 : 34) : (lay0(b) ? 20 : 10));
   logos_ahead(b, 1); /* the spotlight's text art, all of it, now: it shows each title's art the moment it comes round */
+  if (b->featOn)
+    feat_arm(b);
   if (b->featOn && cur() == b)
     hero_soon(b, 0);
 }
@@ -1788,8 +1800,10 @@ static void ani_feat_fill(Board *b) {
   }
   b->featIdx = 0;
   for (int i = 0; i < NFEAT; i++)
-    tween_set(&b->dotW[i], i == 0 ? 34 : 10);
+    tween_set(&b->dotW[i], i == 0 ? (lay0(b) ? 52 : 34) : (lay0(b) ? 20 : 10));
   logos_ahead(b, 1);
+  if (b->featOn)
+    feat_arm(b);
   if (b->featOn && cur() == b)
     hero_soon(b, 0);
 }
@@ -1798,7 +1812,9 @@ static void feat_fill(Board *b) {
     ani_feat_fill(b);
     return;
   }
-  if (b->kind != 1 || b->dtype == 3 || b->dtype == 5 || b->nfeat || b->featLoad)
+  /* CUSTOM_FORK: allow cinematic Home (kind == 0) to fall back to Cinemeta trending billboard when For You is empty */
+  if ((b->kind != 1 && !(b->kind == 0 && billed(b))) || b->dtype == 3 || b->dtype == 5 || b->dtype == 7 || b->nfeat ||
+      b->featLoad)
     return;
   b->featLoad = 1;
   b->featGotM = b->featGotS = 0;
@@ -1814,14 +1830,21 @@ static void feat_fill(Board *b) {
   ask(CINEMETA "/catalog/series/top.json", "series", 20, on_feat, (void *)(token | 1));
 }
 static void feat_arm(Board *b) {
-  if (spotk(b))
-    b->featAt = app_now() + (lay0(b) ? 8 : 4);
-} /* it moves on by itself every 4 s while you rest on it */
+  if (spotk(b) && b->nfeat > 1) {
+    b->featDur = lay0(b) ? BILL_SLIDE_S : 4.5;
+    b->featStart = app_now();
+    b->featAt = b->featStart + b->featDur;
+  } else {
+    b->featAt = 0;
+  }
+}
 static void feat_go(Board *b, int step) {
   int n = b->nfeat;
   if (!n)
     return;
   b->featIdx = (b->featIdx + step + n) % n;
+  b->billStepDir = step >= 0 ? 1 : -1;
+  b->billStepAt = app_now();
   hero_soon(b, 1);
   feat_arm(b);
 }
@@ -2363,39 +2386,26 @@ static GLuint scrim_tex(void) {
   t = gfx_tex_create(px, N, N, 1, 1);
   return t;
 }
-/* the billboard's shading, painted once: dark on the left (under the words) and at the bottom */
-static GLuint grad_tex(int vertical) {
-  static GLuint t[2];
-  if (t[vertical])
-    return t[vertical];
-  unsigned char px[64];
-  for (int i = 0; i < 64; i++) {
-    float x = (i + .5f) / 64;
-    float a = vertical ? (x < .6f ? 0 : (x - .6f) / .4f * .70f)
-                       : (x < .30f   ? .88f
-                          : x < .50f ? .88f - (.88f - .50f) * (x - .30f) / .20f
-                          : x < .78f ? .50f * (1 - (x - .50f) / .28f)
-                                     : 0); /* dark under the words whatever the picture, gone by the subject */
-    px[i] = (unsigned char)(a * 255 + .5f);
-  }
-  t[vertical] = vertical ? gfx_tex_create(px, 1, 64, 1, 1) : gfx_tex_create(px, 64, 1, 1, 1);
-  return t[vertical];
-}
 static void bill_btn(float x, float y, float w, int play, int on, float a) {
-  float h = 66; /* as the bar: the focused one light with dark words, the other grey (no ring) */
-  gfx_rrect(x, y, w, h, h / 2, on ? RGBA(0xe5, 0xe5, 0xe5, (int)(255 * a)) : RGBA(0x6d, 0x6d, 0x70, (int)(178 * a)));
-  uint32_t ink = on ? RGBA(0x14, 0x14, 0x14, (int)(255 * a)) : WHITE_A((int)(255 * a));
-  (void)play;
-  if (play)
-    icon_draw("play", x + 34, y + h / 2 - 13, 26, ink);
-  else {
-    gfx_ring(x + 30, y + h / 2 - 14, 28, 28, 14, 2.5f, ink);
-    text_draw("i", x + 44, y + h / 2 - 15, 20, 800, ink, 0, 0, ALIGN_CENTER);
+  float h = 64; /* CUSTOM_FORK: Apple Liquid Glass pill buttons with soft elevation on focus */
+  if (on) {
+    gfx_shadow(x, y + 6, w, h, h / 2, 22, WHITE_A((int)(38 * a)));
+    gfx_rrect(x, y, w, h, h / 2, RGBA(0xf2, 0xf2, 0xf6, (int)(250 * a)));
+  } else {
+    lglass_shell(x, y, w, h, h / 2, RGBA(16, 17, 24, (int)(172 * a)), 0.92f);
   }
-  text_draw(T(play ? "Play" : "More info"), x + 72, y + (h - text_line_height(28)) / 2, 28, 600, ink, 0, 0, ALIGN_LEFT);
+  uint32_t ink = on ? RGBA(0x10, 0x11, 0x16, (int)(255 * a)) : WHITE_A((int)(240 * a));
+  if (play)
+    icon_draw("play", x + 32, y + h / 2 - 13, 25, ink);
+  else {
+    gfx_ring(x + 28, y + h / 2 - 13, 26, 26, 13, 2.2f, ink);
+    text_draw("i", x + 41, y + h / 2 - 14, 19, 800, ink, 0, 0, ALIGN_CENTER);
+  }
+  text_draw(T(play ? "Play" : "More info"), x + 68, y + (h - text_line_height(26)) / 2, 26, 600, ink, -0.1f, 0,
+            ALIGN_LEFT);
 }
 static float bill_btn_w(int play) {
-  return 72 + text_width(T(play ? "Play" : "More info"), 28, 600, 0) + 34;
+  return 68 + text_width(T(play ? "Play" : "More info"), 26, 600, -0.1f) + 34;
 }
 static int bill_hi(void) {
   static int v = -1;
@@ -2434,13 +2444,41 @@ static void bill_open(int a, int c) {
     app_open_item(it);
 }
 #endif
+#if SB_WINDOWED || SB_POINTER
+static void bill_dot_pick(int idx, int c) {
+  (void)c;
+  Board *b = cur();
+  if (!b || !b->nfeat || idx < 0 || idx >= b->nfeat)
+    return;
+  topnav_leave();
+  b->featOn = 1;
+  b->featIdx = idx;
+  b->billStepDir = 0;
+  b->billStepAt = app_now();
+  hero_soon(b, 1);
+  feat_arm(b);
+  sound_focus();
+}
+static void bill_step_click(int dir, int c) {
+  (void)c;
+  Board *b = cur();
+  if (!b || b->nfeat < 2)
+    return;
+  topnav_leave();
+  b->featOn = 1;
+  feat_go(b, dir);
+  sound_focus();
+}
+#endif
 static void bill_draw(Board *b) {
   float a = b->spotA.v;
   if (a <= 0.002f || !b->nfeat)
     return;
   float dy = -60 * (1 - a), X = BILL_X, Y = BILL_Y + dy, W = BILL_W, H = BILL_H;
+  const float R = 28.0f;
   int rtl = app_rtl();
-  const Item *it = &b->feat[b->featIdx % b->nfeat];
+  int nfeat = b->nfeat, ci = b->featIdx % nfeat;
+  const Item *it = &b->feat[ci];
   char bu[512];
   bill_src(it, bu, sizeof bu);
   /* (fit 2: a 16:9 picture is wider-cropped from the bottom only: faces are near the top of a backdrop, and the words
@@ -2451,13 +2489,14 @@ static void bill_draw(Board *b) {
     b->billSwitch = app_now();
   }
   gfx_opacity_push(a);
-  /* the picture at the size it is drawn, from the largest there is (a TV short of memory: 1280 wide, scaled up); the
-   * last one under it while the new fades in */
+  /* Soft ambient elevation shadow strictly under the rounded silhouette (zero square artifacts) */
+  gfx_shadow_under(X, Y + 14.0f, W, H, R, 40.0f, BLACK_A(115), X, Y, W, H, R);
+  /* the picture at the size it is drawn, with GPU SDF rounded corners R so corners NEVER leak as a black square */
   float k = clampf((float)((app_now() - b->billSwitch) / 0.45), 0, 1);
   GLuint cur = bill_art(b->billCur);
-  if (cur && k >= 1 && b->nfeat > 1) {
+  if (cur && k >= 1 && nfeat > 1) {
     char nu[512];
-    bill_art(bill_src(&b->feat[(b->featIdx + 1) % b->nfeat], nu, sizeof nu));
+    bill_art(bill_src(&b->feat[(ci + 1) % nfeat], nu, sizeof nu));
   } /* the next title's, decoded before it turns */
   if (!cur)
     k = 0;
@@ -2466,59 +2505,119 @@ static void bill_draw(Board *b) {
     char small[512];
     if (!under && !cur && b->kind == 1 && sb_bg_small(it, small, sizeof small)[0] && strcmp(small, bu))
       under = img_get_shaped(small, 320, 144, 5, 2);
-    if (under)
-      ph_picture(under, X, Y, W, H, 28, WHITE_A(255));
-    else
-      ph_surface(X, Y, W, H, 28);
+    if (under) {
+      if (gfx_tex_fade(under) < 1)
+        ph_box(X, Y, W, H, R);
+      gfx_image(under, X, Y, W, H, R, WHITE_A(255), 0, 0, 1, 1);
+    } else
+      ph_surface(X, Y, W, H, R);
   }
   if (cur) {
     if (k < 1)
       gfx_opacity_push(ease_apply(EASE_CSS_EASE, k));
-    ph_picture(cur, X, Y, W, H, 28, WHITE_A(255));
+    if (gfx_tex_fade(cur) < 1)
+      ph_box(X, Y, W, H, R);
+    gfx_image(cur, X, Y, W, H, R, WHITE_A(255), 0, 0, 1, 1);
     if (k < 1)
       gfx_opacity_pop();
   }
   /* its preview plays inside it, under the words: the plane goes behind this rectangle and the window is see-through
    * there */
+  float va = 0.0f;
   if (board_on_billboard() && a > 0.99f) {
     btr_card_rect(X, Y, W, H);
-    float va = btr_card_alpha();
+    va = btr_card_alpha();
     if (va > 0.001f)
-      gfx_hole(X, Y, W, H, 28, va);
+      gfx_hole(X, Y, W, H, R, va);
   }
-  gfx_ring(X, Y, W, H, 28, 2, WHITE_A(70));
+  /* CUSTOM_FORK: True SDF-rounded scrim gradients (radius R) — eliminates the sharp black square behind rounded corners! */
   if (rtl)
-    gfx_alpha_tex_uv(grad_tex(0), X + W * 0.35f, Y, W * 0.65f, H, RGB(10, 10, 11), 1, 0, 0, 1);
+    gfx_rrect_h(X + W * 0.34f, Y, W * 0.66f, H, R, RGBA(8, 9, 13, 0), RGBA(8, 9, 13, 224));
   else
-    gfx_alpha_tex(grad_tex(0), X, Y, W * 0.65f, H, RGB(10, 10, 11));
-  gfx_alpha_tex(grad_tex(1), X, Y, W, H, RGB(10, 10, 11));
-  /* the words: logo (or name), facts, Play / More info; they fade between titles with the hero */
-  float ha = b->heroA.v, x = rtl ? X + W - 60 : X + 60, by = Y + H - 56 - 66;
+    gfx_rrect_h(X, Y, W * 0.66f, H, R, RGBA(8, 9, 13, 224), RGBA(8, 9, 13, 0));
+  gfx_rrect_v(X, Y + H * 0.42f, W, H * 0.58f, R, RGBA(8, 9, 13, 0), RGBA(8, 9, 13, 218));
+  int f = spotOn(b) && !topNav.active;
+  /* Crisp Apple Liquid Glass rim drawn ON TOP of the scrims so all 4 rounded corners stay clean */
+  gfx_ring(X, Y, W, H, R, f ? 2.0f : 1.5f, WHITE_A(f ? 105 : 54));
+
+  /* the words: eyebrow + Trakt badges, logo (or name), facts, 2-line synopsis, Play / More info */
+  float ha = b->heroA.v, x = rtl ? X + W - 64 : X + 64, by = Y + H - 68 - 64;
   int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   if (b->heroSet && ha > 0.002f && (b->cine || b->heroSpot)) {
     HeroView *v = &b->view;
     HeroLay *hl = hero_lay(b);
     float lw, lh;
     GLuint lt;
-    float my = by - 30 - 34;
+    int hasDesc = v->desc[0] != 0;
+    float descBlockH = hasDesc ? (2.0f * 33.0f + 16.0f) : 0.0f;
+    float my = by - 26.0f - descBlockH - 34.0f;
     gfx_opacity_push(ha);
-    int dk = logo_dark(v->logo), lf = logo_fit(v->logo, 560, 160, &lw, &lh, &lt); /* (asked for either way) */
+    int dk = logo_dark(v->logo), lf = logo_fit(v->logo, 540, 150, &lw, &lh, &lt); /* (asked for either way) */
+    float logoTop = my - 24.0f - (dk == 0 && lf ? lh : 148.0f);
+    if (logoTop < Y + 92.0f)
+      logoTop = Y + 92.0f;
+
+    /* Compact Liquid Glass eyebrow: Featured · 2 / 8 + optional Trakt Watched / 3-tier Rating */
+    float eyY = logoTop - 46.0f;
+    if (eyY >= Y + 32.0f) {
+      char eyTxt[64];
+      if (nfeat > 1)
+        snprintf(eyTxt, sizeof eyTxt, "%s  \xc2\xb7  %d / %d", T("Featured"), ci + 1, nfeat);
+      else
+        snprintf(eyTxt, sizeof eyTxt, "%s", T("Featured"));
+      float ew = text_width(eyTxt, 16, 700, 0.8f) + 28.0f;
+      float ex = rtl ? x - ew : x;
+      gfx_rrect(ex, eyY, ew, 30.0f, 15.0f, RGBA(14, 15, 22, 168));
+      gfx_ring(ex, eyY, ew, 30.0f, 15.0f, 1.0f, WHITE_A(56));
+      text_draw(eyTxt, ex + ew * 0.5f, eyY + (30.0f - text_line_height(16)) * 0.5f, 16, 700, WHITE_A(225), 0.8f,
+                ew - 12.0f, ALIGN_CENTER);
+      float bx = rtl ? ex - 12.0f : ex + ew + 12.0f;
+      int watched = traktrows_effective_item_watched(it, lib_item_watched(it));
+      if (watched) {
+        const char *wl = T("Watched");
+        float ww = 22.0f + text_width(wl, 15, 600, 0) + 24.0f;
+        float wx = rtl ? bx - ww : bx;
+        gfx_rrect(wx, eyY, ww, 30.0f, 15.0f, RGBA(24, 52, 38, 190));
+        gfx_ring(wx, eyY, ww, 30.0f, 15.0f, 1.0f, RGBA(154, 238, 190, 96));
+        icon_draw("check", wx + 11.0f, eyY + 7.5f, 15.0f, RGB(154, 238, 190));
+        text_draw(wl, wx + 30.0f, eyY + (30.0f - text_line_height(15)) * 0.5f, 15, 600, RGB(154, 238, 190), 0, 0,
+                  ALIGN_LEFT);
+        bx = rtl ? wx - 10.0f : wx + ww + 10.0f;
+      }
+      int tkRt = traktrows_available() ? traktrows_effective_rating(it->id, !strcmp(it->type, "series"), NULL) : 0;
+      if (tkRt > 0) {
+        char rtStr[16];
+        if (tkRt % 2 == 0)
+          snprintf(rtStr, sizeof rtStr, "%d", tkRt / 2);
+        else
+          snprintf(rtStr, sizeof rtStr, "%d.5", tkRt / 2);
+        float rw = 22.0f + text_width(rtStr, 15, 700, 0) + 22.0f;
+        float rx = rtl ? bx - rw : bx;
+        gfx_rrect(rx, eyY, rw, 30.0f, 15.0f, RGBA(18, 19, 28, 192));
+        gfx_ring(rx, eyY, rw, 30.0f, 15.0f, 1.0f, WHITE_A(68));
+        icon_draw("lt_star", rx + 11.0f, eyY + 7.5f, 15.0f, WHITE_A(245));
+        text_draw(rtStr, rx + 30.0f, eyY + (30.0f - text_line_height(15)) * 0.5f, 15, 700, WHITE_A(245), 0, 0,
+                  ALIGN_LEFT);
+      }
+    }
+
     if (dk == 0 && lf)
-      gfx_image(lt, rtl ? x - lw : x, my - 26 - lh, lw, lh, 0, WHITE_A((int)(255 * b->logoIn.v)), 0, 0, 1, 1);
+      gfx_image(lt, rtl ? x - lw : x, my - 22 - lh, lw, lh, 0, WHITE_A((int)(255 * b->logoIn.v)), 0, 0, 1, 1);
     else if (dk == 1 && !v->wait)
-      text_draw_wrapped(v->name, x, my - 26 - 2 * 80, 900, 2, 76, 700, WHITE_A(255), -1.2f, align, 80);
+      text_draw_wrapped(v->name, x, my - 22 - 2 * 76, 860, 2, 72, 700, WHITE_A(255), -1.2f, align, 76);
     meta_draw_p(&hl->mp, x, my, WHITE_A(235), align);
+    if (hasDesc)
+      text_draw_wrapped(v->desc, x, my + 40.0f, 820.0f, 2, 23, 400, WHITE_A(204), 0, align, 33.0f);
     gfx_opacity_pop();
   }
-  int f = spotOn(b) && !topNav.active;
   float pw = bill_btn_w(1), mw = bill_btn_w(0);
 #if SB_WINDOWED
   if (spotOn(b) &&
-      a > 0.99f) { /* a desktop: the picture opens the title, its buttons and dots are pointed at and clicked */
+      a > 0.99f) { /* a desktop: the picture opens the title, its buttons and bars are pointed at and clicked */
     hit_act(X, Y, W, H, bill_open, 0, 0);
     float px = rtl ? x - pw : x, mx = rtl ? x - pw - 18 - mw : x + pw + 18;
-    hit_add(px, by, pw, 66, bill_focus, NULL, 0, 0);
-    hit_add(mx, by, mw, 66, bill_focus, NULL, 1, 0);
+    hit_add(px, by, pw, 64, bill_focus, NULL, 0, 0);
+    hit_add(mx, by, mw, 64, bill_focus, NULL, 1, 0);
   }
 #endif
   if (rtl) {
@@ -2527,6 +2626,81 @@ static void bill_draw(Board *b) {
   } else {
     bill_btn(x, by, pw, 1, f && b->billBtn == 0, 1);
     bill_btn(x + pw + 18, by, mw, 0, f && b->billBtn == 1, 1);
+  }
+
+  /* CUSTOM_FORK: Netflix / Apple TV+ segmented indicator bars with live auto-advance fill */
+  if (nfeat > 1) {
+    const float barH = 6.0f, barR = 3.0f, barGap = 8.0f;
+    float totW = 0.0f;
+    for (int i = 0; i < nfeat; i++) {
+      float dw = b->dotW[i].v;
+      if (dw < 12.0f)
+        dw = (i == ci) ? 52.0f : 20.0f;
+      totW += dw + (i + 1 < nfeat ? barGap : 0.0f);
+    }
+    float bx0 = X + (W - totW) * 0.5f;
+    float bx = bx0;
+    float barY = Y + H - 28.0f;
+    /* Subtle Liquid Glass capsule backing behind the segmented bars for contrast over bright frames */
+    float capX = bx0 - 14.0f, capY = barY - 8.0f, capW = totW + 28.0f, capH = barH + 16.0f;
+    gfx_rrect(capX, capY, capW, capH, capH * 0.5f, RGBA(10, 11, 16, 148));
+    gfx_ring(capX, capY, capW, capH, capH * 0.5f, 1.0f, WHITE_A(40));
+
+    float prog = 1.0f;
+    if (f && b->featAt > 0 && b->featDur > 0.1 && !app_motion_reduced() && va < 0.05f) {
+      prog = clampf((float)((app_now() - b->featStart) / b->featDur), 0.0f, 1.0f);
+    }
+    for (int i = 0; i < nfeat; i++) {
+      float dw = b->dotW[i].v;
+      if (dw < 12.0f)
+        dw = (i == ci) ? 52.0f : 20.0f;
+      float dx = rtl ? (X + W - (bx - X) - dw) : bx;
+      if (i == ci) {
+        gfx_rrect(dx, barY, dw, barH, barR, WHITE_A(f ? 96 : 64));
+        float fw = dw * prog;
+        if (fw >= 4.0f)
+          gfx_rrect(rtl ? dx + dw - fw : dx, barY, fw, barH, barR, WHITE_A(f ? 245 : 185));
+      } else {
+        gfx_rrect(dx, barY, dw, barH, barR, WHITE_A(f ? 74 : 46));
+      }
+#if SB_WINDOWED || SB_POINTER
+      if (a > 0.99f)
+        hit_act(dx - 4.0f, barY - 12.0f, dw + 8.0f, barH + 24.0f, bill_dot_pick, i, 0);
+#endif
+      bx += dw + barGap;
+    }
+
+    /* Subtle Liquid Glass < and > chevrons cleanly flanking the bottom bar capsule (never overlaps logos!) */
+    if (f) {
+      double sinceStep = app_now() - b->billStepAt;
+      float pulseL = (b->billStepDir < 0 && sinceStep >= 0.0 && sinceStep < 0.42)
+                         ? (1.0f - (float)(sinceStep / 0.42))
+                         : 0.0f;
+      float pulseR = (b->billStepDir > 0 && sinceStep >= 0.0 && sinceStep < 0.42)
+                         ? (1.0f - (float)(sinceStep / 0.42))
+                         : 0.0f;
+      float chSz = 26.0f, chY = capY + (capH - chSz) * 0.5f;
+      float lx = capX - 10.0f - chSz, rx = capX + capW + 10.0f;
+      int lLit = (b->billBtn == 0) || pulseL > 0.01f;
+      int rLit = (b->billBtn == 1) || pulseR > 0.01f;
+      gfx_rrect(lx, chY, chSz, chSz, chSz * 0.5f,
+                pulseL > 0.01f ? WHITE_A((int)(210 * pulseL + 28)) : RGBA(12, 13, 20, lLit ? 156 : 108));
+      gfx_ring(lx, chY, chSz, chSz, chSz * 0.5f, 1.0f, WHITE_A(pulseL > 0.01f ? 225 : (lLit ? 88 : 42)));
+      text_draw("\xe2\x80\xb9", lx + chSz * 0.5f, chY + (chSz - text_line_height(20)) * 0.5f - 1.5f, 20, 700,
+                pulseL > 0.4f ? RGB(10, 11, 16) : WHITE_A(lLit ? 232 : 148), 0, 0, ALIGN_CENTER);
+
+      gfx_rrect(rx, chY, chSz, chSz, chSz * 0.5f,
+                pulseR > 0.01f ? WHITE_A((int)(210 * pulseR + 28)) : RGBA(12, 13, 20, rLit ? 156 : 108));
+      gfx_ring(rx, chY, chSz, chSz, chSz * 0.5f, 1.0f, WHITE_A(pulseR > 0.01f ? 225 : (rLit ? 88 : 42)));
+      text_draw("\xe2\x80\xba", rx + chSz * 0.5f, chY + (chSz - text_line_height(20)) * 0.5f - 1.5f, 20, 700,
+                pulseR > 0.4f ? RGB(10, 11, 16) : WHITE_A(rLit ? 232 : 148), 0, 0, ALIGN_CENTER);
+#if SB_WINDOWED || SB_POINTER
+      if (a > 0.99f) {
+        hit_act(lx - 6.0f, chY - 8.0f, chSz + 12.0f, chSz + 16.0f, bill_step_click, -1, 0);
+        hit_act(rx - 6.0f, chY - 8.0f, chSz + 12.0f, chSz + 16.0f, bill_step_click, 1, 0);
+      }
+#endif
+    }
   }
   gfx_opacity_pop();
 }
@@ -2538,7 +2712,21 @@ static void cine_details(Board *b, float x, float y, int rtl) {
   HeroLay *hl = hero_lay(b);
   int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   gfx_opacity_push(b->heroA.v);
-  meta_draw_p(&hl->mp, x, y, WHITE_A(230), align);
+  float metaW = meta_draw_p(&hl->mp, x, y, WHITE_A(230), align);
+  /* CUSTOM_FORK: Show subtle Trakt Watched / 3-tier Rating inline when browsing Home cinematic rows */
+  if (b->hero.id[0] && !rtl) {
+    float mx = x + metaW + 22.0f;
+    int tkRt = traktrows_available() ? traktrows_effective_rating(b->hero.id, !strcmp(b->hero.type, "series"), NULL) : 0;
+    if (tkRt > 0) {
+      char rtStr[16];
+      if (tkRt % 2 == 0)
+        snprintf(rtStr, sizeof rtStr, "%d", tkRt / 2);
+      else
+        snprintf(rtStr, sizeof rtStr, "%d.5", tkRt / 2);
+      icon_draw("lt_star", mx, y + 6.0f, 18.0f, WHITE_A(235));
+      text_draw(rtStr, mx + 24.0f, y + 1.0f, 22, 600, WHITE_A(235), 0, 80.0f, ALIGN_LEFT);
+    }
+  }
   if (v->desc[0])
     text_draw_wrapped(v->desc, x, y + 44, CINE_DESC_W, 2, DESC_PX, 400, WHITE_A(210), 0, align, DESC_LH);
   gfx_opacity_pop();
@@ -3139,14 +3327,12 @@ static int board_key(Board *b, int k) {
     return 1;
   }
 #endif
-  if (spotOn(b) && lay0(b)) { /* the billboard: Play / More info; past them, the next or previous title */
+  if (spotOn(b) && lay0(b)) { /* CUSTOM_FORK: effortless 1-press billboard slide control + Play / More info */
     if (k == K_RIGHT) {
       if (b->billBtn == 0)
         b->billBtn = 1;
-      else {
-        b->billBtn = 0;
-        feat_go(b, 1);
-      }
+      else
+        feat_go(b, 1); /* keeps billBtn=1 so repeated RIGHT flips 1-to-1 through slides cleanly! */
       sound_focus();
       return 1;
     }
@@ -3154,7 +3340,17 @@ static int board_key(Board *b, int k) {
       if (b->billBtn == 1)
         b->billBtn = 0;
       else
-        feat_go(b, -1);
+        feat_go(b, -1); /* keeps billBtn=0 so repeated LEFT flips 1-to-1 through slides cleanly! */
+      sound_focus();
+      return 1;
+    }
+    if (k == K_CH_UP || k == K_FF || k == K_NEXT_EP) {
+      feat_go(b, 1);
+      sound_focus();
+      return 1;
+    }
+    if (k == K_CH_DOWN || k == K_REW || k == K_PREV_EP) {
+      feat_go(b, -1);
       sound_focus();
       return 1;
     }
@@ -3795,7 +3991,8 @@ static void board_tick(float dt) {
     tween_tick(&b->rowsA, dt);
     tween_tick(&b->spotA, dt);
     for (int i = 0; i < b->nfeat; i++) {
-      tween_to(&b->dotW[i], i == b->featIdx % b->nfeat ? 34 : 10, 0.45f, EASE_SNAP);
+      float onW = lay0(b) ? 52.0f : 34.0f, offW = lay0(b) ? 20.0f : 10.0f;
+      tween_to(&b->dotW[i], i == b->featIdx % b->nfeat ? onW : offW, 0.36f, EASE_SNAP);
       tween_tick(&b->dotW[i], dt);
     }
     /* the spotlight's colours only while it has the focus */
@@ -3808,13 +4005,16 @@ static void board_tick(float dt) {
       accent_scope(it->id, sb_poster_of(it, pu, sizeof pu), sb_logo_of(it, lu, sizeof lu));
       snprintf(b->scoped, sizeof b->scoped, "%s", it->id);
     }
+    /* CUSTOM_FORK: Safety-arm auto-rotation whenever resting on the billboard with >1 item */
+    if (sp && !topNav.active && b->nfeat > 1 && b->featAt <= 0)
+      feat_arm(b);
     if (b->featAt && app_now() >= b->featAt) {
       b->featAt = 0;
       if (sp && !topNav.active) {
         BgtState bs = bgt_state();
-        if (app_motion_reduced() || app_idle() < 3.5f ||
-            (lay0(b) && (pace_period() > 20 || bs == BGT_WAIT || bs == BGT_LOAD || bs == BGT_SHOW)))
-          feat_arm(b); /* (its preview plays to the end before the billboard turns) */
+        /* Pause ONLY when reduced motion is enabled, user interacted <2.2s ago, or an actual trailer is playing */
+        if (app_motion_reduced() || app_idle() < 2.2f || (lay0(b) && bs == BGT_SHOW))
+          feat_arm(b);
         else {
           if (lay0(b))
             b->billBtn = 0;
@@ -4492,16 +4692,34 @@ static void card_wide(Board *b, const Row *r, const Item *it, const CardPrep *cp
     crop_logo(it, cp, wx + left, cy, cw, ch, clampf(1 - 3 * ek, 0, 1));
   char tag[CARD_TAG];
   int hasEp = card_ep_tag(it, tag, sizeof tag);
+  float va = (focused && ek >= 0.999f) ? btr_card_alpha() : 0.0f;
+  float ba = 1.0f - va;
+  int tkRt = (r->wide && traktrows_available()) ? traktrows_effective_rating(it->id, !strcmp(it->type, "series"), NULL) : 0;
   if (hasEp)
-    card_ep_badge(tag, x, cy, cw, r->wide ? 0 : CARD_MARK,
+    card_ep_badge(tag, ox, cy, ow, r->wide ? (tkRt > 0 ? 84.0f : 0.0f) : CARD_MARK,
                   1); /* (Continue Watching as posters: the episode stays on the card as it opens) */
-  /* CUSTOM_FORK: Keep watched check & Trakt star badge visible on the focused mini-card,
+  /* CUSTOM_FORK: Keep watched check, Trakt star badge & CW progress bar visible on focused mini-card,
      smoothly fading them out as the inline trailer video begins playing */
-  if (!r->wide) {
-    float va = (focused && ek >= 0.999f) ? btr_card_alpha() : 0.0f;
-    float ba = 1.0f - va;
-    if (ba > 0.01f)
+  if (ba > 0.01f) {
+    if (!r->wide) {
       card_poster_badges(it, ox, cy, ow, hasEp, ba);
+    } else if (tkRt > 0) {
+      if (ba < 0.999f)
+        gfx_opacity_push(ba);
+      card_trakt_star_badge(ox, cy, ow, tkRt, 2);
+      if (ba < 0.999f)
+        gfx_opacity_pop();
+    }
+    if (it->cw && it->progress > 0.0f) {
+      float bw = ow - 28.0f, pw = bw * (it->progress > 1.0f ? 1.0f : it->progress);
+      if (ba < 0.999f)
+        gfx_opacity_push(ba);
+      gfx_rrect(ox + 14.0f, cy + ch - 19.0f, bw, 6.0f, 3.0f, WHITE_A(64));
+      if (pw >= 1.0f)
+        gfx_rrect(rtl ? ox + 14.0f + bw - pw : ox + 14.0f, cy + ch - 19.0f, pw, 6.0f, 3.0f, WHITE_A(238));
+      if (ba < 0.999f)
+        gfx_opacity_pop();
+    }
   }
 }
 static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {

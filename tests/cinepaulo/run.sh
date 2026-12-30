@@ -21,9 +21,9 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 data = json.loads((root / "catalogs/sagas.json").read_text(encoding="utf-8"))
-assert isinstance(data.get("version"), int) and data["version"] >= 460, "bad OTA version"
+assert isinstance(data.get("version"), int) and data["version"] >= 470, "bad OTA version"
 sagas = data.get("sagas", [])
-assert len(sagas) >= 56, f"expected >= 56 sagas, got {len(sagas)}"
+assert len(sagas) >= 71, f"expected >= 71 sagas, got {len(sagas)}"
 seen_saga_ids = set()
 total = 0
 for s in sagas:
@@ -31,7 +31,7 @@ for s in sagas:
     assert sid and sid not in seen_saga_ids, f"duplicate saga id {sid}"
     seen_saga_ids.add(sid)
     assert re.match(r"^tt\d+$", s["heroImdb"]), f"bad heroImdb in {sid}"
-    assert s["category"] in (1, 2, 3, 4), f"bad category in {sid}"
+    assert s["category"] in (1, 2, 3, 4, 5), f"bad category in {sid}"
     seen_imdb = set()
     for t in s["titles"]:
         assert re.match(r"^tt\d+$", t["imdb"]), f"bad imdb {t['imdb']} in {sid}"
@@ -42,7 +42,11 @@ for s in sagas:
         total += 1
 barbie = next(s for s in sagas if s["id"] == "barbie")
 assert len(barbie["titles"]) >= 48, f"expected >= 48 barbie titles, got {len(barbie['titles'])}"
-print(f"ok   catalogs/sagas.json v{data['version']}: {len(sagas)} sagas, {total} titles, barbie={len(barbie['titles'])}, 0 duplicates")
+flanagan = next(s for s in sagas if s["id"] == "flanagan")
+assert len(flanagan["titles"]) >= 10, f"expected >= 10 flanagan titles, got {len(flanagan['titles'])}"
+horror_n = sum(1 for s in sagas if s["category"] == 5)
+assert horror_n >= 19, f"expected >= 19 horror sagas, got {horror_n}"
+print(f"ok   catalogs/sagas.json v{data['version']}: {len(sagas)} sagas ({horror_n} horror), {total} titles, barbie={len(barbie['titles'])}, flanagan={len(flanagan['titles'])}, 0 duplicates")
 PY
 
 echo "== 3/4: i18n integrity =="
