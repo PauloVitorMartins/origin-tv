@@ -44,22 +44,48 @@ typedef struct {
   int firstEpisode;
 } TestHist;
 
-static int test_rebuild_display(const TestHist *raw, int rawN, int groupEps, TestHist *out, int maxOut, int *idx) {
+static int test_rebuild_display(const TestHist *raw, int rawN, int groupEps, int dedup, TestHist *out, int maxOut, int *idx) {
   int n = 0;
-  for (int i = 0; i < rawN && n < maxOut; i++) {
-    TestHist *dst = &out[n++];
-    *dst = raw[i];
-    dst->rawStart = i;
-    dst->groupCount = 1;
-    dst->firstSeason = dst->season;
-    dst->firstEpisode = dst->episode;
-    if (groupEps && !strcmp(dst->type, "series") && dst->season > 0 && dst->episode > 0 && dst->imdb[0]) {
-      while (i + 1 < rawN && !strcmp(raw[i + 1].type, "series") && raw[i + 1].season > 0 &&
-             !strcmp(raw[i + 1].imdb, dst->imdb)) {
-        i++;
-        dst->groupCount++;
-        dst->firstSeason = raw[i].season;
-        dst->firstEpisode = raw[i].episode;
+  if (dedup) {
+    for (int i = 0; i < rawN && n < maxOut; i++) {
+      int ex = -1;
+      for (int k = 0; k < n; k++) {
+        if (!strcmp(out[k].imdb, raw[i].imdb) && !strcmp(out[k].type, raw[i].type)) {
+          ex = k;
+          break;
+        }
+      }
+      if (ex >= 0) {
+        out[ex].groupCount++;
+        if (raw[i].season > 0 && raw[i].episode > 0) {
+          out[ex].firstSeason = raw[i].season;
+          out[ex].firstEpisode = raw[i].episode;
+        }
+        continue;
+      }
+      TestHist *dst = &out[n++];
+      *dst = raw[i];
+      dst->rawStart = i;
+      dst->groupCount = 1;
+      dst->firstSeason = dst->season;
+      dst->firstEpisode = dst->episode;
+    }
+  } else {
+    for (int i = 0; i < rawN && n < maxOut; i++) {
+      TestHist *dst = &out[n++];
+      *dst = raw[i];
+      dst->rawStart = i;
+      dst->groupCount = 1;
+      dst->firstSeason = dst->season;
+      dst->firstEpisode = dst->episode;
+      if (groupEps && !strcmp(dst->type, "series") && dst->season > 0 && dst->episode > 0 && dst->imdb[0]) {
+        while (i + 1 < rawN && !strcmp(raw[i + 1].type, "series") && raw[i + 1].season > 0 &&
+               !strcmp(raw[i + 1].imdb, dst->imdb)) {
+          i++;
+          dst->groupCount++;
+          dst->firstSeason = raw[i].season;
+          dst->firstEpisode = raw[i].episode;
+        }
       }
     }
   }
@@ -104,7 +130,7 @@ static void run_history_grouping_tests(void) {
   TestHist disp[16];
   int idx = 3; /* focused on the LAST card (Show B group at end of history) */
 
-  int n = test_rebuild_display(raw, rawN, 1, disp, 16, &idx);
+  int n = test_rebuild_display(raw, rawN, 1, 0, disp, 16, &idx);
   check("history group: 11 raw watches collapse into 4 cards (movie splits same series)", n == 4);
   check("history group: card 0 has 5 consecutive eps (S01E01..S01E05)",
         disp[0].groupCount == 5 && disp[0].episode == 5 && disp[0].firstEpisode == 1 && disp[0].rawStart == 0);
@@ -115,10 +141,26 @@ static void run_history_grouping_tests(void) {
         disp[3].groupCount == 3 && disp[3].season == 2 && disp[3].episode == 3 && disp[3].firstEpisode == 1);
   check("history group: focus stays at index 3", idx == 3);
 
+  /* Dedup mode ("Remove duplicates", mutually exclusive with Group episodes):
+     Collapses ALL watches of Show A (even across interrupting movie!) into 1 latest card AND deduplicates repeated movies! */
+  TestHist rawDup[16];
+  memcpy(rawDup, raw, (size_t)rawN * sizeof *raw);
+  rawDup[rawN] = (TestHist){ 190, "tt2000002", "movie", 0, 0, 1, 0, 0, 0 }; /* older rewatch of Movie M1 */
+  int ddIdx = 0;
+  int nDd = test_rebuild_display(rawDup, rawN + 1, 0, 1, disp, 16, &ddIdx);
+  check("history dedup: 12 watches (Show A split + Movie M1 twice + Show B) collapse into 3 unique latest cards",
+        nDd == 3);
+  check("history dedup: Show A merges all 7 non-consecutive episodes at latest watch (S01E05, histId 105)",
+        disp[0].histId == 105 && disp[0].episode == 5 && disp[0].groupCount == 7);
+  check("history dedup: Movie M1 keeps only latest watch (histId 200, groupCount 2)",
+        disp[1].histId == 200 && disp[1].groupCount == 2);
+  check("history dedup: Show B keeps latest watch (S02E03, groupCount 3)",
+        disp[2].histId == 303 && disp[2].episode == 3 && disp[2].groupCount == 3);
+
   /* Partial removal from grouped card 3 (delete only S02E02 and S02E01, leaving S02E03) */
   unsigned long long partial[2] = { 302, 301 };
   rawN = test_remove_ids(raw, rawN, partial, 2);
-  n = test_rebuild_display(raw, rawN, 1, disp, 16, &idx);
+  n = test_rebuild_display(raw, rawN, 1, 0, disp, 16, &idx);
   check("history partial group delete: rawN drops 11 -> 9", rawN == 9);
   check("history partial group delete: card 3 stays at index 3 with 1 remaining episode (S02E03)",
         n == 4 && idx == 3 && disp[3].groupCount == 1 && disp[3].histId == 303);
@@ -126,13 +168,13 @@ static void run_history_grouping_tests(void) {
   /* Delete the last card at the end of history: focus clamps to 2 (NEVER jumps to 0!) */
   unsigned long long lastId[1] = { 303 };
   rawN = test_remove_ids(raw, rawN, lastId, 1);
-  n = test_rebuild_display(raw, rawN, 1, disp, 16, &idx);
+  n = test_rebuild_display(raw, rawN, 1, 0, disp, 16, &idx);
   check("history delete at end: focus clamps to previous card (2), NEVER jumps to 0", n == 3 && idx == 2);
 
   /* Batch delete entire group of 2 at card 2: focus clamps to 1 (movie), card 0 untouched */
   unsigned long long grp2[2] = { 99, 98 };
   rawN = test_remove_ids(raw, rawN, grp2, 2);
-  n = test_rebuild_display(raw, rawN, 1, disp, 16, &idx);
+  n = test_rebuild_display(raw, rawN, 1, 0, disp, 16, &idx);
   check("history batch group delete: deletes all 2 eps in streak, clamps focus to 1, preserves card 0 (5 eps)",
         n == 2 && idx == 1 && disp[0].groupCount == 5);
 }

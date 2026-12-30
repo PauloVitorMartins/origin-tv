@@ -490,5 +490,19 @@
   "Classic Android TV & Projectivy launcher row (synced with Trakt; Google TV restricts non-Play Store apps)": "Linha do launcher no Android TV clássico e Projectivy (sincronizada com o Trakt; Google TV restringe apps fora da Play Store)",
   "Next rec": "Próxima",
   "Already in sync": "Já sincronizada",
-  "Subtitles are already in sync": "A legenda já está sincronizada"
+  "Subtitles are already in sync": "A legenda já está sincronizada",
+  "Remove duplicates": "Remover repetidos",
+  "Showing only the latest watch per title": "Exibindo apenas a última exibição de cada título",
+  "Showing full watch history": "Exibindo histórico completo",
+  "episodes watched": "episódios assistidos",
+  "watches": "exibições",
+  "Remove all {n} watches from history": "Remover todas as {n} exibições do histórico",
+  "Choose watches to remove…": "Escolher exibições para remover…",
+  "Unread messages": "Mensagens não lidas",
+  "All caught up — no unread messages!": "Tudo em dia — nenhuma mensagem não lida!",
+  "Read msg": "Lida",
+  "New msg": "Nova",
+  "Browsing marks messages as read & clears them  ·  OK replies": "Passar pelas mensagens marca como lida e limpa da lista  ·  OK responde",
+  "1 unread": "1 não lida",
+  "{n} unread": "{n} não lidas"
 }

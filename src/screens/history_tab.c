@@ -8,6 +8,7 @@
    - Strict "Sync with Trakt history" button that clears any local watched ghost not on Trakt */
 #include "screens/history_tab.h"
 #include "core/app.h"
+#include "core/cloudsync.h" /* CUSTOM_FORK: sync histGroupEps/histDedup edits */
 #include "core/hit.h"
 #include "core/i18n.h"
 #include "core/json.h"
@@ -60,7 +61,8 @@ typedef struct {
   int year;
   int season;
   int episode;
-  int groupCount; /* 1 = single watch; >1 = consecutive same-series watches collapsed to latest episode */
+  int groupCount; /* 1 = single watch; >1 = consecutive streak OR deduplicated title occurrences */
+  int isDedup;    /* 1 = card built under Remove duplicates mode (non-contiguous raw entries sharing imdb+type) */
   int rawStart;   /* index into H.raw[] where this card (or grouped streak) begins */
   int firstSeason;  /* oldest/earliest episode in grouped streak (for range display S01E01 – S01E05) */
   int firstEpisode;
@@ -69,9 +71,10 @@ typedef struct {
 static struct {
   int filter;    /* 0=All, 1=Movies, 2=Shows */
   int editMode;  /* 1 = Edit History active */
-  int groupEps;  /* 1 = collapse strictly consecutive same-series episodes into 1 card (latest episode) */
+  int groupEps;  /* 1 = collapse strictly consecutive same-series episodes into 1 card (mutually exclusive w/ dedup) */
+  int dedup;     /* 1 = remove duplicates: keep only the latest watch per series/movie (mutually exclusive w/ groupEps) */
   int zone;      /* 0 = control bar, 1 = Continue Watching carousel, 2 = full History grid */
-  int barIdx;    /* 0=All, 1=Movies, 2=Shows, 3=Group episodes, 4=Sync Trakt, 5=Edit toggle, 6=Refresh */
+  int barIdx;    /* 0=All, 1=Movies, 2=Shows, 3=Group episodes, 4=Remove duplicates, 5=Sync Trakt, 6=Edit, 7=Refresh */
 
   /* Continue Watching carousel (Trakt Master / local fallback) */
   ItemList cw;
@@ -204,27 +207,60 @@ static HistCard *push_display_card(void) {
 }
 
 /* Rebuild H.items from H.raw:
-   - When H.groupEps == 0: 1:1 raw list (each episode individually with Series + Episode ratings)
-   - When H.groupEps == 1: collapses strictly consecutive entries of the SAME series (uninterrupted by a
-     movie or another series) into 1 card keeping ONLY the latest/last watched episode in that streak */
+   - Raw mode (both OFF): 1:1 raw list (each episode / movie watch individually)
+   - H.groupEps == 1: collapses strictly consecutive entries of the SAME series into 1 card (latest episode)
+   - H.dedup == 1: keeps ONLY the latest/most recent exhibition of every series (all episodes collapsed) AND every movie! */
 static void rebuild_display_list(void) {
   H.n = 0;
-  for (int i = 0; i < H.rawN; i++) {
-    HistCard *dst = push_display_card();
-    if (!dst)
-      break;
-    *dst = H.raw[i];
-    dst->rawStart = i;
-    dst->groupCount = 1;
-    dst->firstSeason = dst->season;
-    dst->firstEpisode = dst->episode;
-    if (H.groupEps && !strcmp(dst->type, "series") && dst->season > 0 && dst->episode > 0 && dst->imdb[0]) {
-      while (i + 1 < H.rawN && !strcmp(H.raw[i + 1].type, "series") && H.raw[i + 1].season > 0 &&
-             !strcmp(H.raw[i + 1].imdb, dst->imdb)) {
-        i++;
-        dst->groupCount++;
-        dst->firstSeason = H.raw[i].season;
-        dst->firstEpisode = H.raw[i].episode;
+  if (H.dedup) {
+    for (int i = 0; i < H.rawN; i++) {
+      const HistCard *src = &H.raw[i];
+      int existing = -1;
+      if (src->imdb[0]) {
+        for (int k = 0; k < H.n; k++) {
+          if (!strcmp(H.items[k].imdb, src->imdb) && !strcmp(H.items[k].type, src->type)) {
+            existing = k;
+            break;
+          }
+        }
+      }
+      if (existing >= 0) {
+        H.items[existing].groupCount++;
+        if (src->season > 0 && src->episode > 0) {
+          H.items[existing].firstSeason = src->season;
+          H.items[existing].firstEpisode = src->episode;
+        }
+        continue;
+      }
+      HistCard *dst = push_display_card();
+      if (!dst)
+        break;
+      *dst = *src;
+      dst->rawStart = i;
+      dst->groupCount = 1;
+      dst->isDedup = 1;
+      dst->firstSeason = dst->season;
+      dst->firstEpisode = dst->episode;
+    }
+  } else {
+    for (int i = 0; i < H.rawN; i++) {
+      HistCard *dst = push_display_card();
+      if (!dst)
+        break;
+      *dst = H.raw[i];
+      dst->rawStart = i;
+      dst->groupCount = 1;
+      dst->isDedup = 0;
+      dst->firstSeason = dst->season;
+      dst->firstEpisode = dst->episode;
+      if (H.groupEps && !strcmp(dst->type, "series") && dst->season > 0 && dst->episode > 0 && dst->imdb[0]) {
+        while (i + 1 < H.rawN && !strcmp(H.raw[i + 1].type, "series") && H.raw[i + 1].season > 0 &&
+               !strcmp(H.raw[i + 1].imdb, dst->imdb)) {
+          i++;
+          dst->groupCount++;
+          dst->firstSeason = H.raw[i].season;
+          dst->firstEpisode = H.raw[i].episode;
+        }
       }
     }
   }
@@ -764,13 +800,21 @@ static void open_edit_sheet(int fromCw, int idx) {
   memset(H.pickSel, 0, sizeof H.pickSel);
   if (!fromCw && H.items[idx].groupCount > 1) {
     const HistCard *c = &H.items[idx];
-    int start = c->rawStart;
-    int end = start + c->groupCount;
-    if (start >= 0 && start < H.rawN) {
-      if (end > H.rawN)
-        end = H.rawN;
-      for (int p = start; p < end && H.pickN < HIST_PICK_MAX; p++)
-        H.pickItems[H.pickN++] = H.raw[p];
+    if (c->isDedup && c->imdb[0]) {
+      /* Deduplicated card: collect ALL occurrences of this title across H.raw[] */
+      for (int p = 0; p < H.rawN && H.pickN < HIST_PICK_MAX; p++) {
+        if (!strcmp(H.raw[p].imdb, c->imdb) && !strcmp(H.raw[p].type, c->type))
+          H.pickItems[H.pickN++] = H.raw[p];
+      }
+    } else {
+      int start = c->rawStart;
+      int end = start + c->groupCount;
+      if (start >= 0 && start < H.rawN) {
+        if (end > H.rawN)
+          end = H.rawN;
+        for (int p = start; p < end && H.pickN < HIST_PICK_MAX; p++)
+          H.pickItems[H.pickN++] = H.raw[p];
+      }
     }
     if (H.pickN > 1)
       H.sheetGrouped = 1;
@@ -782,7 +826,8 @@ static void enter(const void *params) {
   (void)params;
   H.sheetOpen = 0;
   H.sheetView = 0;
-  H.groupEps = !strcmp(store_get("histGroupEps", "false"), "true");
+  H.dedup = !strcmp(store_get("histDedup", "false"), "true");
+  H.groupEps = H.dedup ? 0 : !strcmp(store_get("histGroupEps", "false"), "true");
   unsigned tv = traktrows_watched_version();
   if (H.rawN == 0 || H.seenTraktVer != tv || H.usingTrakt != traktrows_available()) {
     H.editMode = 0;
@@ -932,7 +977,7 @@ static int key(int k) {
       sound_focus();
       return 1;
     }
-    if (k == K_RIGHT && H.barIdx < 6) {
+    if (k == K_RIGHT && H.barIdx < 7) {
       H.barIdx++;
       sound_focus();
       return 1;
@@ -950,16 +995,35 @@ static int key(int k) {
         sound_play(SND_TOGGLE);
       } else if (H.barIdx == 3) {
         H.groupEps = !H.groupEps;
+        if (H.groupEps && H.dedup) {
+          H.dedup = 0;
+          store_set("histDedup", "false");
+        }
         store_set("histGroupEps", H.groupEps ? "true" : "false");
+        store_flush();
+        cloudsync_mark_pref_dirty();
         rebuild_display_list();
         ensure_visible(0);
         sound_play(SND_TOGGLE);
         toast(H.groupEps ? T("Grouping consecutive episodes") : T("Showing every episode individually"), 2400, NULL);
       } else if (H.barIdx == 4) {
+        H.dedup = !H.dedup;
+        if (H.dedup && H.groupEps) {
+          H.groupEps = 0;
+          store_set("histGroupEps", "false");
+        }
+        store_set("histDedup", H.dedup ? "true" : "false");
+        store_flush();
+        cloudsync_mark_pref_dirty();
+        rebuild_display_list();
+        ensure_visible(0);
+        sound_play(SND_TOGGLE);
+        toast(H.dedup ? T("Showing only the latest watch per title") : T("Showing full watch history"), 2400, NULL);
+      } else if (H.barIdx == 5) {
         sound_play(SND_TOGGLE);
         traktrows_sync_and_reconcile_now();
         load_page(1);
-      } else if (H.barIdx == 5) {
+      } else if (H.barIdx == 6) {
         H.editMode = !H.editMode;
         sound_play(SND_TOGGLE);
         toast(H.editMode ? T("Edit mode on — press OK on any title to remove or reset")
@@ -971,7 +1035,7 @@ static int key(int k) {
           else if (H.n > 0)
             H.zone = 2;
         }
-      } else if (H.barIdx == 6) {
+      } else if (H.barIdx == 7) {
         sound_play(SND_TOGGLE);
         load_page(1);
       }
@@ -1156,7 +1220,7 @@ static void tick(float dt) {
   if (H.usingTrakt && H.hasMore && !H.loading && H.rawN > 0 && H.rawN < HIST_MAX_ITEMS) {
     int totalRows = (H.n + HIST_COLS - 1) / HIST_COLS;
     int nearEnd = (H.zone == 2 && (H.idx / HIST_COLS) >= totalRows - 2);
-    int underfilled = (H.groupEps && H.n < HIST_COLS * 2);
+    int underfilled = ((H.groupEps || H.dedup) && H.n < HIST_COLS * 2);
     if ((nearEnd || underfilled) && SDL_GetTicks() - H.lastPageMs >= HIST_COOLDOWN_MS)
       load_page(H.page + 1);
   }
@@ -1364,10 +1428,14 @@ static void draw(void) {
       char rng[40];
       fmt_group_range(fc, rng, sizeof rng);
       snprintf(meta, sizeof meta, "%s   \xc2\xb7   %d %s   \xc2\xb7   %s %s", rng, fc->groupCount,
-               T("consecutive episodes"), T("Watched on"), fc->dateNice[0] ? fc->dateNice : "-");
+               fc->isDedup ? T("episodes watched") : T("consecutive episodes"), T("Watched on"),
+               fc->dateNice[0] ? fc->dateNice : "-");
     } else if (fc->season > 0 && fc->episode > 0)
       snprintf(meta, sizeof meta, "S%02dE%02d%s%s   \xc2\xb7   %s %s", fc->season, fc->episode,
                fc->epTitle[0] ? " · " : "", fc->epTitle, T("Watched on"), fc->dateNice[0] ? fc->dateNice : "-");
+    else if (fc->groupCount > 1 && fc->isDedup)
+      snprintf(meta, sizeof meta, "%d %s   \xc2\xb7   %s %s", fc->groupCount, T("watches"), T("Watched on"),
+               fc->dateNice[0] ? fc->dateNice : "-");
     else if (fc->year > 0)
       snprintf(meta, sizeof meta, "%d   \xc2\xb7   %s   \xc2\xb7   %s %s", fc->year,
                T(!strcmp(fc->type, "series") ? "Series" : "Movie"), T("Watched on"),
@@ -1461,47 +1529,64 @@ static void draw(void) {
   }
 
   const char *refLbl = T("Refresh");
-  float refW = text_width(refLbl, 17, 600, 0) + 34.0f;
+  float refW = text_width(refLbl, 16, 600, 0) + 30.0f;
   float refX = SB_W - padX - refW;
-  int refF = bFoc && H.barIdx == 6;
+  int refF = bFoc && H.barIdx == 7;
   if (refF)
     gfx_rrect(refX, barY, refW, barH, barH * 0.5f, WHITE_A(248));
   else
     lglass_shell(refX, barY, refW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
-  text_draw(refLbl, refX + refW * 0.5f, barY + (barH - text_line_height(17)) * 0.5f, 17, 600,
-            refF ? RGB(10, 11, 16) : WHITE_A(225), 0, refW - 14.0f, ALIGN_CENTER);
-  hit_add(refX, barY, refW, barH, h_bar_foc, h_bar_act, 6, 0);
+  text_draw(refLbl, refX + refW * 0.5f, barY + (barH - text_line_height(16)) * 0.5f, 16, 600,
+            refF ? RGB(10, 11, 16) : WHITE_A(225), 0, refW - 12.0f, ALIGN_CENTER);
+  hit_add(refX, barY, refW, barH, h_bar_foc, h_bar_act, 7, 0);
 
   const char *edLbl = H.editMode ? T("Done editing") : T("Edit history");
-  float edW = text_width(edLbl, 17, 600, 0) + 36.0f;
-  float edX = refX - 10.0f - edW;
-  int edF = bFoc && H.barIdx == 5;
+  float edW = text_width(edLbl, 16, 600, 0) + 30.0f;
+  float edX = refX - 8.0f - edW;
+  int edF = bFoc && H.barIdx == 6;
   if (edF)
     gfx_rrect(edX, barY, edW, barH, barH * 0.5f, WHITE_A(248));
   else if (H.editMode)
     gfx_rrect(edX, barY, edW, barH, barH * 0.5f, RGBA(210, 58, 58, 220));
   else
     lglass_shell(edX, barY, edW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
-  text_draw(edLbl, edX + edW * 0.5f, barY + (barH - text_line_height(17)) * 0.5f, 17, 600,
-            edF ? RGB(10, 11, 16) : WHITE_A(242), 0, edW - 14.0f, ALIGN_CENTER);
-  hit_add(edX, barY, edW, barH, h_bar_foc, h_bar_act, 5, 0);
+  text_draw(edLbl, edX + edW * 0.5f, barY + (barH - text_line_height(16)) * 0.5f, 16, 600,
+            edF ? RGB(10, 11, 16) : WHITE_A(242), 0, edW - 12.0f, ALIGN_CENTER);
+  hit_add(edX, barY, edW, barH, h_bar_foc, h_bar_act, 6, 0);
 
   const char *syLbl = T("Sync Trakt");
-  float syW = text_width(syLbl, 17, 600, 0) + 36.0f;
-  float syX = edX - 10.0f - syW;
-  int syF = bFoc && H.barIdx == 4;
+  float syW = text_width(syLbl, 16, 600, 0) + 30.0f;
+  float syX = edX - 8.0f - syW;
+  int syF = bFoc && H.barIdx == 5;
   if (syF)
     gfx_rrect(syX, barY, syW, barH, barH * 0.5f, WHITE_A(248));
   else
     lglass_shell(syX, barY, syW, barH, barH * 0.5f, RGBA(22, 42, 74, 175), 0.92f);
-  text_draw(syLbl, syX + syW * 0.5f, barY + (barH - text_line_height(17)) * 0.5f, 17, 600,
-            syF ? RGB(10, 11, 16) : RGB(192, 222, 255), 0, syW - 14.0f, ALIGN_CENTER);
-  hit_add(syX, barY, syW, barH, h_bar_foc, h_bar_act, 4, 0);
+  text_draw(syLbl, syX + syW * 0.5f, barY + (barH - text_line_height(16)) * 0.5f, 16, 600,
+            syF ? RGB(10, 11, 16) : RGB(192, 222, 255), 0, syW - 12.0f, ALIGN_CENTER);
+  hit_add(syX, barY, syW, barH, h_bar_foc, h_bar_act, 5, 0);
+
+  char ddLbl[64];
+  snprintf(ddLbl, sizeof ddLbl, "%s%s", H.dedup ? "\xe2\x9c\x93  " : "", T("Remove duplicates"));
+  float ddW = text_width(ddLbl, 16, 600, 0) + 32.0f;
+  float ddX = syX - 8.0f - ddW;
+  int ddF = bFoc && H.barIdx == 4;
+  if (ddF)
+    gfx_rrect(ddX, barY, ddW, barH, barH * 0.5f, WHITE_A(248));
+  else if (H.dedup)
+    lglass_shell(ddX, barY, ddW, barH, barH * 0.5f, RGBA(38, 92, 68, 200), 0.95f);
+  else
+    lglass_shell(ddX, barY, ddW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
+  if (!ddF && H.dedup)
+    gfx_ring(ddX, barY, ddW, barH, barH * 0.5f, 1.2f, RGBA(120, 235, 176, 150));
+  text_draw(ddLbl, ddX + ddW * 0.5f, barY + (barH - text_line_height(16)) * 0.5f, 16, 600,
+            ddF ? RGB(10, 11, 16) : H.dedup ? RGB(186, 250, 214) : WHITE_A(228), 0, ddW - 12.0f, ALIGN_CENTER);
+  hit_add(ddX, barY, ddW, barH, h_bar_foc, h_bar_act, 4, 0);
 
   char gpLbl[64];
   snprintf(gpLbl, sizeof gpLbl, "%s%s", H.groupEps ? "\xe2\x9c\x93  " : "", T("Group episodes"));
-  float gpW = text_width(gpLbl, 17, 600, 0) + 38.0f;
-  float gpX = syX - 10.0f - gpW;
+  float gpW = text_width(gpLbl, 16, 600, 0) + 32.0f;
+  float gpX = ddX - 8.0f - gpW;
   int gpF = bFoc && H.barIdx == 3;
   if (gpF)
     gfx_rrect(gpX, barY, gpW, barH, barH * 0.5f, WHITE_A(248));
@@ -1511,8 +1596,8 @@ static void draw(void) {
     lglass_shell(gpX, barY, gpW, barH, barH * 0.5f, RGBA(14, 15, 22, 165), 0.90f);
   if (!gpF && H.groupEps)
     gfx_ring(gpX, barY, gpW, barH, barH * 0.5f, 1.2f, RGBA(120, 235, 176, 150));
-  text_draw(gpLbl, gpX + gpW * 0.5f, barY + (barH - text_line_height(17)) * 0.5f, 17, 600,
-            gpF ? RGB(10, 11, 16) : H.groupEps ? RGB(186, 250, 214) : WHITE_A(228), 0, gpW - 14.0f, ALIGN_CENTER);
+  text_draw(gpLbl, gpX + gpW * 0.5f, barY + (barH - text_line_height(16)) * 0.5f, 16, 600,
+            gpF ? RGB(10, 11, 16) : H.groupEps ? RGB(186, 250, 214) : WHITE_A(228), 0, gpW - 12.0f, ALIGN_CENTER);
   hit_add(gpX, barY, gpW, barH, h_bar_foc, h_bar_act, 3, 0);
 
   /* Hairline divider */
@@ -1773,9 +1858,12 @@ static void draw(void) {
           gfx_ring(cbx, cby, 26.0f, 26.0f, 13.0f, 1.6f, foc ? RGBA(16, 18, 26, 155) : WHITE_A(115));
         }
 
-        /* SxxExx badge */
+        /* SxxExx badge (or watch play #N for deduplicated movies) */
         char epCode[20];
-        snprintf(epCode, sizeof epCode, "S%02dE%02d", ep->season, ep->episode);
+        if (ep->season > 0 && ep->episode > 0)
+          snprintf(epCode, sizeof epCode, "S%02dE%02d", ep->season, ep->episode);
+        else
+          snprintf(epCode, sizeof epCode, "#%d", idx + 1);
         float bx = cbx + 40.0f;
         gfx_rrect(bx, rowY + (rowH - 30.0f) * 0.5f, 88.0f, 30.0f, 10.0f,
                   foc ? RGBA(14, 16, 24, 24) : WHITE_A(22));
@@ -1859,11 +1947,18 @@ static void draw(void) {
       if (H.sheetGrouped && H.pickN > 1) {
         char rng[40], nStr[16];
         fmt_group_range(sc, rng, sizeof rng);
-        snprintf(sSub, sizeof sSub, "%s  \xc2\xb7  %d %s", rng, H.pickN, T("consecutive episodes"));
         snprintf(nStr, sizeof nStr, "%d", H.pickN);
-        snprintf(opt0Buf, sizeof opt0Buf, "%s", T1("Remove all {n} episodes in this group", "n", nStr));
+        if (sc->isDedup && !(sc->season > 0 && sc->episode > 0)) {
+          snprintf(sSub, sizeof sSub, "%d %s", H.pickN, T("watches"));
+          snprintf(opt0Buf, sizeof opt0Buf, "%s", T1("Remove all {n} watches from history", "n", nStr));
+          opts[1] = T("Choose watches to remove\xe2\x80\xa6");
+        } else {
+          snprintf(sSub, sizeof sSub, "%s  \xc2\xb7  %d %s", rng, H.pickN,
+                   sc->isDedup ? T("episodes watched") : T("consecutive episodes"));
+          snprintf(opt0Buf, sizeof opt0Buf, "%s", T1("Remove all {n} episodes in this group", "n", nStr));
+          opts[1] = T("Choose episodes from group\xe2\x80\xa6");
+        }
         opts[0] = opt0Buf;
-        opts[1] = T("Choose episodes from group\xe2\x80\xa6");
         opts[2] = T("Mark as never watched (clear progress & Continue Watching)");
         opts[3] = T("Open title details");
         opts[4] = T("Cancel");

@@ -2937,6 +2937,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
 
       let unreadMsgCount = 0;
       let msgBoxVersion = 0;
+      let newestMsgId = "";
       let latestUnreadMsg: Record<string, unknown> | null = null;
       const boxRaw = inboxMap.get(`msg_box:${pid}`) ?? null;
       if (boxRaw) {
@@ -2944,6 +2945,9 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           const parsed = JSON.parse(boxRaw) as { version?: number; items?: Array<Record<string, unknown>> };
           msgBoxVersion = parsed.version || 0;
           if (Array.isArray(parsed.items)) {
+            if (parsed.items.length > 0 && parsed.items[0]?.id) {
+              newestMsgId = String(parsed.items[0].id);
+            }
             for (const m of parsed.items) {
               if (!m.read) {
                 unreadMsgCount++;
@@ -2964,6 +2968,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         recsVersion,
         latestRec,
         message: latestUnreadMsg,
+        newestMsgId,
         unreadMsgCount,
         msgBoxVersion,
         activities,
@@ -3040,7 +3045,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           // ignore
         }
       }
-      await storeDelete(env, `msg_inbox:${pid}`);
+      await storeDel(env, `msg_inbox:${pid}`);
       return jsonResponse({ ok: true });
     }
 
@@ -3086,6 +3091,10 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     if (recsSeenMatch && request.method === "POST") {
       if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
       const pid = Number(recsSeenMatch[1]);
+      const body = (await request.json().catch(() => ({}))) as { ids?: unknown };
+      const idSet = Array.isArray(body?.ids) && body.ids.length > 0
+        ? new Set(body.ids.map((x) => String(x)))
+        : null;
       const raw = await storeGet(env, `recs_inbox:${pid}`);
       if (raw) {
         try {
@@ -3093,7 +3102,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           if (Array.isArray(p.items)) {
             let changed = false;
             for (const it of p.items) {
-              if (!it.seen) {
+              if (!it.seen && (!idSet || (it.id && idSet.has(String(it.id))))) {
                 it.seen = true;
                 changed = true;
               }
@@ -3131,7 +3140,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     const dismissInvMatch = path.match(/^\/api\/profile\/([1-6])\/invite\/dismiss$/);
     if (dismissInvMatch && request.method === "POST") {
       if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
-      await storeDelete(env, `wp_invite:${dismissInvMatch[1]}`);
+      await storeDel(env, `wp_invite:${dismissInvMatch[1]}`);
       return jsonResponse({ ok: true });
     }
 
@@ -3250,7 +3259,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         room.members.push({ profileId: pid, deviceId, name, avatar, isHost: deviceId === room.hostDeviceId, lastSeenMs: nowMs });
       }
       await storePut(env, `wp_room:${code}`, JSON.stringify(room), 14400);
-      await storeDelete(env, `wp_invite:${pid}`);
+      await storeDel(env, `wp_invite:${pid}`);
       return jsonResponse({ ok: true, room, serverNowMs: nowMs });
     }
 

@@ -1337,6 +1337,12 @@ static void caret_draw(float x, float cy, uint32_t c) {
   uint32_t cc[4] = { c, c, c, c };
   gfx_quad_pts(px, py, cc);
 } /* a small down caret beside the picture */
+static void h_unread_pill(int a, int b) {
+  (void)a;
+  (void)b;
+  if (!profiles_is_open() && !trakt_gate_is_open() && !player_open())
+    party_ui_show_msg_hub();
+}
 void topnav_draw(void) {
   if (liveVis != comesGoes() || topNav.noticeW != update_pill_w())
     topNav.laidOut = 0; /* Live TV's or Videos' addon came or went, or the update notice */
@@ -1469,6 +1475,10 @@ void topnav_draw(void) {
         gfx_offset_push(nx, ny);
 #endif
       text_draw(chipLabel(i), x + w / 2, BAR_Y - text_line_height(tabPx) / 2.0f, tabPx, 500, col, 0, 0, ALIGN_CENTER);
+      if (i == NAV_RECS && partyapp_unseen_recs() > 0) {
+        float dx = x + w - 12.0f, dy = BAR_Y - BAR_H * 0.5f + 12.0f;
+        gfx_circle(dx, dy, 4.5f, RGB(96, 185, 255));
+      }
 #if !SB_PRECISE_POINTER_NAV
       if (f)
         gfx_offset_pop();
@@ -1527,6 +1537,28 @@ void topnav_draw(void) {
     app_fs_button(rtl ? 22 + 60 : SB_W - 22, BAR_Y);
   if (lift < 0)
     gfx_offset_pop();
+  /* CUSTOM_FORK: Persistent Apple-style frosted-ruby unread messages indicator pill.
+     Stays clearly visible right beneath the profile avatar (or pinned top-left when scrolled down)
+     until every unread message has been viewed or cleared — never shown on Profile Picker or Player! */
+  {
+    int unreadM = partyapp_unread_msgs();
+    if (unreadM > 0 && !profiles_is_open() && !trakt_gate_is_open() && !profpanel_is_open() && !player_open() &&
+        !app_overlay && SCR != SCR_LOGIN) {
+      char nb[12], txt[64];
+      snprintf(nb, sizeof nb, "%d", unreadM);
+      snprintf(txt, sizeof txt, "\xe2\x99\xa5  %s", unreadM == 1 ? T("1 unread") : T1("{n} unread", "n", nb));
+      float pw = text_width(txt, 14, 700, 0.2f) + 26.0f, ph = 28.0f;
+      float ux = rtl ? (SB_W - PIC_X - pw) : PIC_X;
+      float uy = (lift < -18.0f) ? 20.0f : (BAR_Y + PIC_D * 0.5f + 10.0f);
+      float pulse = 0.78f + 0.22f * sinf((float)NOW * 3.6f);
+      gfx_shadow(ux, uy + 4.0f, pw, ph, ph * 0.5f, 16.0f, RGBA(180, 24, 62, (int)(110.0f * pulse)));
+      gfx_rrect(ux, uy, pw, ph, ph * 0.5f, RGBA(32, 12, 20, 236));
+      gfx_ring(ux, uy, pw, ph, ph * 0.5f, 1.3f, RGBA(251, 113, 133, (int)(225.0f * pulse)));
+      text_draw(txt, ux + pw * 0.5f, uy + (ph - text_line_height(14)) * 0.5f, 14, 700, RGB(255, 214, 224), 0.2f,
+                pw - 10.0f, ALIGN_CENTER);
+      hit_act(ux, uy, pw, ph, h_unread_pill, 0, 0);
+    }
+  }
   if (rv < 1)
     gfx_opacity_pop();
 }

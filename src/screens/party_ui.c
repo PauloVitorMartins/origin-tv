@@ -12,6 +12,8 @@
 #include "core/net.h"
 #include "core/stprof.h"
 #include "screens/detail.h"
+#include "screens/profiles.h"
+#include "screens/trakt_gate.h"
 #include "platform/plat.h"
 #include "ui/gfx.h"
 #include "ui/glass.h"
@@ -83,6 +85,7 @@ static struct {
 
   /* PU_REC_ALERT & PU_REC_LIST */
   FamilyRec recAlerts[24];
+  unsigned char recViewed[24];
   int recAlertN;
   int recAlertIdx;
   int recUnseenCount;
@@ -95,8 +98,9 @@ static struct {
   int msgUnreadTotal;
   float msgTimer;
 
-  /* PU_MSG_HUB (Received messages inbox) */
+  /* PU_MSG_HUB (Unread received messages inbox — auto-clears messages as you view/pass over them!) */
   FamilyMessage hubMsgs[24];
+  unsigned char hubViewed[24];
   int hubN;
   int hubLoading;
   int hubZone; /* 0 = top action pills (New message / Clear), 1 = message rows */
@@ -301,13 +305,27 @@ static void h_recalert_act(int i, int b) {
   U.idx = i;
   int hasNext = U.recAlertN > 1;
   if (i == 0) {
-    partyapp_mark_recs_seen();
+    /* Mark ONLY the recommendations actually viewed so skipped unseen recs stay tracked cleanly */
+    const char *vids[24];
+    int nv = 0, allViewed = 1;
+    for (int k = 0; k < U.recAlertN; k++) {
+      if (U.recViewed[k] && U.recAlerts[k].id[0])
+        vids[nv++] = U.recAlerts[k].id;
+      else if (!U.recAlerts[k].seen)
+        allViewed = 0;
+    }
+    if (allViewed || nv == 0)
+      partyapp_mark_recs_seen();
+    else
+      partyapp_mark_recs_seen_ids(vids, nv);
     close_ui();
     sound_play(SND_TOGGLE);
     return;
   }
   if (hasNext && i == 1) {
     U.recAlertIdx = (U.recAlertIdx + 1) % U.recAlertN;
+    if (U.recAlertIdx >= 0 && U.recAlertIdx < 24)
+      U.recViewed[U.recAlertIdx] = 1;
     U.fxClock = 0.0f;
     sound_focus();
     return;
@@ -354,6 +372,55 @@ static void h_msgpop_act(int i, int b) {
   }
 }
 
+static void hub_mark_viewed(int idx) {
+  if (idx < 0 || idx >= U.hubN)
+    return;
+  if (!U.hubViewed[idx]) {
+    U.hubViewed[idx] = 1;
+    U.hubMsgs[idx].read = 1;
+    partyapp_mark_msg_read(U.hubMsgs[idx].id, 0);
+  }
+}
+
+/* Remove messages already viewed as the user moves past them (keeping the newly focused row readable) */
+static int hub_prune_viewed_except(int keepIdx) {
+  int out = 0, newKeep = -1;
+  for (int i = 0; i < U.hubN; i++) {
+    if (i != keepIdx && U.hubViewed[i])
+      continue;
+    if (i == keepIdx)
+      newKeep = out;
+    if (out != i) {
+      U.hubMsgs[out] = U.hubMsgs[i];
+      U.hubViewed[out] = U.hubViewed[i];
+    }
+    out++;
+  }
+  U.hubN = out;
+  if (U.hubN == 0) {
+    U.hubIdx = 0;
+    U.hubScroll = 0;
+    U.hubZone = 0;
+    U.hubAct = 0;
+    return -1;
+  }
+  if (newKeep >= 0) {
+    U.hubIdx = newKeep;
+  } else if (U.hubIdx >= U.hubN) {
+    U.hubIdx = U.hubN - 1;
+  }
+  if (U.hubIdx < U.hubScroll)
+    U.hubScroll = U.hubIdx;
+  if (U.hubIdx >= U.hubScroll + 4)
+    U.hubScroll = U.hubIdx - 3;
+  int maxScr = U.hubN > 4 ? U.hubN - 4 : 0;
+  if (U.hubScroll > maxScr)
+    U.hubScroll = maxScr;
+  if (U.hubScroll < 0)
+    U.hubScroll = 0;
+  return newKeep;
+}
+
 static void on_hub_loaded(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
   unsigned gen = (unsigned)(uintptr_t)ud;
@@ -369,10 +436,14 @@ static void on_hub_loaded(int st, const unsigned char *body, size_t len, void *u
   }
   U.hubNowSec = (long long)js_num(j, "serverNowSec", 0);
   U.hubN = 0;
+  memset(U.hubViewed, 0, sizeof U.hubViewed);
   const cJSON *arr = js_arr(j, "items"), *el;
   cJSON_ArrayForEach(el, arr) {
     if (U.hubN >= 24)
       break;
+    /* Show ONLY unread (pending) messages so viewed/cleared messages stay cleanly out of the inbox! */
+    if (js_bool(el, "read", 0))
+      continue;
     FamilyMessage *m = &U.hubMsgs[U.hubN++];
     memset(m, 0, sizeof *m);
     snprintf(m->id, sizeof m->id, "%s", js_str(el, "id", ""));
@@ -382,7 +453,7 @@ static void on_hub_loaded(int st, const unsigned char *body, size_t len, void *u
     snprintf(m->text, sizeof m->text, "%s", js_str(el, "text", ""));
     snprintf(m->effect, sizeof m->effect, "%s", js_str(el, "effect", "greeting"));
     m->createdAt = (long long)js_num(el, "createdAt", 0);
-    m->read = js_bool(el, "read", 1);
+    m->read = 0;
     for (int i = 0; i < sp_count(); i++) {
       NvProfile pf;
       if (sp_get(i, &pf) && pf.index == m->fromProfileId) {
@@ -394,8 +465,17 @@ static void on_hub_loaded(int st, const unsigned char *body, size_t len, void *u
       }
     }
   }
-  if (U.hubN > 0 && U.hubIdx >= U.hubN)
-    U.hubIdx = U.hubN - 1;
+  if (U.hubN > 0) {
+    /* Focus straight on the first unread message and mark it viewed while you read it */
+    U.hubZone = 1;
+    U.hubIdx = 0;
+    U.hubScroll = 0;
+    hub_mark_viewed(0);
+  } else {
+    U.hubZone = 0;
+    U.hubAct = 0;
+    partyapp_mark_msg_read(NULL, 1);
+  }
   net_json_free(j);
 }
 
@@ -432,10 +512,21 @@ static void h_hub_act_go(int i, int b) {
     hub_clear_all();
   }
 }
-static void h_hub_row_foc(int i, int b) { (void)b; U.hubZone = 1; U.hubIdx = i; }
+static void h_hub_row_foc(int i, int b) {
+  (void)b;
+  if (U.hubZone != 1 || U.hubIdx != i) {
+    int kept = hub_prune_viewed_except(i);
+    if (kept >= 0) {
+      U.hubZone = 1;
+      U.hubIdx = kept;
+      hub_mark_viewed(kept);
+    }
+  }
+}
 static void h_hub_row_act(int i, int b) {
   (void)b;
   if (i >= 0 && i < U.hubN) {
+    hub_mark_viewed(i);
     int rpid = U.hubMsgs[i].fromProfileId;
     close_ui();
     party_ui_show_send_msg(rpid > 0 ? rpid : -1);
@@ -659,6 +750,9 @@ static int ui_key(int k) {
         sound_focus();
       } else if (k == K_DOWN && U.hubN > 0) {
         U.hubZone = 1;
+        if (U.hubIdx >= U.hubN)
+          U.hubIdx = 0;
+        hub_mark_viewed(U.hubIdx);
         sound_focus();
       } else if (k == K_OK) {
         h_hub_act_go(U.hubAct, 0);
@@ -667,20 +761,26 @@ static int ui_key(int k) {
     }
     if (k == K_UP) {
       if (U.hubIdx > 0) {
-        U.hubIdx--;
-        if (U.hubIdx < U.hubScroll)
-          U.hubScroll = U.hubIdx;
+        int kept = hub_prune_viewed_except(U.hubIdx - 1);
+        if (kept >= 0) {
+          U.hubIdx = kept;
+          hub_mark_viewed(kept);
+        }
         sound_focus();
       } else {
+        hub_prune_viewed_except(-1);
         U.hubZone = 0;
+        U.hubAct = 0;
         sound_focus();
       }
       return 1;
     }
     if (k == K_DOWN && U.hubIdx + 1 < U.hubN) {
-      U.hubIdx++;
-      if (U.hubIdx >= U.hubScroll + 4)
-        U.hubScroll = U.hubIdx - 3;
+      int kept = hub_prune_viewed_except(U.hubIdx + 1);
+      if (kept >= 0) {
+        U.hubIdx = kept;
+        hub_mark_viewed(kept);
+      }
       sound_focus();
       return 1;
     }
@@ -1285,7 +1385,7 @@ static void ui_draw(void) {
     lglass_shell(mx, my, mw, mh, 28.0f, RGBA(14, 15, 22, 250), 1.0f);
 
     text_draw(T("FAMILY MESSAGE"), mx + 36.0f, my + 28.0f, 13, 700, RGB(251, 113, 133), 1.8f, 340.0f, ALIGN_LEFT);
-    text_draw(T("Received messages"), mx + 36.0f, my + 50.0f, 28, 700, WHITE_A(250), -0.4f, 420.0f, ALIGN_LEFT);
+    text_draw(T("Unread messages"), mx + 36.0f, my + 50.0f, 28, 700, WHITE_A(250), -0.4f, 420.0f, ALIGN_LEFT);
 
     /* Top-right action pills: New message + Clear */
     const char *p0 = T("New message"), *p1 = T("Clear");
@@ -1317,7 +1417,7 @@ static void ui_draw(void) {
     if (U.hubLoading) {
       text_draw(T("Loading messages…"), SB_W * 0.5f, my + mh * 0.52f, 20, 500, WHITE_A(145), 0, mw - 72.0f, ALIGN_CENTER);
     } else if (U.hubN == 0) {
-      text_draw(T("No messages yet — select New message to say hi to your family!"), SB_W * 0.5f, my + mh * 0.52f, 20,
+      text_draw(T("All caught up — no unread messages!"), SB_W * 0.5f, my + mh * 0.52f, 20,
                 500, WHITE_A(155), 0, mw - 96.0f, ALIGN_CENTER);
     } else {
       float rw = mw - 72.0f, rh = 92.0f, rgap = 12.0f;
@@ -1358,16 +1458,25 @@ static void ui_draw(void) {
             snprintf(ago, sizeof ago, "%s", T1("{n}d ago", "n", nb));
           }
         }
-        text_draw(m->fromName, tx, ry + 16.0f, 19, 700, foc ? RGB(10, 11, 16) : WHITE_A(245), 0, tw - 120.0f, ALIGN_LEFT);
+        text_draw(m->fromName, tx, ry + 16.0f, 19, 700, foc ? RGB(10, 11, 16) : WHITE_A(245), 0, tw - 170.0f, ALIGN_LEFT);
+        const char *stTag = U.hubViewed[i] ? T("Read msg") : T("New msg");
+        float stW = text_width(stTag, 12, 700, 0.3f) + 18.0f;
+        float stX = mx + 36.0f + rw - 18.0f - stW;
+        gfx_rrect(stX, ry + 16.0f, stW, 22.0f, 11.0f,
+                  U.hubViewed[i] ? (foc ? RGBA(16, 155, 96, 42) : RGBA(34, 197, 94, 48))
+                                 : RGBA(244, 63, 94, 215));
+        text_draw(stTag, stX + stW * 0.5f, ry + 16.0f + (22.0f - text_line_height(12)) * 0.5f, 12, 700,
+                  U.hubViewed[i] ? (foc ? RGB(12, 120, 74) : RGB(134, 239, 172)) : WHITE_A(255), 0.3f, stW - 6.0f,
+                  ALIGN_CENTER);
         if (ago[0])
-          text_draw(ago, mx + 36.0f + rw - 20.0f, ry + 18.0f, 15, 500, foc ? RGBA(10, 11, 16, 165) : WHITE_A(135), 0,
+          text_draw(ago, stX - 10.0f, ry + 18.0f, 14, 500, foc ? RGBA(10, 11, 16, 155) : WHITE_A(130), 0,
                     110.0f, ALIGN_RIGHT);
         text_draw(m->text, tx, ry + 48.0f, 20, 600, foc ? RGB(20, 22, 32) : WHITE_A(225), -0.1f, tw - 24.0f, ALIGN_LEFT);
         hit_add(mx + 36.0f, ry, rw, rh, h_hub_row_foc, h_hub_row_act, i, 0);
       }
     }
-    text_draw(T("OK replies to a message  \xc2\xb7  Up opens New message"), SB_W * 0.5f, my + mh - 32.0f, 14, 500,
-              WHITE_A(102), 0.1f, mw - 48.0f, ALIGN_CENTER);
+    text_draw(T("Browsing marks messages as read & clears them  \xc2\xb7  OK replies"), SB_W * 0.5f, my + mh - 32.0f, 14, 500,
+              WHITE_A(108), 0.1f, mw - 48.0f, ALIGN_CENTER);
     gfx_scale_pop();
     gfx_opacity_pop();
     return;
@@ -1484,6 +1593,8 @@ static const char *reaction_label(const char *kind) {
 }
 
 void party_ui_draw_hud(void) {
+  if (profiles_is_open() || trakt_gate_is_open())
+    return;
   /* 1) Ultra-discreet Player message pill (compact top-right, never blocks the movie!) */
   if (HUD.active) {
     float inA = clampf(HUD.age / 0.24f, 0.0f, 1.0f);
@@ -1598,6 +1709,7 @@ void party_ui_show_rec_alert(const FamilyRec *latest, int unseenCount) {
     U.recAlerts[U.recAlertN++] = all[i];
   }
   U.recAlertIdx = 0;
+  U.recViewed[0] = 1;
   U.recUnseenCount = unseenCount > 0 ? unseenCount : 1;
   U.idx = U.recAlertN > 1 ? 1 : 0; /* default focus on "Next" when multiple recs exist */
   tween_set(&U.openA, 0.0f);
@@ -1642,7 +1754,6 @@ void party_ui_show_msg_hub(void) {
   U.hubAct = 0;
   U.hubLoading = 1;
   U.hubGen++;
-  partyapp_mark_msg_read(NULL, 1);
   tween_set(&U.openA, 0.0f);
   tween_to(&U.openA, 1.0f, 0.22f, EASE_OUT);
   app_overlay = &uiOverlay;
@@ -1653,7 +1764,8 @@ void party_ui_show_msg_hub(void) {
   char base[320], url[440], tok[256], hdr[384];
   cloudsync_base_url(base, sizeof base);
   if (cloudsync_auth_token(tok, sizeof tok)) {
-    snprintf(url, sizeof url, "%s/api/profile/%d/messages?markRead=1", base, pid);
+    /* Fetch unread list WITHOUT auto-marking everything read so each message clears cleanly as you browse! */
+    snprintf(url, sizeof url, "%s/api/profile/%d/messages", base, pid);
     snprintf(hdr, sizeof hdr, "Authorization: Bearer %s", tok);
     net_get_hdr(url, hdr, on_hub_loaded, (void *)(uintptr_t)U.hubGen);
   } else {

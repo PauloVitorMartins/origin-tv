@@ -75,6 +75,7 @@ int partyapp_unseen_recs(void);
 unsigned partyapp_recs_version(void);
 void partyapp_clear_unseen_recs(void);
 void partyapp_mark_recs_seen(void);
+void partyapp_mark_recs_seen_ids(const char *const *ids, int n);
 void partyapp_remove_rec_by_id(const char *recId);
 void partyapp_remove_rec_by_imdb(const char *imdb);
 int partyapp_get_recs(FamilyRec *out, int max);
