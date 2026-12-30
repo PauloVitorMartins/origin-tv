@@ -240,8 +240,11 @@ static void toggle_filter_language(const Setting *o, const char *code) {
     return;
   }
   int count = cJSON_GetArraySize(list);
-  if (store_set_node(filter_list_key(o), list))
+  if (store_set_node(filter_list_key(o), list)) {
     store_set(o->k, count ? "custom" : (is_sub_filter(o) ? "mine" : "all"));
+    store_flush();
+    cloudsync_mark_pref_dirty();
+  }
 }
 static int language_offered(const Setting *o, const char *code) { /* Sources only: just the languages the audio reader knows, so a ticked one always filters */
   if (!is_only_filter(o))
@@ -508,8 +511,8 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "blue", "Blue" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
-#define NCAT 19 /* CUSTOM_FORK: separate Profiles, Trakt & Cloud Sync, and Stremio Account categories */
-/* CUSTOM_FORK: Preferences with unified Audio+Subtitles mode OR independent 1st/2nd/3rd Audio + 1st/2nd/3rd Subtitles */
+#define NCAT 17 /* CUSTOM_FORK: unified Audio & Subtitles + Autoplay & Quality, separate Profiles/Trakt/Stremio */
+/* CUSTOM_FORK: Unified Audio & Subtitles (languages + smart subs + style + audio output) + Autoplay & Quality */
 enum {
   PB_UNIFIED,
   PB_AUTO,
@@ -529,7 +532,7 @@ enum {
 };
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_ADDONS, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
-static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
+static Setting prefBase[PB_N], autoBase[AB_N], autoS[AB_N + 4];
 /* the addons' switches, and the "Sync addons now" row before them. It was 40, so an account with more than 39 addons
    had the rest left out of this list (they still ran); a Setting is about 4 KB, so these rows are half a megabyte of
    static memory: the sync row, whose details go first and a switch for each of the ADDONS_MAX addons an account can
@@ -541,7 +544,8 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
 static Setting playBase[22], playS[23]; /* (and the Trailer row) */
-static Setting subsS[18];
+static Setting subsBase[18], subsS[36]; /* CUSTOM_FORK: unified Audio & Subtitles page */
+static int nsubsBase, naudBase;
 static Setting audS[5];
 static Setting
     lookS[16]; /* CUSTOM_FORK: room for highQualityArt + seasonalTheme */
@@ -657,7 +661,10 @@ static void subs_provider_opts(void) {
     subProviderOpts[n + 1] = (Opt){ subProviderKeys[n], subProviderNames[n] };
     n++;
   }
-  subsS[0].nopts = n + 1;
+  subsBase[0].nopts = n + 1;
+  for (int i = 0; i < (int)(sizeof subsS / sizeof *subsS); i++)
+    if (!strcmp(subsS[i].k, "subsProvider"))
+      subsS[i].nopts = n + 1;
 }
 /* Tabs > Live TV addon: every addon, or the one whose channels (and all their categories) the tab shows. With one addon
    offering channels there is nothing to choose */
@@ -1825,7 +1832,7 @@ static void play_layout(void) {
   int on = strcmp(store_get("bgTrailer", bgt_default_on()), "false") != 0, n = 0;
   char held[sizeof playS[0].k] = ""; /* (the row the focus is on, kept when a row above it goes or comes back) */
   if (ncat > 0 && S.cat >= 0 && S.cat < ncat &&
-      (cats[S.cat].opts == playS || cats[S.cat].opts == autoS || cats[S.cat].opts == prefS) && S.idx >= 0 &&
+      (cats[S.cat].opts == playS || cats[S.cat].opts == autoS || cats[S.cat].opts == subsS) && S.idx >= 0 &&
       S.idx < cats[S.cat].n)
     snprintf(held, sizeof held, "%s", cats[S.cat].opts[S.idx].k);
   rank_refresh();
@@ -1888,42 +1895,52 @@ static void play_layout(void) {
   iUsb = n;
   playS[n++] = playBase[5];
 #endif
-  int lw = rank_lang_wanted(), np = 0, na = 0;
+  int lw = rank_lang_wanted(), ns = 0, na = 0;
   int unified = !strcmp(store_get("langUnified", "false"), "true");
-  /* CUSTOM_FORK: Clean unified (Audio + Subtitles together) vs independent (Audio 1/2/3 + Subtitles 1/2/3) layout */
-  prefS[np++] = prefBase[PB_UNIFIED];
-  prefS[np++] = prefBase[PB_AUTO];
-  prefS[np] = prefBase[PB_LANG];
+  /* CUSTOM_FORK: Centralized Audio & Subtitles page — Languages (unified or independent), Smart Subtitles, Style, Audio */
+  subsS[ns++] = prefBase[PB_UNIFIED];
+  subsS[ns++] = prefBase[PB_AUTO];
+  subsS[ns] = prefBase[PB_LANG];
   if (unified) {
-    snprintf(prefS[np].lb, sizeof prefS[np].lb, "%s", T("1st language (Audio & Subtitles)"));
-    snprintf(prefS[np].ds, sizeof prefS[np].ds, "%s", T("Primary language used for both audio tracks and subtitles"));
-    prefS[np].raw = 1;
+    snprintf(subsS[ns].lb, sizeof subsS[ns].lb, "%s", T("1st language (Audio & Subtitles)"));
+    snprintf(subsS[ns].ds, sizeof subsS[ns].ds, "%s", T("Primary language used for both audio tracks and subtitles"));
+    subsS[ns].raw = 1;
   }
-  np++;
-  prefS[np] = prefBase[PB_LANG2];
+  ns++;
+  subsS[ns] = prefBase[PB_LANG2];
   if (unified) {
-    snprintf(prefS[np].lb, sizeof prefS[np].lb, "%s", T("2nd language (Audio & Subtitles)"));
-    snprintf(prefS[np].ds, sizeof prefS[np].ds, "%s", T("Fallback language if the 1st is unavailable"));
-    prefS[np].raw = 1;
+    snprintf(subsS[ns].lb, sizeof subsS[ns].lb, "%s", T("2nd language (Audio & Subtitles)"));
+    snprintf(subsS[ns].ds, sizeof subsS[ns].ds, "%s", T("Fallback language if the 1st is unavailable"));
+    subsS[ns].raw = 1;
   }
-  np++;
-  prefS[np] = prefBase[PB_LANG3];
+  ns++;
+  subsS[ns] = prefBase[PB_LANG3];
   if (unified) {
-    snprintf(prefS[np].lb, sizeof prefS[np].lb, "%s", T("3rd language (Audio & Subtitles)"));
-    snprintf(prefS[np].ds, sizeof prefS[np].ds, "%s", T("Third priority language for audio and subtitles"));
-    prefS[np].raw = 1;
+    snprintf(subsS[ns].lb, sizeof subsS[ns].lb, "%s", T("3rd language (Audio & Subtitles)"));
+    snprintf(subsS[ns].ds, sizeof subsS[ns].ds, "%s", T("Third priority language for audio and subtitles"));
+    subsS[ns].raw = 1;
   }
-  np++;
+  ns++;
   if (lw && !rank_custom())
-    prefS[np++] = prefBase[PB_BEST]; /* (Custom has its own order: the Advanced ranking row says so) */
-  prefS[np++] = prefBase[PB_ORIG];
+    subsS[ns++] = prefBase[PB_BEST];
+  subsS[ns++] = prefBase[PB_ORIG];
   if (!unified) {
-    prefS[np++] = prefBase[PB_SUBS];
-    prefS[np++] = prefBase[PB_SUBS2];
-    prefS[np++] = prefBase[PB_SUBS3];
+    subsS[ns++] = prefBase[PB_SUBS];
+    subsS[ns++] = prefBase[PB_SUBS2];
+    subsS[ns++] = prefBase[PB_SUBS3];
   }
-  for (int i = PB_RES; i < PB_N; i++)
-    prefS[np++] = prefBase[i];
+  /* Smart subtitle engine (file-first, auto-translate, auto-sync, shown, provider, OpenSubtitles, forced) + Style */
+  static const int subsOrder[] = { 1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+  for (int i = 0; i < (int)(sizeof subsOrder / sizeof *subsOrder); i++) {
+    int idx = subsOrder[i];
+    if (idx < nsubsBase && ns < (int)(sizeof subsS / sizeof *subsS))
+      subsS[ns++] = subsBase[idx];
+  }
+  /* Audio hardware & interface sound */
+  for (int i = 0; i < naudBase && ns < (int)(sizeof subsS / sizeof *subsS); i++)
+    subsS[ns++] = audS[i];
+
+  /* Autoplay & Quality: automatic stream selection + resolution, source quality, stream type & language filter */
   autoS[na++] = autoBase[AB_ON]; /* the best stream first */
   if (best_switch_on()) {
     autoS[na++] = autoBase[AB_MODE]; /* how it is picked, right under it while it is on */
@@ -1936,8 +1953,10 @@ static void play_layout(void) {
     if (prioN > 1)
       autoS[na++] = autoBase[AB_ADDONS];
   }
+  for (int i = PB_RES; i < PB_N; i++)
+    autoS[na++] = prefBase[i];
   for (int i = 0; i < ncat; i++) {
-    int *cnt = cats[i].opts == playS ? &n : cats[i].opts == prefS ? &np : cats[i].opts == autoS ? &na : NULL;
+    int *cnt = cats[i].opts == playS ? &n : cats[i].opts == subsS ? &ns : cats[i].opts == autoS ? &na : NULL;
     if (cnt) {
       cats[i].n = *cnt;
       if (S.cat == i && *held)
@@ -2129,16 +2148,6 @@ static void prof_remove_confirm(int id) {
                      "account and the other profiles are not touched."),
                    T("Remove"), T("Cancel"), prof_remove_asked, (void *)(intptr_t)id);
 }
-/* the Audio category's line: what its page has here (Android: no DTS rows; Stereo sound on TVs) */
-static const char *aud_sub(void) {
-  if (SB_HAS_DTS)
-    return "DTS, interface sounds";
-#if defined(__ANDROID__)
-  if (!form_touch())
-    return "Stereo sound, interface sounds";
-#endif
-  return "Interface sounds";
-}
 static void build(void) {
   set_s(&playBase[15], "preserveAddonOrder", "Preserve addon order",
         "Keep each addon's order when browsing sources manually", OO, 2, "false");
@@ -2221,46 +2230,47 @@ static void build(void) {
         sizeof TRAILL / sizeof *TRAILL, "auto");
   playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
   usb_row();
-  set_s(&subsS[0], "subsProvider", "Preferred subtitle add-on",
+  set_s(&subsBase[0], "subsProvider", "Preferred subtitle add-on",
         "Optional: prioritise a specific subtitle add-on (leave Automatic to prefer embedded & hash-matched subtitles)",
         subProviderOpts, 1, "");
   subs_provider_opts();
-  set_s(&subsS[1], "subsFileFirst", "Subtitles in the file first",
+  set_s(&subsBase[1], "subsFileFirst", "Subtitles in the file first",
         "Use embedded subtitles in the file (or auto-translated original track) before unverified add-ons", OO, 2,
         "true"); /* CUSTOM_FORK */
-  set_s(&subsS[2], "subsAutoTranslate", "Auto-translate subtitles",
+  set_s(&subsBase[2], "subsAutoTranslate", "Auto-translate subtitles",
         "Prioritises translating the file's original embedded subtitle (100% synced) into your 1st language when missing",
         OO, 2, "true"); /* CUSTOM_FORK */
-  set_s(&subsS[3], "subsAutoSync", "Sync external subtitles automatically",
+  set_s(&subsBase[3], "subsAutoSync", "Sync external subtitles automatically",
         "Lines up external subtitles via embedded track, video audio (VAD) or hash-matched reference",
         OO, 2, "true");
-  set_s(&subsS[4], "subsShown", "Subtitles shown",
+  set_s(&subsBase[4], "subsShown", "Subtitles shown",
         "My preferred languages hides every language outside your 1st, 2nd & 3rd choices (synced to Cloud Sync)",
         SHOWO, 2, "mine");
-  set_s(&subsS[5], "subsOpenSubtitles", "OpenSubtitles v3",
+  set_s(&subsBase[5], "subsOpenSubtitles", "OpenSubtitles v3",
         "Include CinePaulo's built-in subtitle results and sync references", OO, 2, "true"); /* CUSTOM_FORK */
-  set_s(&subsS[6], "subsForced", "Forced subtitles",
+  set_s(&subsBase[6], "subsForced", "Forced subtitles",
         "When no other subtitle is chosen, the file\xe2\x80\x99s forced track in the language you hear", OO, 2, "true");
-  set_s(&subsS[7], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
+  set_s(&subsBase[7], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
         sizeof SIZES / sizeof *SIZES, "2");
-  set_s(&subsS[8], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
-  set_s(&subsS[9], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
-  set_s(&subsS[10], "subsOutlineColor", "Outline", "", OUTL, 2, "#000000");
-  set_s(&subsS[11], "subsEdge", "Text edge", "Outline and drop shadow are drawn in the Outline colour", EDGE,
+  set_s(&subsBase[8], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
+  set_s(&subsBase[9], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
+  set_s(&subsBase[10], "subsOutlineColor", "Outline", "", OUTL, 2, "#000000");
+  set_s(&subsBase[11], "subsEdge", "Text edge", "Outline and drop shadow are drawn in the Outline colour", EDGE,
         sizeof EDGE / sizeof *EDGE, "outline");
-  set_s(&subsS[12], "subsBgStyle", "Background", "How dark the box behind the words is", BGS, sizeof BGS / sizeof *BGS,
+  set_s(&subsBase[12], "subsBgStyle", "Background", "How dark the box behind the words is", BGS, sizeof BGS / sizeof *BGS,
         "0");
-  set_s(&subsS[13], "subsPos", "Position",
+  set_s(&subsBase[13], "subsPos", "Position",
         "Moves the subtitles up or down. Also in the player. Not for a track the TV draws itself", SUBPOS,
         sizeof SUBPOS / sizeof *SUBPOS, "0");
-  set_s(&subsS[14], "subsAssStyle", "Styled subtitles",
+  set_s(&subsBase[14], "subsAssStyle", "Styled subtitles",
         "Signs, fonts and effects as the film\xe2\x80\x99s own ASS / SSA subtitles draw them", ASSO, 2, "styled");
-  set_s(&subsS[15], "subsFont", "Subtitle font", "", SUBFONT, 2, "onest");
+  set_s(&subsBase[15], "subsFont", "Subtitle font", "", SUBFONT, 2, "onest");
   int nsubs = 16;
 #if SB_WEBOS
-  set_s(&subsS[nsubs++], "subsHdrOpacity", "HDR subtitle opacity", "",
+  set_s(&subsBase[nsubs++], "subsHdrOpacity", "HDR subtitle opacity", "",
         HDRSUBOP, sizeof HDRSUBOP / sizeof *HDRSUBOP, "sdr");
 #endif
+  nsubsBase = nsubs;
   int naud = 0; /* (DTS: only where the app converts it; the startup sound: only where the package has one) */
   if (SB_HAS_DTS)
     set_s(&audS[naud++], "dtsMode", "DTS sound",
@@ -2284,6 +2294,7 @@ static void build(void) {
   set_s(&audS[naud++], "uiSoundVol", "Interface sound level",
         SB_PRECISE_POINTER_NAV || form_touch() ? "Relative to system volume" : "Of the TV\xe2\x80\x99s volume", SVOL,
         10, "30");
+  naudBase = naud;
   set_s(&prefBase[PB_UNIFIED], "langUnified", "Same languages for Audio & Subtitles",
         "On: one unified 1st/2nd/3rd language priority for both audio and subtitles. Off: configure audio and subtitles independently",
         OO, 2, "false");
@@ -2446,12 +2457,9 @@ static void build(void) {
   int nab = about_opts();
   /* grouped by task: what you watch, what the screens look like, account and system; Log out on its own, last */
   Cat c[] = {
-    { "Watch", "Preferences", "g_heart", "Audio, subtitles, resolution, source quality", NULL, prefS, PB_N,
-      0 }, /* (the counts: play_layout) */
-    { "Watch", "Autoplay", "g_bolt", "Plays a stream by itself", NULL, autoS, AB_N, 0 },
+    { "Watch", "Audio & Subtitles", "set_subs", "Languages, auto-translate, sync, style & audio", "subs", subsS, nsubs, 0 },
+    { "Watch", "Autoplay & Quality", "g_bolt", "Autoplay, resolution, source quality & stream type", NULL, autoS, AB_N, 0 },
     { "Watch", "Playback", "set_play", "Seek step, next episode, picture size", NULL, playS, 6, 0 },
-    { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS, nsubs, 0 },
-    { "Watch", "Audio", "set_aud", aud_sub(), NULL, audS, naud, 0 },
     { "Watch", "For You", "g_spark", "Recommendations on Home, region, languages", NULL, recsS, nr, 0 },
     { "Screens", "Appearance", "set_look", form_touch() ? "Accent colour" : "Accent colour, poster cards, card shine",
       "look", lookS, nlook, 0 },
@@ -3088,6 +3096,8 @@ static void set_val(Setting *o, const char *v, int dir) {
     else if (!strcmp(o->k, "audioLang3"))
       store_set("subsLang3", v);
   }
+  store_flush();
+  cloudsync_mark_pref_dirty();
   if (!strcmp(o->k, "autoBestMode") || !strcmp(o->k, "autoBestRank") || !strcmp(o->k, "autoBestNoLang") ||
       !strcmp(o->k, "defaultAudioTrack") || !strcmp(o->k, "audioLang2") || !strcmp(o->k, "audioLang3") ||
       !strcmp(o->k, "forceOrigAudio") || !strcmp(o->k, "enableDefaultAudioTrack") || !strcmp(o->k, "prefRes") ||
@@ -3977,6 +3987,8 @@ static void leave(void) {
   ordMode = 0;
   if (editor.field)
     editor_close(0);
+  store_flush();
+  cloudsync_flush_profile_now();
 }
 static void use_system_font(int i) { /* the i-th family of the device's list, if its file still maps */
   int n = 0;
@@ -3997,7 +4009,7 @@ static void open_pick(void) {
   pointerScroll &= ~SCROLL_CHOICES;
 #endif
   const Setting *o = &cats[S.cat].opts[S.idx];
-  if (o == &subsS[0])
+  if (!strcmp(o->k, "subsProvider"))
     subs_provider_opts();
   *tvList = 0;
   if (!strncmp(o->k, "__tvSort", 8)) {

@@ -23,10 +23,11 @@
 
 #define CS_POLL_MS 300000U   /* pull every 5 minutes */
 #define CS_PUSH_DEBOUNCE 45000U /* CUSTOM_FORK: batch rapid playback saves to avoid excessive cloud writes */
+#define CS_PREF_DEBOUNCE 2500U  /* CUSTOM_FORK: push user preference edits quickly so they never reset */
 #define CS_DEFAULT_URL "https://origin-plus-sync.stardew-modpack-license-worker.workers.dev"
 
 static struct {
-  int pulling, repull, pushing, pairing, pulledOnce;
+  int pulling, repull, pushing, pairing, pulledOnce, prefDirty;
   Uint32 lastPull, lastPush, dirtyAt;
   unsigned lastSerial;
   int lastProf;
@@ -306,6 +307,7 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     char tsBuf[32];
     snprintf(tsBuf, sizeof tsBuf, "%.0f", remoteTs);
     store_set(tsKey, tsBuf);
+    store_flush();
     lib_invalidate();
     traktrows_forget();
     if (traktrows_available())
@@ -387,11 +389,18 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
     }
   }
 
-  if (!acct_is_nuvio() && sb_signed_in())
+  int hadPendingLocal = (CS.dirtyAt != 0 || CS.prefDirty != 0 || store_serial() != CS.lastSerial);
+  if (!acct_is_nuvio() && sb_signed_in() && !hadPendingLocal)
     apply_remote_profile_state(sp_current(), cJSON_GetObjectItemCaseSensitive(root, "profileStates"));
 
-  CS.lastSerial = store_serial();
-  CS.dirtyAt = 0;
+  if (!hadPendingLocal) {
+    CS.lastSerial = store_serial();
+    CS.dirtyAt = 0;
+  } else {
+    /* Local preference edits are pending upload: never discard them — push right away! */
+    CS.dirtyAt = (SDL_GetTicks() - CS_PREF_DEBOUNCE) | 1;
+    CS.prefDirty = 1;
+  }
   snprintf(CS.status, sizeof CS.status, "Synced (%d profiles)", sp_count());
   if (manual)
     toast("Cloud Sync updated!", 2500, NULL);
@@ -509,9 +518,10 @@ static void push_profile(int profileId, int force) {
   cJSON *prefs = cJSON_CreateObject();
   if (prefs) {
     for (int i = 0; i < (int)(sizeof prefKeys / sizeof *prefKeys); i++) {
-      const char *v = store_get(prefKeys[i], "");
-      if (*v)
-        cJSON_AddStringToObject(prefs, prefKeys[i], v);
+      /* CUSTOM_FORK: Include explicitly set empty strings (e.g. Off for 2nd/3rd language) so clearing syncs too! */
+      const cJSON *nd = store_node(prefKeys[i]);
+      if (nd && cJSON_IsString(nd) && nd->valuestring)
+        cJSON_AddStringToObject(prefs, prefKeys[i], nd->valuestring);
     }
     if (!cJSON_GetObjectItemCaseSensitive(prefs, "inheritStremioAddons"))
       cJSON_AddStringToObject(prefs, "inheritStremioAddons", sb_profile_inherit_addons() ? "true" : "false");
@@ -568,6 +578,27 @@ static void push_profile(int profileId, int force) {
 
 void cloudsync_push_profile_now(int profileId) {
   push_profile(profileId, 0);
+}
+
+void cloudsync_mark_pref_dirty(void) {
+  if (!cloudsync_connected() || acct_is_nuvio() || !sb_signed_in())
+    return;
+  CS.prefDirty = 1;
+  CS.dirtyAt = SDL_GetTicks() | 1;
+  CS.lastSerial = store_serial();
+}
+
+void cloudsync_flush_profile_now(void) {
+  if (!cloudsync_connected() || acct_is_nuvio() || !sb_signed_in())
+    return;
+  if (!CS.dirtyAt && !CS.prefDirty && store_serial() == CS.lastSerial)
+    return;
+  CS.dirtyAt = 0;
+  CS.prefDirty = 0;
+  CS.lastSerial = store_serial();
+  int cur = sp_current();
+  if (cur > 0)
+    push_profile(cur, 1);
 }
 
 void cloudsync_before_profile_switch(int oldId) {
@@ -721,8 +752,10 @@ void cloudsync_tick(void) {
     CS.lastSerial = ser;
     CS.dirtyAt = now | 1;
   }
-  if (CS.dirtyAt && !CS.pushing && !CS.pulling && now - CS.dirtyAt >= CS_PUSH_DEBOUNCE) {
+  Uint32 waitMs = CS.prefDirty ? CS_PREF_DEBOUNCE : CS_PUSH_DEBOUNCE;
+  if (CS.dirtyAt && !CS.pushing && !CS.pulling && now - CS.dirtyAt >= waitMs) {
     CS.dirtyAt = 0;
+    CS.prefDirty = 0;
     int cur = sp_current();
     if (cur > 0)
       cloudsync_push_profile_now(cur);

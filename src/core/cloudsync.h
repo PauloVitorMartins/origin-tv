@@ -7,6 +7,8 @@ void cloudsync_init(void);
 void cloudsync_tick(void);
 void cloudsync_pull_now(int manual);
 void cloudsync_push_profile_now(int profileId);
+void cloudsync_mark_pref_dirty(void);
+void cloudsync_flush_profile_now(void);
 void cloudsync_before_profile_switch(int oldId);
 void cloudsync_after_profile_switch(int newId);
 
