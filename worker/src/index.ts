@@ -1367,7 +1367,7 @@ function renderPanelHtml(repo: string): string {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>CinePaulo Cloud Sync — Painel</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='120' fill='%23050507'/%3E%3Cg transform='translate(256 256) scale(0.80) translate(-256 -256)'%3E%3Cpath d='M339.49 126.62A162 162 0 1 0 234 417.80L234 371.72A116 116 0 1 1 301.74 156.57Z' fill='%23fff'/%3E%3Cpath d='M258 418V182H358A74 74 0 0 1 358 330H304V418ZM311 231.12V280.88Q311 289.5 318.92 286.1L379.7 260Q389 256 379.7 252L318.92 225.9Q311 222.5 311 231.12Z' fill='%23fff' fill-rule='evenodd'/%3E%3C/g%3E%3C/svg%3E" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='120' fill='%23050507'/%3E%3Cg transform='translate(256 256) scale(0.76) translate(-256 -256)'%3E%3Cpath d='M456.04 216A204 204 0 1 0 100 387.45V256A156 156 0 0 1 406.78 216ZM196 450.98A204 204 0 0 0 456.04 296H406.78A156 156 0 0 1 196 400Z' fill='%23fff' fill-rule='evenodd'/%3E%3Cpath d='M124 411.54V256A132 132 0 1 1 172 357.82V441.9A204 204 0 0 1 124 411.54ZM211.36 208.17V303.83Q211.36 315.04 221.13 309.55L305.05 262.42Q316.48 256 305.05 249.58L221.13 202.45Q211.36 196.96 211.36 208.17Z' fill='%23fff' fill-rule='evenodd'/%3E%3C/g%3E%3C/svg%3E" />
 <style>
   :root{--bg:#050507;--card:#101014;--line:#22222a;--txt:#f4f4f7;--muted:#9898a6;--acc:#ffffff;--acc-ink:#050507;--ok:#10b981;--err:#ef4444}
   *{box-sizing:border-box} body{margin:0;background:radial-gradient(circle at 50% 0%,#181820 0%,#050507 52%);min-height:100vh;color:var(--txt);font:15px/1.5 system-ui,-apple-system,sans-serif;padding:24px}
@@ -1400,8 +1400,8 @@ function renderPanelHtml(repo: string): string {
   <div class="brand">
     <div class="cp-badge">
       <svg viewBox="0 0 512 512" width="34" height="34" xmlns="http://www.w3.org/2000/svg">
-        <path d="M 339.49 126.62 A 162.00 162.00 0 1 0 234.00 417.80 L 234.00 371.72 A 116.00 116.00 0 1 1 301.74 156.57 Z" fill="#fff" fill-rule="evenodd"/>
-        <path d="M 258.00 418.00 L 258.00 182.00 L 358.00 182.00 A 74.00 74.00 0 0 1 358.00 330.00 L 304.00 330.00 L 304.00 418.00 Z M 311.00 231.12 L 311.00 280.88 Q 311.00 289.50 318.92 286.10 L 379.70 260.00 Q 389.00 256.00 379.70 252.00 L 318.92 225.90 Q 311.00 222.50 311.00 231.12 Z" fill="#fff" fill-rule="evenodd"/>
+        <path d="M 456.04 216.00 A 204.00 204.00 0 1 0 100.00 387.45 L 100.00 256.00 A 156.00 156.00 0 0 1 406.78 216.00 Z M 196.00 450.98 A 204.00 204.00 0 0 0 456.04 296.00 L 406.78 296.00 A 156.00 156.00 0 0 1 196.00 400.00 Z" fill="#fff" fill-rule="evenodd"/>
+        <path d="M 124.00 411.54 L 124.00 256.00 A 132.00 132.00 0 1 1 172.00 357.82 L 172.00 441.90 A 204.00 204.00 0 0 1 124.00 411.54 Z M 211.36 208.17 L 211.36 303.83 Q 211.36 315.04 221.13 309.55 L 305.05 262.42 Q 316.48 256.00 305.05 249.58 L 221.13 202.45 Q 211.36 196.96 211.36 208.17 Z" fill="#fff" fill-rule="evenodd"/>
       </svg>
     </div>
     <div>

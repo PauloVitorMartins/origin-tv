@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/vers%C3%A3o-v4.21.0-111115?style=flat-square&labelColor=050507&color=ffffff" alt="v4.21.0">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-v4.22.0-111115?style=flat-square&labelColor=050507&color=ffffff" alt="v4.22.0">
   <img src="https://img.shields.io/badge/Android_TV-arm64%20%7C%20armv7%20%7C%20x86__64-111115?style=flat-square&labelColor=050507&color=22222a" alt="Android TV">
   <img src="https://img.shields.io/badge/Motor-C%20%2B%20OpenGL%20ES2%20%2B%20Media3-111115?style=flat-square&labelColor=050507&color=22222a" alt="Engine">
   <img src="https://img.shields.io/badge/Cloud%20Sync-Cloudflare%20Workers%20%2B%20D1-111115?style=flat-square&labelColor=050507&color=22222a" alt="Cloudflare D1">
@@ -30,13 +30,13 @@
 
 ## Em Movimento
 
-Capturas reais gravadas diretamente na Android TV (`1920×1080`) rodando a build **`v4.21.0`**:
+Capturas reais gravadas diretamente na Android TV (`1920×1080`) rodando a build **`v4.22.0`**:
 
-### 1. Nova Identidade `CP` & Abertura Cinematográfica (60 fps)
-Monograma esculpido em espaço negativo (**`C` de abertura óptica + `P` com prisma *play* centralizado no equador**), coreografia em 3 atos com convergência tipográfica de *tracking* e transição direta para a tela de perfis.
+### 1. Nova Identidade Concêntrica `CP` & Abertura Cinematográfica em 4 Atos (60 fps)
+Monograma circular concêntrico (**`C` quase completo envolvendo o `P` circular com prisma *play* `▶` no centro exato**), coreografia em 4 atos (ignição do prisma `▶` → rotação contrária das lentes `P` e `C` com ondas concêntricas de foco e feixe anamórfico → convergência tipográfica de *tracking* + varreduras duplas de luz → *lens push-through dissolve*).
 
 <p align="center">
-  <img src="docs/videos/01-intro-cinepaulo.gif" width="840" alt="Animação de abertura CinePaulo v4.21.0">
+  <img src="docs/videos/01-intro-cinepaulo.gif" width="840" alt="Animação de abertura CinePaulo v4.22.0">
 </p>
 <p align="center">
   <sub><a href="docs/videos/01-intro-cinepaulo.mp4">Assistir / baixar vídeo original em 1080p (MP4)</a></sub>
@@ -59,7 +59,7 @@ Carrossel superior fluido em 60 fps com transições suaves, capas em RGBA 32-bi
 Todas as capturas abaixo foram tiradas em **Full HD (1920×1080)** com 100% dos pôsteres, fundos, metadados e avatares carregados:
 
 ### Identidade, Perfis Isolados & Onboarding Trakt
-| Abertura Cinematográfica `CP` (v4.21.0) | Seleção de Perfis com Avatares Circulares & Dock Liquid Glass |
+| Abertura Cinematográfica `CP` (v4.22.0) | Seleção de Perfis com Avatares Circulares & Dock Liquid Glass |
 | :---: | :---: |
 | ![Splash CinePaulo](docs/screenshots/01-splash-animacao.png) | ![Seleção de Perfis](docs/screenshots/02-perfis.png) |
 
@@ -108,8 +108,8 @@ Todas as capturas abaixo foram tiradas em **Full HD (1920×1080)** com 100% dos 
 ## Diferenciais do CinePaulo
 
 ### 1. Identidade Visual `CP` & Engenharia Gráfica 60 fps
-- **Novo Monograma Esculpido `CP` (v4.21.0):** projetado em geometria vetorial de precisão (*Nested-Equator `C` + `P` com prisma `▶` em espaço negativo*), renderizado em tempo real por **texturas alfa 4× supersampled** com versão dedicada *box-filtered* para tamanhos compactos — eliminando qualquer emenda de alfa ou serrilhado na seleção de perfis e no login.
-- **Animação de Entrada em 3 Atos (60 fps):** camada `C` e camada `P` completamente disjuntas convergem sobre palco obsidiana `#050507`, seguidas pela abertura da linha vertical esfumada, revelação tipográfica com convergência óptica de *tracking* (`Cine` Light 300 + `Paulo` Bold 800) e *lens push-through dissolve*.
+- **Novo Monograma Circular Concêntrico `CP` + Prisma `▶` (v4.22.0):** `C` quase fechado envolvendo um `P` 100% concêntrico com canal orbital uniforme e prisma *play* (`▶`) esculpido no centro exato, renderizado em tempo real por **4 texturas alfa 4× supersampled disjuntas** (`brand_play`, `brand_p`, `brand_c`, `splashicon`) com versão *box-filtered* dedicada para tamanhos compactos — zero emendas de alfa e nitidez absoluta de 24 px até 4K.
+- **Animação de Entrada em 4 Atos (60 fps):** ignição do prisma `▶` dentro de um visor óptico → rotação contrária das lentes concêntricas `P` (`+32°→0°`) e `C` (`-46°→0°`) com ondas concêntricas de foco e feixe horizontal anamórfico → revelação tipográfica com convergência óptica de *tracking* (`Cine` Light 300 + `Paulo` Bold 800) e varreduras duplas de luz especular → *lens push-through dissolve*.
 - **Arte sem Compressão Destrutiva (RGBA 32-bit):** desativação de compressão ETC1/ETC2 em pôsteres, fundos, prévias e avatares, suporte nativo a **PNG circular transparente com sombra radial pura** (sem caixas ou fundos falsos) e **decodificação nativa de GIF**.
 - **Hero Billboard Cinematográfico:** bordas arredondadas `28px` sem vazamentos, modo *showcase* na abertura (rola automaticamente os destaques sem disparar trailer indesejado até você interagir), barras segmentadas estilo Netflix, selos Trakt e **curadoria editorial com filtro mínimo de aprovação `≥ 73%`** (priorizando `IMDb → Rotten Tomatoes → TMDB → Trakt` com normalização unificada).
 - **Temas Sazonais Vetoriais em 60 fps:** *Dia dos Namorados*, *Halloween*, *Natal*, *Ano Novo* e *Automático por data* (com carrossel temático dedicado na Home e supressão automática na aba MCU para preservar a estética do Multiverso).
@@ -291,7 +291,7 @@ bash tests/recs/run.sh
 ### Compilar APK Android TV localmente
 ```bash
 export ANDROID_HOME=~/Android/Sdk
-SB_VERSION=4.21.0 ABIS=x86_64 bash tools/android/build-apk.sh
+SB_VERSION=4.22.0 ABIS=x86_64 bash tools/android/build-apk.sh
 ```
 Para gerar e publicar releases assinadas multi-ABI (`arm64-v8a` + `armeabi-v7a` + `x86_64` + Universal), utilize a workflow GitHub Actions em [`.github/workflows/android-custom-release.yml`](.github/workflows/android-custom-release.yml).
 
