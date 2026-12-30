@@ -1725,10 +1725,10 @@ static void draw(void) {
     int n = (P.editPickMode || P.reorderMode) ? prof_count() : tile_count();
     float D = n <= 5 ? 218 : 158, G = n <= 5 ? 58 : 42, W = n * D + (n - 1) * G, x = SB_W / 2 - W / 2,
           y = SB_H / 2 - D / 2 - 22;
-    /* CUSTOM_FORK: Understated monochrome CinePaulo wordmark at top center */
+    /* CUSTOM_FORK: Crisp supersampled monochrome CinePaulo wordmark at top center */
     {
-      float ww = splash_wordmark_width(30);
-      splash_wordmark_draw(SB_W / 2 - ww / 2, 56, 30, WHITE_A(178));
+      float ww = splash_wordmark_width(32);
+      splash_wordmark_draw(SB_W / 2 - ww / 2, 58, 32, WHITE_A(222));
     }
     text_draw(P.reorderMode    ? T("Reorder profiles (this TV only)")
               : P.editPickMode ? T("Select a profile to edit")

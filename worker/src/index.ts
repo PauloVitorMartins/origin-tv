@@ -1367,13 +1367,13 @@ function renderPanelHtml(repo: string): string {
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>CinePaulo Cloud Sync — Painel</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%2309090b'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='system-ui,sans-serif' font-weight='800' font-size='28' fill='%23ffffff'%3ECP%3C/text%3E%3C/svg%3E" />
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='120' fill='%23050507'/%3E%3Cg transform='translate(256 256) scale(0.80) translate(-256 -256)'%3E%3Cpath d='M339.49 126.62A162 162 0 1 0 234 417.80L234 371.72A116 116 0 1 1 301.74 156.57Z' fill='%23fff'/%3E%3Cpath d='M258 418V182H358A74 74 0 0 1 358 330H304V418ZM311 231.12V280.88Q311 289.5 318.92 286.1L379.7 260Q389 256 379.7 252L318.92 225.9Q311 222.5 311 231.12Z' fill='%23fff' fill-rule='evenodd'/%3E%3C/g%3E%3C/svg%3E" />
 <style>
-  :root{--bg:#09090b;--card:#111115;--line:#23232a;--txt:#f4f4f7;--muted:#9898a6;--acc:#ffffff;--acc-ink:#09090b;--ok:#10b981;--err:#ef4444}
-  *{box-sizing:border-box} body{margin:0;background:radial-gradient(circle at 50% 0%,#17171d 0%,#09090b 52%);min-height:100vh;color:var(--txt);font:15px/1.5 system-ui,-apple-system,sans-serif;padding:24px}
+  :root{--bg:#050507;--card:#101014;--line:#22222a;--txt:#f4f4f7;--muted:#9898a6;--acc:#ffffff;--acc-ink:#050507;--ok:#10b981;--err:#ef4444}
+  *{box-sizing:border-box} body{margin:0;background:radial-gradient(circle at 50% 0%,#181820 0%,#050507 52%);min-height:100vh;color:var(--txt);font:15px/1.5 system-ui,-apple-system,sans-serif;padding:24px}
   .wrap{max-width:860px;margin:0 auto} h1{margin:0;font-size:26px;letter-spacing:-0.03em} .sub{color:var(--muted);margin:0 0 20px}
   .brand{display:flex;align-items:center;gap:14px;margin-bottom:8px}
-  .cp-badge{width:46px;height:46px;border-radius:12px;background:#121217;border:1px solid rgba(255,255,255,.22);display:flex;align-items:center;justify-content:center;flex-shrink:0}
+  .cp-badge{width:48px;height:48px;border-radius:13px;background:linear-gradient(180deg,#1b1b23 0%,#0b0b0f 48%,#040406 100%);border:1px solid rgba(255,255,255,.20);box-shadow:inset 0 1px 0 rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;flex-shrink:0}
   .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:16px}
   .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center} .col{flex:1;min-width:180px}
   label{display:block;font-size:12px;color:var(--muted);margin:8px 0 4px}
@@ -1399,9 +1399,9 @@ function renderPanelHtml(repo: string): string {
 <div class="wrap">
   <div class="brand">
     <div class="cp-badge">
-      <svg viewBox="0 0 512 512" width="32" height="32" xmlns="http://www.w3.org/2000/svg">
-        <path d="M 260.957 343.691 A 118 118 0 1 1 260.957 168.309 L 235.530 196.548 A 80 80 0 1 0 235.530 315.452 Z" fill="#fff"/>
-        <path d="M 284 138 L 373 138 A 71 71 0 0 1 373 280 L 322 280 L 322 374 L 284 374 Z M 322 176 L 322 242 L 373 242 A 33 33 0 0 0 373 176 Z" fill="#fff" fill-rule="evenodd"/>
+      <svg viewBox="0 0 512 512" width="34" height="34" xmlns="http://www.w3.org/2000/svg">
+        <path d="M 339.49 126.62 A 162.00 162.00 0 1 0 234.00 417.80 L 234.00 371.72 A 116.00 116.00 0 1 1 301.74 156.57 Z" fill="#fff" fill-rule="evenodd"/>
+        <path d="M 258.00 418.00 L 258.00 182.00 L 358.00 182.00 A 74.00 74.00 0 0 1 358.00 330.00 L 304.00 330.00 L 304.00 418.00 Z M 311.00 231.12 L 311.00 280.88 Q 311.00 289.50 318.92 286.10 L 379.70 260.00 Q 389.00 256.00 379.70 252.00 L 318.92 225.90 Q 311.00 222.50 311.00 231.12 Z" fill="#fff" fill-rule="evenodd"/>
       </svg>
     </div>
     <div>

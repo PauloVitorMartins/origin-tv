@@ -46,13 +46,25 @@ for d, k in (('mdpi', 1), ('hdpi', 1.5), ('xhdpi', 2), ('xxhdpi', 3), ('xxxhdpi'
     rw, rh = max(1, round(orb.width * k_fit)), max(1, round(orb.height * k_fit))
     f.alpha_composite(orb.resize((rw, rh), Image.LANCZOS), ((s - rw) // 2, (s - rh) // 2)); f.save(f'{res}/mipmap-{d}/ic_launcher_foreground.png')
 os.makedirs(f'{res}/values', exist_ok=True); os.makedirs(f'{res}/mipmap-anydpi-v26', exist_ok=True)
-open(f'{res}/values/ic_launcher_background.xml', 'w').write('<resources><color name="ic_launcher_background">#09090B</color></resources>\n')
+open(f'{res}/values/ic_launcher_background.xml', 'w').write('<resources><color name="ic_launcher_background">#050507</color></resources>\n')
 open(f'{res}/mipmap-anydpi-v26/ic_launcher.xml', 'w').write('<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
     '<background android:drawable="@color/ic_launcher_background"/><foreground android:drawable="@mipmap/ic_launcher_foreground"/></adaptive-icon>\n')
 logo = Image.open(os.path.join(root, 'assets/logo.png')).convert('RGBA')
-for d, bw, bh, mw, mh in (('xhdpi', 320, 180, 286, 130), ('xxhdpi', 640, 360, 572, 260)):
+for d, bw, bh, mw, mh in (('xhdpi', 320, 180, 274, 118), ('xxhdpi', 640, 360, 548, 236)):
     os.makedirs(f'{res}/drawable-{d}', exist_ok=True)
-    b = Image.new('RGBA', (bw, bh), (9, 9, 11, 255))
+    # Studio obsidian stage with subtle overhead cinema spotlight bloom
+    import math
+    b = Image.new('RGBA', (bw, bh), (5, 5, 7, 255))
+    px = b.load()
+    for yy in range(bh):
+        dy = (yy - bh * 0.12) / (bh * 0.90)
+        for xx in range(bw):
+            dx = (xx - bw * 0.50) / (bw * 0.48)
+            g = math.exp(-(dx * dx + dy * dy) * 1.45)
+            r = min(255, int(5 + 21 * g))
+            gr = min(255, int(5 + 21 * g))
+            bl = min(255, int(8 + 28 * g))
+            px[xx, yy] = (r, gr, bl, 255)
     k_fit = min(mw / logo.width, mh / logo.height)
     lw, lh = max(1, int(logo.width * k_fit)), max(1, int(logo.height * k_fit))
     b.alpha_composite(logo.resize((lw, lh), Image.LANCZOS), ((bw - lw) // 2, (bh - lh) // 2))
