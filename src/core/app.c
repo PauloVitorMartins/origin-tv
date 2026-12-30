@@ -3267,6 +3267,7 @@ void app_away_tick(void) {
 #else
     int stream = player_away();
 #endif
+    cloudsync_flush_profile_now(); /* CUSTOM_FORK: push pending preference edits before Android suspends the app */
     if (!store_flush()) /* the system may end an app in the back without a word: progress and settings are on the disk first */
       fprintf(stderr, "[life] away: the state could not be saved\n");
     btr_release();

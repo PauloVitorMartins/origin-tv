@@ -1,6 +1,7 @@
 export interface Env {
   SYNC_KV: KVNamespace;
   SYNC_DB: D1Database; // Cloudflare D1: 100,000 free writes/day (100x KV's 1,000/day limit)
+  AI?: { run: (model: string, input: Record<string, unknown>) => Promise<unknown> }; // Cloudflare Workers AI (10,000 free neurons/day)
   ADMIN_TOKEN: string; // Set via `wrangler secret put ADMIN_TOKEN`
   AVATARS_GITHUB_REPO?: string;
 }
@@ -2695,7 +2696,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       const cmpPrev = { ...prev, updatedAt: 0 };
       const cmpNext = { ...incoming, updatedAt: 0 };
       if (prevRaw && JSON.stringify(cmpPrev) === JSON.stringify(cmpNext)) {
-        return jsonResponse({ ok: true, profileId: Number(pid), unchanged: true });
+        const curTs = typeof prev.updatedAt === "number" ? prev.updatedAt : (incoming.updatedAt as number);
+        return jsonResponse({ ok: true, profileId: Number(pid), unchanged: true, updatedAt: curTs });
       }
       await storePut(env, `profile_state:${pid}`, JSON.stringify(incoming));
       // Mirror TV-updated letterboxdUser back to GlobalConfig profile card so Web Panel stays in sync
@@ -2711,7 +2713,88 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           await storePut(env, "config", JSON.stringify(cfg));
         }
       }
-      return jsonResponse({ ok: true, profileId: Number(pid) });
+      return jsonResponse({ ok: true, profileId: Number(pid), updatedAt: incoming.updatedAt });
+    }
+
+    // =========================================================================
+    // CinePaulo Native Subtitle Translation via Cloudflare Workers AI (m2m100-1.2b)
+    // Official Cloudflare AI binding: 10,000 free neurons/day (~10 full movies/day),
+    // zero CAPTCHAs, zero scraping blocks, authenticated per paired TV!
+    // =========================================================================
+    if (path === "/api/translate" && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      if (!env.AI) return jsonResponse({ error: "ai_not_bound" }, 503);
+      const body = (await request.json().catch(() => null)) as {
+        source?: string;
+        target?: string;
+        texts?: unknown;
+      } | null;
+      if (!body || !Array.isArray(body.texts) || body.texts.length === 0) {
+        return jsonResponse({ error: "invalid_texts" }, 400);
+      }
+      const normM2m = (raw: string | undefined, fallback: string): string => {
+        const s = (raw || "").trim().toLowerCase().replace("_", "-");
+        if (!s || s === "auto" || s === "und") return fallback;
+        const map: Record<string, string> = {
+          pob: "pt", por: "pt", "pt-br": "pt", "pt-pt": "pt", pt: "pt",
+          eng: "en", en: "en",
+          spa: "es", es: "es",
+          fre: "fr", fra: "fr", fr: "fr",
+          ger: "de", deu: "de", de: "de",
+          ita: "it", it: "it",
+          dut: "nl", nld: "nl", nl: "nl",
+          pol: "pl", pl: "pl",
+          rus: "ru", ru: "ru",
+          tur: "tr", tr: "tr",
+          ara: "ar", ar: "ar",
+          jpn: "ja", ja: "ja",
+          kor: "ko", ko: "ko",
+          chi: "zh", zho: "zh", "zh-cn": "zh", "zh-tw": "zh", zh: "zh",
+          hin: "hi", hi: "hi",
+          swe: "sv", sv: "sv",
+          nor: "no", no: "no",
+          dan: "da", da: "da",
+          fin: "fi", fi: "fi",
+          ces: "cs", cze: "cs", cs: "cs",
+          ron: "ro", rum: "ro", ro: "ro",
+          hun: "hu", hu: "hu",
+          ell: "el", gre: "el", el: "el",
+          heb: "he", he: "he",
+          ukr: "uk", uk: "uk",
+          ind: "id", id: "id",
+          vie: "vi", vi: "vi",
+          tha: "th", th: "th",
+        };
+        if (map[s]) return map[s];
+        const dash = s.indexOf("-");
+        if (dash > 0 && map[s.slice(0, dash)]) return map[s.slice(0, dash)];
+        return s.length === 2 ? s : fallback;
+      };
+      const targetLang = normM2m(body.target, "pt");
+      const sourceLang = normM2m(body.source, "en");
+      const texts = body.texts.slice(0, 16).map((t) => String(t ?? "").slice(0, 600));
+      if (sourceLang === targetLang) {
+        return jsonResponse({ ok: true, translations: texts });
+      }
+      try {
+        // Translate each cue individually in parallel via Workers AI m2m100-1.2b
+        // Guarantees 100% 1-to-1 cue alignment (zero delimiter drift or cue shifting)
+        const out = await Promise.all(
+          texts.map(async (text) => {
+            const trimmed = text.trim();
+            if (!trimmed) return text;
+            const one = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
+              text: trimmed,
+              source_lang: sourceLang,
+              target_lang: targetLang,
+            })) as { translated_text?: string };
+            return one?.translated_text ? String(one.translated_text) : text;
+          }),
+        );
+        return jsonResponse({ ok: true, source: sourceLang, target: targetLang, translations: out });
+      } catch (err) {
+        return jsonResponse({ error: "translate_failed", detail: String(err) }, 502);
+      }
     }
 
     // =========================================================================

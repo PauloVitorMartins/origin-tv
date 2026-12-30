@@ -310,6 +310,26 @@ static void run_audio_vad_tests(void) {
   int ok4 = subsync_correlate_vad(subXs, nx, winStarts, 3, winLenS, noiseBins, binsPerWin, 120.0, &cancel, &outD, &outF,
                                   &outSc, &outZ);
   check("audio-vad pure random noise: rejects false match cleanly (returns 0)", ok4 == 0);
+
+  /* Case 5: Already-synced subtitle (d=0.0, f=1.0) MUST stay at 0.00s and NEVER be desynced! */
+  outD = 99; outF = 2; outSc = 0; outZ = 0;
+  int ok5 = subsync_correlate_vad(trueXs, nx, winStarts, 3, winLenS, bins, binsPerWin, 120.0, &cancel, &outD, &outF,
+                                  &outSc, &outZ);
+  check("audio-vad already-synced 0.00s subtitle: keeps d=0.0, f=1.0 (never desyncs)",
+        ok5 && fabs(outD) < 0.01 && fabs(outF - 1.0) < 1e-4);
+
+  /* Case 6: Single-window mismatch (window 0 matches +12s, windows 1&2 are pure noise) MUST NOT shift! */
+  unsigned char oneWinBins[3 * 800];
+  memcpy(oneWinBins, noiseBins, sizeof oneWinBins);
+  memcpy(oneWinBins, bins, (size_t)binsPerWin);
+  for (int i = 0; i < nx; i++) {
+    subXs[2 * i] = trueXs[2 * i] - 12.0;
+    subXs[2 * i + 1] = trueXs[2 * i + 1] - 12.0;
+  }
+  outD = 0; outF = 1; outSc = 0; outZ = 0;
+  int ok6 = subsync_correlate_vad(subXs, nx, winStarts, 3, winLenS, oneWinBins, binsPerWin, 120.0, &cancel, &outD, &outF,
+                                  &outSc, &outZ);
+  check("audio-vad single-window false peak: rejected by multi-window consensus", ok6 == 0);
 }
 
 /* ---- 4) Native Subtitle Translator unit tests (subtrans) ---- */
@@ -346,6 +366,16 @@ static void run_subtrans_tests(void) {
   check("subtrans parser: cue 2 multiline exact", outs[2] && !strcmp(outs[2], "Linha um\nLinha dois"));
   for (int i = 0; i < 3; i++)
     free(outs[i]);
+
+  const char *workerJson =
+      "{\"ok\":true,\"source\":\"en\",\"target\":\"pt\",\"translations\":[\"Olá, tudo bem?\",\"Precisamos ir agora.\"]}";
+  char *wOuts[2] = { 0 };
+  int wParsed = subtrans_parse_response(workerJson, 2, wOuts);
+  check("subtrans parser: parses Cloudflare Workers AI JSON response",
+        wParsed == 2 && wOuts[0] && !strcmp(wOuts[0], "Olá, tudo bem?") && wOuts[1] &&
+            !strcmp(wOuts[1], "Precisamos ir agora."));
+  free(wOuts[0]);
+  free(wOuts[1]);
 
   char *badOuts[2] = { 0 };
   check("subtrans parser: malformed JSON returns 0 safely", subtrans_parse_response("{bad", 2, badOuts) == 0);

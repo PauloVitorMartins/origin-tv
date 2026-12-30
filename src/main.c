@@ -1,4 +1,5 @@
 #include "core/addons.h"
+#include "core/cloudsync.h" /* CUSTOM_FORK */
 #include "core/fillstat.h"
 #include "core/scrollin.h"
 #include "core/form.h"
@@ -2299,6 +2300,7 @@ int main(int argc, char **argv) {
   partyapp_stop();
   downloads_shutdown();
   p2p_shutdown(); /* the engine's threads end and its buffer files go */
+  cloudsync_flush_profile_now();
   store_flush();
   GL_FREE(ctx);
   SDL_DestroyWindow(win);

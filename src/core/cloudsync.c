@@ -236,9 +236,11 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
   if (!cJSON_IsObject(st))
     return;
   double remoteTs = js_num(st, "updatedAt", 0);
-  char tsKey[32];
+  char tsKey[32], editKey[36];
   snprintf(tsKey, sizeof tsKey, "csProfTs_%d", curId);
+  snprintf(editKey, sizeof editKey, "csLocalEditTs_%d", curId);
   double localTs = atof(store_get(tsKey, "0"));
+  double localEditTs = atof(store_get(editKey, "0"));
   const cJSON *wh = cJSON_GetObjectItemCaseSensitive(st, "watchHistoryGrant");
   const cJSON *curWh = store_node("watchHistoryGrant");
   /* CUSTOM_FORK: Recover a missing local Trakt token, or adopt a strictly newer remote token (by expires) */
@@ -247,6 +249,24 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
       (!grant_is_trakt(curWh) ||
        (strcmp(js_str(wh, "token", ""), js_str(curWh, "token", "")) != 0 &&
         js_num(wh, "expires", 0) > js_num(curWh, "expires", 0)));
+  /* CUSTOM_FORK: If this TV has local preference edits newer than the cloud snapshot (e.g. app was exited
+     before the previous async PUT finished), NEVER overwrite local settings with stale cloud prefs — push instead! */
+  if (localEditTs > 0.0 && localEditTs >= remoteTs) {
+    if (forceTraktHeal) {
+      store_set_node("watchHistoryGrant", cJSON_Duplicate(wh, 1));
+      store_flush();
+      traktrows_forget();
+      if (traktrows_available())
+        traktrows_sync_now();
+      topnav_relayout();
+      board_invalidate_all();
+      if ((SCR == SCR_HOME || SCR == SCR_LIB) && !player_open())
+        board_rebuild();
+    }
+    CS.prefDirty = 1;
+    CS.dirtyAt = (SDL_GetTicks() - CS_PREF_DEBOUNCE) | 1;
+    return;
+  }
   if (remoteTs <= localTs && !forceTraktHeal)
     return;
 
@@ -307,6 +327,7 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
     char tsBuf[32];
     snprintf(tsBuf, sizeof tsBuf, "%.0f", remoteTs);
     store_set(tsKey, tsBuf);
+    store_remove(editKey);
     store_flush();
     lib_invalidate();
     traktrows_forget();
@@ -434,7 +455,6 @@ typedef struct {
 } PushCtx;
 
 static void on_push_done(int status, const unsigned char *body, size_t len, void *ud) {
-  (void)body;
   (void)len;
   PushCtx *ctx = (PushCtx *)ud;
   if (CS.pushing > 0)
@@ -442,11 +462,24 @@ static void on_push_done(int status, const unsigned char *body, size_t len, void
   CS.lastPush = SDL_GetTicks();
   if (status >= 200 && status < 300) {
     if (ctx && ctx->profileId >= 1 && ctx->profileId <= SP_MAX && ctx->hash != 0) {
+      double syncedTs = ctx->nowSec;
+      if (body && len > 0) {
+        cJSON *resp = net_json(body);
+        double srvTs = js_num(resp, "updatedAt", 0);
+        if (srvTs > syncedTs)
+          syncedTs = srvTs;
+        net_json_free(resp);
+      }
       CS.lastPushHash[ctx->profileId] = ctx->hash;
-      char tsKey[32], tsBuf[32];
+      char tsKey[32], tsBuf[32], editKey[36];
       snprintf(tsKey, sizeof tsKey, "csProfTs_%d", ctx->profileId);
-      snprintf(tsBuf, sizeof tsBuf, "%.0f", ctx->nowSec);
+      snprintf(editKey, sizeof editKey, "csLocalEditTs_%d", ctx->profileId);
+      snprintf(tsBuf, sizeof tsBuf, "%.0f", syncedTs);
       store_set(tsKey, tsBuf);
+      double localEditTs = atof(store_get(editKey, "0"));
+      if (localEditTs <= ctx->nowSec)
+        store_remove(editKey);
+      store_flush();
       CS.lastSerial = store_serial();
     }
     snprintf(CS.status, sizeof CS.status, "Synced (%d profiles)", sp_count());
@@ -583,6 +616,14 @@ void cloudsync_push_profile_now(int profileId) {
 void cloudsync_mark_pref_dirty(void) {
   if (!cloudsync_connected() || acct_is_nuvio() || !sb_signed_in())
     return;
+  int cur = sp_current();
+  if (cur >= 1 && cur <= SP_MAX) {
+    char editKey[36], tsBuf[32];
+    snprintf(editKey, sizeof editKey, "csLocalEditTs_%d", cur);
+    snprintf(tsBuf, sizeof tsBuf, "%.0f", (double)time(NULL));
+    store_set(editKey, tsBuf);
+    store_flush();
+  }
   CS.prefDirty = 1;
   CS.dirtyAt = SDL_GetTicks() | 1;
   CS.lastSerial = store_serial();
@@ -736,6 +777,14 @@ void cloudsync_init(void) {
   memset(&CS, 0, sizeof CS);
   CS.lastSerial = store_serial();
   CS.lastProf = sp_current();
+  if (CS.lastProf >= 1 && CS.lastProf <= SP_MAX) {
+    char editKey[36];
+    snprintf(editKey, sizeof editKey, "csLocalEditTs_%d", CS.lastProf);
+    if (atof(store_get(editKey, "0")) > 0.0) {
+      CS.prefDirty = 1;
+      CS.dirtyAt = SDL_GetTicks() | 1;
+    }
+  }
   if (cloudsync_connected())
     cloudsync_pull_now(0);
 }

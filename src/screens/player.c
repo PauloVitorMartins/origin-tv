@@ -1999,8 +1999,9 @@ static void set_ext_sub(int list, const SubEntry *e, int automatic) {
   if (mkv)
     mkv_select(mkv, -1);
   sub_begin();
-  sync_auto_arm(); /* CUSTOM_FORK: always auto-sync external subtitles (even when MKV has embedded tracks or chosen manually) */
-  fprintf(stderr, "[subs] chose external %s/%s\n", e->addon, e->lang);
+  /* CUSTOM_FORK: NEVER auto-sync when the user manually picks a subtitle!
+     Auto-sync is armed exclusively by auto_external() on initial video open. */
+  fprintf(stderr, "[subs] chose external %s/%s (%s)\n", e->addon, e->lang, automatic ? "auto" : "manual");
   if (!automatic) {
     TmPick t = { .kind = TM_SUB_ADDON };
     snprintf(t.lang, sizeof t.lang, "%s", e->lang);
@@ -2189,11 +2190,11 @@ static void sub_check(void) {
       mkv_select(mkv, -1);
     }
     refresh_tray(4);
-  } else if (!st && SL.wait && !SL.tv && !ST.mkvActive && !ST.mkvPending && now_() - (SL.ready ? SL.waitAt : SL.at) > 6 && k >= 0 && embKind[k] == 1 &&
+  } else if (!st && SL.wait && !SL.tv && !ST.mkvActive && !ST.mkvPending && now_() - (SL.ready ? SL.waitAt : SL.at) > 2.5 && k >= 0 && embKind[k] >= 1 &&
 #if SB_NATIVE_TEXT_FIRST
              !SL.nativeRejected && native_available(k)) {
 #else
-             tv_has_text(n)) { /* (#404) */
+             tv_has_text(n)) { /* (#404) CUSTOM_FORK: faster 2.5s interim ExoPlayer fallback so embedded tracks never look blank */
 #endif
     SL.tv = 1;
     video_select_text(n);
@@ -3231,8 +3232,9 @@ static void sync_by_ref(const char *why) {
   refresh_tray(4);
 }
 static void sync_auto_arm(void) {
-  /* CUSTOM_FORK: arm auto-sync for ALL external subtitles (including MKVs with embedded tracks — embedded tracks are the best sync reference!) */
-  if (!P.isTrailer) {
+  /* CUSTOM_FORK: Auto-sync runs ONLY on initial video open for unverified auto-picked external subtitles —
+     NEVER after the user manually selects a subtitle, and NEVER on already hash-verified / stream-bundled subs! */
+  if (!P.isTrailer && (P.subMode == SUB_AUTO_PICKED || P.subMode == SUB_INTERIM) && !P.curSubTrusted) {
     SY.autoWant = 1;
     SY.autoTok = SL.tok;
     SY.autoAt = now_();
@@ -3288,11 +3290,23 @@ static void subtrans_stop(void) {
   memset(&ST, 0, sizeof ST);
 }
 
+static const char *cur_sub_source_lang(void) {
+  if (!strncmp(P.curSub, "emb:", 4)) {
+    int n = atoi(P.curSub + 4);
+    for (int i = 0; i < P.nEmb; i++)
+      if (P.emb[i].idx == n && P.emb[i].lang[0])
+        return P.emb[i].lang;
+  } else if (!strncmp(P.curSub, "ext:", 4) && P.pick.lang[0]) {
+    return P.pick.lang;
+  }
+  return NULL;
+}
+
 static void subtrans_begin_cues(const char *tl, int quiet) {
   if (!P.cues || P.ncues <= 0)
     return;
   subtrans_free_batch();
-  ST.job = subtrans_start(P.cues, P.ncues, tl, video_time());
+  ST.job = subtrans_start_from(P.cues, P.ncues, cur_sub_source_lang(), tl, video_time());
   if (!ST.job) {
     snprintf(ST.st, sizeof ST.st, "%s", T("Couldn’t translate"));
     if (!quiet)
@@ -3432,7 +3446,7 @@ static int subtrans_mkv_pull_and_start(int initial) {
     free(bm);
     return 0;
   }
-  ST.job = subtrans_start(bc, bn, ST.targetLang, video_time());
+  ST.job = subtrans_start_from(bc, bn, cur_sub_source_lang(), ST.targetLang, video_time());
   if (!ST.job) {
     subs_free(bc, bn);
     free(bm);
@@ -3601,6 +3615,17 @@ static void subtrans_tick(void) {
     /* CUSTOM_FORK: Never pop up "Subtitles translated" toast over the movie — status stays cleanly in the Subtitles tray */
   } else {
     snprintf(ST.st, sizeof ST.st, "%s", T("Couldn’t translate"));
+    /* CUSTOM_FORK: If embedded MKV translation fails, immediately restore native MKV rendering so subtitles NEVER go blank! */
+    if (ST.mkvActive && !strncmp(P.curSub, "emb:", 4)) {
+      ST.mkvActive = 0;
+      subs_free(P.cues, P.ncues);
+      P.cues = NULL;
+      P.ncues = 0;
+      free(ST.cueDone);
+      ST.cueDone = NULL;
+      ST.cueDoneCap = 0;
+      cueTimesGen++;
+    }
     if (!wasQuiet)
       toast(T("Couldn’t translate subtitles"), 3000, NULL);
   }
@@ -3672,6 +3697,12 @@ static void sync_tick(void) {
       fprintf(stderr, "[sync] (by itself) %s: left as it is\n",
               P.subDelay != 0 ? "a delay was set meanwhile" : "already in sync");
       sync_end("");
+      return;
+    }
+    if (!SY.quiet && fabs(sh) < 0.35 && fabs(r.f - 1) < 0.0005) {
+      /* Already synced within 0.35s — do NOT shift timestamps! */
+      sync_end(T("Already in sync"));
+      toast(T("Subtitles are already in sync"), 2500, NULL);
       return;
     }
     if (!strncmp(P.curSub, "emb:", 4) && !ST.mkvActive) {
@@ -11924,8 +11955,22 @@ static void draw_subs(void) {
       gfx_opacity_pop();
     return;
   } /* styled (libass) */
-  if (!strncmp(P.curSub, "emb:", 4) && SL.mkv && !SL.tv && !ST.mkvActive &&
-      mkv) { /* the file's own lines (the TV draws them while it holds the track) */
+  /* CUSTOM_FORK: When live-translating an embedded MKV track (ST.mkvActive), check if P.cues covers video_time();
+     if not (e.g. immediately after a seek while the new chunk is harvesting), seamlessly fall back to mkv_lines_at()! */
+  int useMkvDirect = !strncmp(P.curSub, "emb:", 4) && SL.mkv && !SL.tv && mkv && !ST.mkvActive;
+  if (!useMkvDirect && ST.mkvActive && !strncmp(P.curSub, "emb:", 4) && SL.mkv && !SL.tv && mkv) {
+    double curT = video_time() - P.subDelay;
+    int covered = 0;
+    for (int i = 0; i < P.ncues; i++) {
+      if (curT >= P.cues[i].s && curT <= P.cues[i].e) {
+        covered = 1;
+        break;
+      }
+    }
+    if (!covered)
+      useMkvDirect = 1;
+  }
+  if (useMkvDirect) { /* the file's own lines (the TV draws them while it holds the track) */
     MkvLine ls[8];
     static char tb[4096];
     int n = mkv_lines_at(mkv, atoi(P.curSub + 4), video_time() - P.subDelay, ls, 8, tb, sizeof tb);

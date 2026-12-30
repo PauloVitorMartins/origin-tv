@@ -1,7 +1,8 @@
-/* CUSTOM_FORK: Native on-the-fly subtitle translator (direct Google Translate gtx, batched & progressive) */
+/* CUSTOM_FORK: Native on-the-fly subtitle translator powered by Cloudflare Workers AI (m2m100-1.2b) */
 #include "core/subtrans.h"
 #include "core/json.h"
 #ifndef SB_SUBTRANS_PURE
+#include "core/cloudsync.h"
 #include "core/net.h"
 #include <pthread.h>
 #include <unistd.h>
@@ -11,8 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define ST_BATCH_MAX_CUES 36
-#define ST_BATCH_MAX_CHARS 2200
+#define ST_BATCH_MAX_CUES 12
+#define ST_BATCH_MAX_CHARS 1600
 
 int subtrans_target_code(const char *lang, char *out, size_t cap) {
   if (!out || cap < 4)
@@ -222,7 +223,29 @@ int subtrans_parse_response(const char *json, int expectedCount, char **outTexts
   for (int i = 0; i < expectedCount; i++)
     outTexts[i] = NULL;
   cJSON *root = cJSON_Parse(json);
-  if (!root || !cJSON_IsArray(root)) {
+  if (!root)
+    return 0;
+  /* CUSTOM_FORK: Native Cloudflare Workers AI JSON response: { "ok": true, "translations": ["...", ...] } */
+  if (cJSON_IsObject(root)) {
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "translations");
+    int found = 0;
+    if (cJSON_IsArray(arr)) {
+      int n = cJSON_GetArraySize(arr);
+      if (n > expectedCount)
+        n = expectedCount;
+      for (int i = 0; i < n; i++) {
+        const cJSON *it = cJSON_GetArrayItem(arr, i);
+        if (cJSON_IsString(it) && it->valuestring && it->valuestring[0]) {
+          outTexts[i] = clean_cue_text(it->valuestring, strlen(it->valuestring));
+          if (outTexts[i] && outTexts[i][0])
+            found++;
+        }
+      }
+    }
+    cJSON_Delete(root);
+    return found;
+  }
+  if (!cJSON_IsArray(root)) {
     cJSON_Delete(root);
     return 0;
   }
@@ -276,32 +299,6 @@ int subtrans_parse_response(const char *json, int expectedCount, char **outTexts
 
 #ifndef SB_SUBTRANS_PURE
 
-static char *url_encode_q(const char *s) {
-  size_t n = strlen(s);
-  char *out = malloc(n * 3 + 4);
-  if (!out)
-    return NULL;
-  static const char hex[] = "0123456789ABCDEF";
-  size_t o = 0;
-  out[o++] = 'q';
-  out[o++] = '=';
-  for (size_t i = 0; i < n; i++) {
-    unsigned char c = (unsigned char)s[i];
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-        c == '.' || c == '~') {
-      out[o++] = (char)c;
-    } else if (c == ' ') {
-      out[o++] = '+';
-    } else {
-      out[o++] = '%';
-      out[o++] = hex[c >> 4];
-      out[o++] = hex[c & 15];
-    }
-  }
-  out[o] = 0;
-  return out;
-}
-
 struct SubTrans {
   pthread_mutex_t mu;
   int refs;
@@ -310,7 +307,10 @@ struct SubTrans {
   int okBatches;
   int total;
   int doneCount;
+  char source[16];
   char target[16];
+  char apiUrl[420];
+  char authTok[256];
   double startTime;
   Cue *src;          /* private copy of cues */
   char **translated; /* translated[i] != NULL when cue i is ready */
@@ -361,11 +361,8 @@ static void *st_worker(void *arg) {
   for (int i = 0; i < pivot; i++)
     order[oi++] = i;
 
-  char url[256];
-  snprintf(url, sizeof url, "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%s&dt=t",
-           st->target);
-  const char *hdr = "Content-Type: application/x-www-form-urlencoded; charset=UTF-8\n"
-                    "User-Agent: Mozilla/5.0 (Linux; Android 12; TV) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36";
+  char hdr[512];
+  snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\nContent-Type: application/json", st->authTok);
 
   void *dnsCache = net_post_cache_new();
   int pos = 0;
@@ -383,19 +380,31 @@ static void *st_worker(void *arg) {
       chars += tl + 12;
       pos++;
     }
-    char *raw = subtrans_build_batch(st->src, bIdx, bc);
-    if (!raw)
-      continue;
-    char *form = url_encode_q(raw);
-    free(raw);
-    if (!form)
+    cJSON *req = cJSON_CreateObject();
+    cJSON *arr = req ? cJSON_CreateArray() : NULL;
+    if (!req || !arr) {
+      cJSON_Delete(req);
+      cJSON_Delete(arr);
+      break;
+    }
+    if (st->source[0])
+      cJSON_AddStringToObject(req, "source", st->source);
+    cJSON_AddStringToObject(req, "target", st->target);
+    for (int k = 0; k < bc; k++) {
+      const char *t = st->src[bIdx[k]].t;
+      cJSON_AddItemToArray(arr, cJSON_CreateString(t ? t : ""));
+    }
+    cJSON_AddItemToObject(req, "texts", arr);
+    char *body = cJSON_PrintUnformatted(req);
+    cJSON_Delete(req);
+    if (!body)
       continue;
 
     int status = 0, unsent = 0, dnsGen = 0;
     size_t rlen = 0;
     NetPost np = { .cache = dnsCache };
-    unsigned char *resp = net_post_sync(url, hdr, form, strlen(form), &rlen, &status, 12000, &unsent, &dnsGen, &np);
-    free(form);
+    unsigned char *resp = net_post_sync(st->apiUrl, hdr, body, strlen(body), &rlen, &status, 25000, &unsent, &dnsGen, &np);
+    free(body);
     if (st->cancel) {
       free(resp);
       break;
@@ -421,8 +430,12 @@ static void *st_worker(void *arg) {
         pthread_mutex_unlock(&st->mu);
         free(outs);
       }
-      consecFail = 0;
+      if (parsed > 0)
+        consecFail = 0;
+      else
+        consecFail++;
     } else {
+      fprintf(stderr, "[subtrans] /api/translate batch failed (HTTP %d, %u bytes)\n", status, (unsigned)rlen);
       consecFail++;
       pthread_mutex_lock(&st->mu);
       st->doneCount += bc;
@@ -431,9 +444,9 @@ static void *st_worker(void *arg) {
     free(resp);
     if (consecFail >= 3)
       break;
-    /* Gentle 80ms pacing between batches to avoid rate-limiting on long movies */
+    /* Gentle 40ms pacing between Workers AI batches */
     if (pos < n && !st->cancel)
-      usleep(80000);
+      usleep(40000);
   }
   if (dnsCache)
     net_post_cache_free(dnsCache);
@@ -446,12 +459,17 @@ static void *st_worker(void *arg) {
   return NULL;
 }
 
-SubTrans *subtrans_start(const Cue *cues, int n, const char *targetLang, double startTime) {
+SubTrans *subtrans_start_from(const Cue *cues, int n, const char *sourceLang, const char *targetLang, double startTime) {
   if (!cues || n <= 0)
     return NULL;
-  char tl[16];
+  char tl[16], tok[256], base[320];
   if (!subtrans_target_code(targetLang, tl, sizeof tl))
     return NULL;
+  if (!cloudsync_auth_token(tok, sizeof tok)) {
+    fprintf(stderr, "[subtrans] Cloud Sync not paired: cannot reach /api/translate\n");
+    return NULL;
+  }
+  cloudsync_base_url(base, sizeof base);
   SubTrans *st = calloc(1, sizeof *st);
   if (!st)
     return NULL;
@@ -472,7 +490,14 @@ SubTrans *subtrans_start(const Cue *cues, int n, const char *targetLang, double 
   }
   st->total = n;
   st->startTime = startTime;
+  if (sourceLang && *sourceLang) {
+    char sl[16];
+    if (subtrans_target_code(sourceLang, sl, sizeof sl))
+      snprintf(st->source, sizeof st->source, "%s", sl);
+  }
   snprintf(st->target, sizeof st->target, "%s", tl);
+  snprintf(st->apiUrl, sizeof st->apiUrl, "%s/api/translate", base);
+  snprintf(st->authTok, sizeof st->authTok, "%s", tok);
   pthread_mutex_init(&st->mu, NULL);
   st->refs = 2; /* caller + worker */
   pthread_t th;
@@ -483,6 +508,10 @@ SubTrans *subtrans_start(const Cue *cues, int n, const char *targetLang, double 
   }
   pthread_detach(th);
   return st;
+}
+
+SubTrans *subtrans_start(const Cue *cues, int n, const char *targetLang, double startTime) {
+  return subtrans_start_from(cues, n, NULL, targetLang, startTime);
 }
 
 int subtrans_poll(SubTrans *st, Cue *dst, int dstN, int *doneOut, int *totalOut, int *patchedOut) {

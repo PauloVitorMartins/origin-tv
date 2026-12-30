@@ -494,17 +494,22 @@ void store_scope_swap(const char *from, const char *to, const char *const *keys,
     if (rename(p, aside) == 0)
       fprintf(stderr, "[store] %s could not be read: kept as %s\n", p, aside);
   }
-  if (in)
-    for (int i = 0; i < n; i++) {
-      cJSON *v = cJSON_DetachItemFromObjectCaseSensitive(in, keys[i]);
-      if (v)
-        cJSON_AddItemToObject(store_root_live(), keys[i], v);
-    }
+  /* CUSTOM_FORK: Apply SEEN first (wildcard/legacy keys), THEN restore explicit top-level keys[]
+     replacing any overlapping key in place. Previously, keys present in both sp_keys() and SEEN_KEYS[]
+     were detached before seen_copy() and then wiped by seen_put() on every profile swap! */
   seen = in ? cJSON_DetachItemFromObjectCaseSensitive(in, SEEN) : NULL;
   if (cJSON_IsObject(seen))
     seen_put(seen);
   else
     cJSON_Delete(seen);
+  if (in)
+    for (int i = 0; i < n; i++) {
+      cJSON *v = cJSON_DetachItemFromObjectCaseSensitive(in, keys[i]);
+      if (v) {
+        cJSON_DeleteItemFromObjectCaseSensitive(store_root_live(), keys[i]);
+        cJSON_AddItemToObject(store_root_live(), keys[i], v);
+      }
+    }
   if (in)
     live_marker(to, 1);
   cJSON_Delete(in);

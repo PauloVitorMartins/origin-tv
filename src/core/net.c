@@ -1833,7 +1833,26 @@ static unsigned char *fetch_sync_once(const char *url, const char *hdr, const vo
     f_easy_setopt(c, CURLOPT_SHARE, (CURLSH *)np->cache);
     f_easy_setopt(c, CURLOPT_DNS_CACHE_TIMEOUT, 300L); /* (longer than a run; not -1: 8.11 then prunes all) */
   }
-  struct curl_slist *hs = hdr ? f_slist_append(NULL, hdr) : NULL;
+  /* CUSTOM_FORK: Properly split multi-line headers on '\n' (single slist_append with '\n' fails on libcurl >= 7.80!) */
+  struct curl_slist *hs = NULL;
+  if (hdr && *hdr) {
+    const char *p = hdr;
+    while (*p) {
+      const char *nl = strchr(p, '\n');
+      size_t n = nl ? (size_t)(nl - p) : strlen(p);
+      while (n > 0 && p[n - 1] == '\r')
+        n--;
+      if (n > 0 && n < 1024) {
+        char line[1024];
+        memcpy(line, p, n);
+        line[n] = 0;
+        hs = f_slist_append(hs, line);
+      }
+      if (!nl)
+        break;
+      p = nl + 1;
+    }
+  }
   if (hs)
     f_easy_setopt(c, CURLOPT_HTTPHEADER, hs);
   f_easy_setopt(c, CURLOPT_URL, url);

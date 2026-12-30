@@ -556,9 +556,8 @@ static int by_timing(SubSync *j, double *d, double *f, float *sc, TimingAns *tm)
   *d = round(best.d * 100) / 100;
   *f = best.f;
   *sc = (float)s2;
-  /* CUSTOM_FORK: Dual precision gate — standard high-score lock OR overwhelming statistical peak (z >= 6.2)
-     so translated subtitles (e.g. PT-BR synced against EN MKV tracks) never falsely fail with "unsure"! */
-  ok = (s2 >= 0.45 && m >= 0.08 && bestZ >= 4.0) || (bestZ >= 6.2 && m >= 0.09 && s2 >= 0.34);
+  /* CUSTOM_FORK: Strict precision gate so mismatched or sparse tracks can never falsely shift an in-sync subtitle */
+  ok = (s2 >= 0.48 && m >= 0.10 && bestZ >= 4.5) || (bestZ >= 6.8 && m >= 0.12 && s2 >= 0.40);
   {
     char ln[300];
     int o = 0;
@@ -1285,6 +1284,52 @@ static double vad_pearson(const double *xs, int nx, double fs, double dd, const 
   return dot / sqrt(totVadSq * sumM2);
 }
 
+static double vad_pearson_one_win(const double *xs, int nx, double fs, double dd, double ws, double winLenS,
+                                  const float *v, float vSq, int binsPerWin, unsigned char *maskBuf) {
+  if (vSq < 1e-6f)
+    return -1.0;
+  double we = ws + winLenS;
+  double invBin = (double)binsPerWin / winLenS;
+  memset(maskBuf, 0, (size_t)binsPerWin);
+  double wantLo = (ws - dd - 20.0) / fs;
+  int lo = 0, hi = nx;
+  while (lo < hi) {
+    int m = (lo + hi) >> 1;
+    if (xs[2 * m] < wantLo)
+      lo = m + 1;
+    else
+      hi = m;
+  }
+  for (int i = lo; i < nx; i++) {
+    double s1 = xs[2 * i] * fs + dd;
+    if (s1 >= we)
+      break;
+    double e1 = xs[2 * i + 1] * fs + dd;
+    if (e1 <= ws)
+      continue;
+    int b0 = (int)floor((s1 - ws) * invBin);
+    int b1 = (int)floor((e1 - ws) * invBin);
+    if (b0 < 0)
+      b0 = 0;
+    if (b1 >= binsPerWin)
+      b1 = binsPerWin - 1;
+    for (int b = b0; b <= b1; b++)
+      maskBuf[b] = 1;
+  }
+  double dot = 0.0, wSum = 0.0;
+  for (int b = 0; b < binsPerWin; b++) {
+    if (maskBuf[b]) {
+      dot += v[b];
+      wSum += 1.0;
+    }
+  }
+  double wMean = wSum / (double)binsPerWin;
+  double sumM2 = wSum * (1.0 - wMean);
+  if (wSum < 8.0 || sumM2 < 4.0)
+    return -1.0;
+  return dot / sqrt((double)vSq * sumM2);
+}
+
 int subsync_correlate_vad(const double *xs, int nx, const double *winStarts, int nwin, double winLenS,
                           const unsigned char *bins, int binsPerWin, double maxShiftS, volatile int *cancel,
                           double *outD, double *outF, float *outScore, double *outZ) {
@@ -1317,8 +1362,17 @@ int subsync_correlate_vad(const double *xs, int nx, const double *winStarts, int
   if (activeWins == 0)
     goto out;
 
-  /* Coarse 150ms sweep across all 7 FPS ratios (or just 1.0 when only 1 window is available) */
-  int nScales = (nwin >= 2 && fabs(winStarts[nwin - 1] - winStarts[0]) >= 180.0) ? 7 : 1;
+  /* Measure zero-shift baseline r0 near (d = 0, f = 1.0) BEFORE searching:
+     an already-synced subtitle must NEVER be shifted by a noise spike elsewhere! */
+  double r0 = -1.0;
+  for (int s = -6; s <= 6; s++) {
+    double r = vad_pearson(xs, nx, 1.0, s * 0.05, winStarts, nwin, winLenS, normVad, vadSq, binsPerWin, maskBuf);
+    if (r > r0)
+      r0 = r;
+  }
+
+  /* Coarse 150ms sweep: only test non-1.0 FPS ratios when windows span >= 7 minutes (420s) */
+  int nScales = (nwin >= 2 && fabs(winStarts[nwin - 1] - winStarts[0]) >= 420.0) ? 7 : 1;
   double coarseStep = 0.15;
   int nd = (int)floor(2.0 * maxShiftS / coarseStep) + 1;
   double *cs = malloc((size_t)nd * sizeof *cs);
@@ -1326,6 +1380,7 @@ int subsync_correlate_vad(const double *xs, int nx, const double *winStarts, int
     goto out;
 
   double bestR = -1.0, bestD = 0.0, bestF = 1.0, bestZ = 0.0;
+  double bestR1 = -1.0; /* best correlation at 1.0x speed */
   double secondR = -1.0;
   double t0 = winStarts[0], t1 = winStarts[nwin - 1] + winLenS;
 
@@ -1390,9 +1445,11 @@ int subsync_correlate_vad(const double *xs, int nx, const double *winStarts, int
       double z = (locR - mean) / sd;
       if (nTop < 64)
         topCands[nTop++] = (VadPeak){ locR, fs, locD, z };
-      /* Slight tie-breaker preference (+0.015) for 1.0x speed so we never falsely stretch when 1.0x is equal */
-      double effR = locR + (si == 0 ? 0.015 : 0.0);
-      double curEff = bestR + (bestF == 1.0 ? 0.015 : 0.0);
+      if (si == 0 && locR > bestR1)
+        bestR1 = locR;
+      /* Strong preference (+0.08) for 1.0x speed so we never falsely stretch playback speed */
+      double effR = locR + (si == 0 ? 0.08 : 0.0);
+      double curEff = bestR + (bestF == 1.0 ? 0.08 : 0.0);
       if (effR > curEff) {
         bestR = locR;
         bestD = locD;
@@ -1411,13 +1468,53 @@ int subsync_correlate_vad(const double *xs, int nx, const double *winStarts, int
       secondR = topCands[i].r;
   }
   double margin = secondR > -0.5 ? bestR - secondR : bestR;
-  fprintf(stderr, "[subsync] audio-vad peak: %+.2f s x%.4f (r=%.3f, rival=%.3f, margin=%.3f, z=%.2f, wins=%d)\n",
-          bestD, bestF, bestR, secondR, margin, bestZ, activeWins);
-  if ((bestZ >= 3.8 && bestR >= 0.13 && margin >= 0.030) || (bestZ >= 5.0 && bestR >= 0.10 && margin >= 0.022)) {
+
+  /* Multi-window consensus: verify that independent audio windows agree on (bestD, bestF)! */
+  int agreeWins = 0;
+  for (int w = 0; w < nwin; w++) {
+    if (vadSq[w] <= 2.0f)
+      continue;
+    double rw = vad_pearson_one_win(xs, nx, bestF, bestD, winStarts[w], winLenS,
+                                    normVad + (size_t)w * (size_t)binsPerWin, vadSq[w], binsPerWin, maskBuf);
+    if (rw >= 0.16)
+      agreeWins++;
+  }
+  int needAgree = activeWins >= 2 ? 2 : 1;
+  int nearZero = (fabs(bestD) <= 0.40 && fabs(bestF - 1.0) < 0.0005);
+
+  fprintf(stderr,
+          "[subsync] audio-vad peak: %+.2f s x%.4f (r=%.3f, r0=%.3f, rival=%.3f, margin=%.3f, z=%.2f, agree=%d/%d)\n",
+          bestD, bestF, bestR, r0, secondR, margin, bestZ, agreeWins, activeWins);
+
+  /* Case 1: Already synced at (0, 1.0) — confirm in-sync without altering timestamps */
+  if (nearZero && bestR >= 0.18 && bestZ >= 4.0 && agreeWins >= needAgree) {
+    *outD = 0.0;
+    *outF = 1.0;
+    if (outScore)
+      *outScore = (float)bestR;
+    if (outZ)
+      *outZ = bestZ;
+    ok = 1;
+    goto out;
+  }
+  /* Case 2: Non-zero shift — require strict statistical lock, multi-window consensus,
+     and clear superiority over zero-shift baseline r0 (so good subtitles are NEVER desynced!) */
+  int beatsZero = (r0 < 0.15) || (bestR >= r0 + 0.10 && bestR >= r0 * 1.35);
+  int speedOk = (fabs(bestF - 1.0) < 0.0005) || (bestR >= bestR1 + 0.08);
+  if (agreeWins >= needAgree && beatsZero && speedOk && bestZ >= 5.0 && bestR >= 0.24 && margin >= 0.055) {
     *outD = round(bestD * 40.0) / 40.0; /* 25ms precision */
     *outF = bestF;
     if (outScore)
       *outScore = (float)bestR;
+    if (outZ)
+      *outZ = bestZ;
+    ok = 1;
+  } else if (r0 >= 0.20) {
+    /* Proposed shift failed strict gates, while zero-shift already correlates strongly -> keep in sync! */
+    *outD = 0.0;
+    *outF = 1.0;
+    if (outScore)
+      *outScore = (float)r0;
     if (outZ)
       *outZ = bestZ;
     ok = 1;

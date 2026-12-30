@@ -1701,6 +1701,191 @@ static void bill_backdrops(RecCand *picks, int np) {
     picks[i] = t;
   }
 }
+/* CUSTOM_FORK: Curate the 8-slot Billboard for editorial variety so a single watched title (e.g. Passion of the Christ)
+   can NEVER hijack all 8 hero cards! Blends global Trending/Top Charts/Acclaimed highlights with diverse personalized
+   picks (max 1 card per watched seed, max 2 cards per primary genre, movies+series balanced, capped by history breadth). */
+static int bill_key_in(const int *keys, int n, int key) {
+  for (int i = 0; i < n; i++)
+    if (keys[i] == key)
+      return 1;
+  return 0;
+}
+static int bill_excluded(const RecPrefs *P, const RecCand *c) {
+  if (!c || !c->tmdb || !c->backdrop[0] || c->adult)
+    return 1;
+  if (P->kind && c->kind != P->kind)
+    return 1;
+  if (P->noAnime && recs_is_anime(c))
+    return 1;
+  int k = recs_key(c->tmdb, c->kind);
+  for (int i = 0; i < P->nexclude; i++)
+    if (P->exclude[i] == k)
+      return 1;
+  return 0;
+}
+static int bill_genre_count(const RecCand *out, int nb, int g0) {
+  if (g0 <= 0)
+    return 0;
+  int cnt = 0;
+  for (int i = 0; i < nb; i++)
+    if (out[i].ng > 0 && out[i].genres[0] == g0)
+      cnt++;
+  return cnt;
+}
+static void bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDef *defs, RecCand *const *rc,
+                        const int *rn, int nd, const RecPrefs *P, int nSeeds, char onlyKind) {
+  int np = *npOut;
+  if (np > maxPicks)
+    np = maxPicks;
+  RecCand orig[64];
+  int nOrig = np < 64 ? np : 64;
+  if (nOrig > 0)
+    memcpy(orig, picks, (size_t)nOrig * sizeof *orig);
+
+  /* 1. Build global editorial pool from Trending, Top Charts, New Releases, and Acclaimed rows already fetched */
+  RecCand glob[96];
+  int nGlob = 0;
+  int gKeys[96];
+  static const unsigned char fams[] = { RF_TREND, RF_CHART, RF_NEW, RF_ACCLAIM };
+  for (int fi = 0; fi < 4 && nGlob < 96; fi++) {
+    for (int d = 0; d < nd && nGlob < 96; d++) {
+      if (defs[d].family != fams[fi] || !rc[d] || rn[d] <= 0)
+        continue;
+      int take = rn[d] < 12 ? rn[d] : 12;
+      for (int i = 0; i < take && nGlob < 96; i++) {
+        const RecCand *c = &rc[d][i];
+        if (bill_excluded(P, c))
+          continue;
+        if (onlyKind && c->kind != onlyKind)
+          continue;
+        if (c->vote < 6.4f || c->votes < 80)
+          continue;
+        int k = recs_key(c->tmdb, c->kind);
+        if (bill_key_in(gKeys, nGlob, k))
+          continue;
+        gKeys[nGlob] = k;
+        glob[nGlob++] = *c;
+      }
+    }
+  }
+  /* Relaxed global pass if very few high-vote entries were found */
+  if (nGlob < BILL) {
+    for (int fi = 0; fi < 4 && nGlob < 96; fi++) {
+      for (int d = 0; d < nd && nGlob < 96; d++) {
+        if (defs[d].family != fams[fi] || !rc[d] || rn[d] <= 0)
+          continue;
+        for (int i = 0; i < rn[d] && nGlob < 96; i++) {
+          const RecCand *c = &rc[d][i];
+          if (bill_excluded(P, c))
+            continue;
+          if (onlyKind && c->kind != onlyKind)
+            continue;
+          int k = recs_key(c->tmdb, c->kind);
+          if (bill_key_in(gKeys, nGlob, k))
+            continue;
+          gKeys[nGlob] = k;
+          glob[nGlob++] = *c;
+        }
+      }
+    }
+  }
+
+  /* 2. Cap personalized billboard slots based on how many distinct watched seeds the profile has:
+     1 watched movie -> AT MOST 1 billboard card out of 8; 5+ watched titles -> up to 4 out of 8! */
+  int maxPers = nSeeds <= 0 ? 0 : nSeeds == 1 ? 1 : nSeeds == 2 ? 2 : nSeeds <= 4 ? 3 : 4;
+  int usedKeys[BILL];
+  int seedUsed[RECS_MAX_SEEDS + 2];
+  memset(seedUsed, 0, sizeof seedUsed);
+  RecCand curated[BILL];
+  int nb = 0, persCount = 0;
+
+  /* 3. Interleave Global Trending/Acclaimed & Diverse Personalized picks (max 1 per seed, max 2 per primary genre) */
+  for (int slot = 0; slot < BILL * 2 && nb < BILL; slot++) {
+    int wantPers = (slot % 2 == 1) && persCount < maxPers;
+    char wantKind = onlyKind ? onlyKind : ((nb % 2 == 0) ? 'm' : 't');
+    int picked = 0;
+    if (wantPers) {
+      for (int pass = 0; pass < 2 && !picked; pass++) {
+        for (int i = 0; i < nOrig; i++) {
+          const RecCand *c = &orig[i];
+          if (!c->backdrop[0])
+            continue;
+          if (onlyKind && c->kind != onlyKind)
+            continue;
+          if (pass == 0 && !onlyKind && c->kind != wantKind)
+            continue;
+          int k = recs_key(c->tmdb, c->kind);
+          if (bill_key_in(usedKeys, nb, k))
+            continue;
+          int sd = (c->bestSeed >= 0 && c->bestSeed < RECS_MAX_SEEDS) ? c->bestSeed : RECS_MAX_SEEDS;
+          if (seedUsed[sd] >= 1)
+            continue;
+          int g0 = c->ng > 0 ? c->genres[0] : 0;
+          if (bill_genre_count(curated, nb, g0) >= 2)
+            continue;
+          usedKeys[nb] = k;
+          curated[nb++] = *c;
+          seedUsed[sd]++;
+          persCount++;
+          picked = 1;
+          break;
+        }
+      }
+    }
+    if (!picked) {
+      for (int pass = 0; pass < 2 && !picked; pass++) {
+        for (int i = 0; i < nGlob; i++) {
+          const RecCand *c = &glob[i];
+          if (pass == 0 && !onlyKind && c->kind != wantKind)
+            continue;
+          int k = recs_key(c->tmdb, c->kind);
+          if (bill_key_in(usedKeys, nb, k))
+            continue;
+          int g0 = c->ng > 0 ? c->genres[0] : 0;
+          if (bill_genre_count(curated, nb, g0) >= 2)
+            continue;
+          usedKeys[nb] = k;
+          curated[nb++] = *c;
+          picked = 1;
+          break;
+        }
+      }
+    }
+  }
+  /* 4. Backfill any remaining slots from global pool first, then personal picks (relaxed genre cap) */
+  for (int i = 0; i < nGlob && nb < BILL; i++) {
+    int k = recs_key(glob[i].tmdb, glob[i].kind);
+    if (!bill_key_in(usedKeys, nb, k)) {
+      usedKeys[nb] = k;
+      curated[nb++] = glob[i];
+    }
+  }
+  for (int i = 0; i < nOrig && nb < BILL; i++) {
+    if (!orig[i].backdrop[0])
+      continue;
+    int k = recs_key(orig[i].tmdb, orig[i].kind);
+    if (!bill_key_in(usedKeys, nb, k)) {
+      usedKeys[nb] = k;
+      curated[nb++] = orig[i];
+    }
+  }
+  if (nb == 0) {
+    bill_backdrops(picks, np);
+    return;
+  }
+  /* Place curated[0..nb-1] at picks[0..nb-1] and non-billboard personalized picks starting at picks[BILL] */
+  for (int i = 0; i < nb; i++)
+    picks[i] = curated[i];
+  int outIdx = nb;
+  if (nb == BILL) {
+    for (int i = 0; i < nOrig && outIdx < maxPicks; i++) {
+      int k = recs_key(orig[i].tmdb, orig[i].kind);
+      if (!bill_key_in(usedKeys, nb, k))
+        picks[outIdx++] = orig[i];
+    }
+  }
+  *npOut = outIdx;
+}
 /* returns 1 when the page went out */
 static int kind_page(const KIn *K, int pg) {
   const char kind = PG_KIND[pg];
@@ -1798,7 +1983,7 @@ static int kind_page(const KIn *K, int pg) {
     np = rc[tpd] ? recs_filter(rc[tpd], rn[tpd], &P2, picks, 60) : 0;
   else if (K->nx)
     np = recs_top_picks(K->D, K->nx, K->taste, &P2, 28, picks, 60);
-  bill_backdrops(picks, np);
+  bill_curate(picks, &np, 60, defs, rc, rn, nd, &P2, K->nx, kind);
   for (int d = 0; d < nd; d++) {
     RecRowIn *r = &in[d];
     r->def = &defs[d];
@@ -2099,7 +2284,7 @@ static int run(RunCfg *c) {
   P.today = c->today;
   P.minMovieAge = c->hideCinema ? 30 : 0;
   np = nx ? recs_top_picks(D, nx, taste, &P, 28, picks, 60) : 0;
-  bill_backdrops(picks, np);
+  bill_curate(picks, &np, 60, rs.defs, rs.rc, rs.rn, nd, &P, nx, 0);
   for (int d = 0; d < nd; d++) {
     RecRowIn *r = &in[d];
     r->def = &rs.defs[d];

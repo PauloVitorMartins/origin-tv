@@ -780,5 +780,7 @@
   "How long a card waits before expanding into preview": "Tempo de espera antes do cartão expandir para a prévia",
   "Re-fetches TMDB For You suggestions on Home, Movies and Shows using your latest watching": "Rebusca as sugestões do TMDB no Início, Filmes e Séries com base no que você assistiu recentemente",
   "Classic Android TV & Projectivy launcher row (synced with Trakt; Google TV restricts non-Play Store apps)": "Linha do launcher no Android TV clássico e Projectivy (sincronizada com o Trakt; Google TV restringe apps fora da Play Store)",
-  "Next rec": "Próxima"
+  "Next rec": "Próxima",
+  "Already in sync": "Já sincronizada",
+  "Subtitles are already in sync": "A legenda já está sincronizada"
 }
