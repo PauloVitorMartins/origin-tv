@@ -16,6 +16,7 @@ void cloudsync_disconnect(void);
 int cloudsync_connected(void);
 const char *cloudsync_status_text(void);
 void cloudsync_base_url(char *out, size_t cap); /* configured Worker URL or default CinePaulo Worker */
+int cloudsync_auth_token(char *out, size_t cap); /* returns 1 + copies device Bearer token when connected */
 /* Bidirectional TV -> Cloud Sync profile metadata update (pinPlain == NULL leaves existing PIN untouched) */
 void cloudsync_push_profile_meta(int profileId, const char *name, unsigned color, const char *avatar, const char *pinPlain);
 int cloudsync_save_trakt_app(const char *client_id, const char *client_secret);

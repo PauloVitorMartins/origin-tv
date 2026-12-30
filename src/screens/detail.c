@@ -23,6 +23,8 @@
 #include "core/iptv.h"
 #include "core/tmdb.h"
 #include "core/traktrows.h" /* CUSTOM_FORK: Trakt Watchlist, 5-star ratings & personal lists directly from Details */
+#include "core/cloudsync.h"
+#include "screens/party_ui.h" /* CUSTOM_FORK: Recommend to family profiles overlay */
 #include "core/trailer.h"
 #include "platform/plat.h" /* CUSTOM_FORK: KB_NAME / plat_text_input */
 #include "ui/osk.h" /* CUSTOM_FORK: New Trakt list keyboard */
@@ -608,7 +610,7 @@ static void play_best(void) {
 }
 
 /* ---- buttons: Play (best stream on), Trailer, Similar, Library, Sources, Trakt, Reviews, the watched eye ---- */
-enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, B_SYNOPSIS, B_SHUFFLE, B_SOURCES, B_TRAKT, NB_KIND };
+enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, B_SYNOPSIS, B_SHUFFLE, B_SOURCES, B_TRAKT, B_RECOMMEND, NB_KIND };
 static const char *desc_text(void);
 static int desc_cut(void);
 static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
@@ -643,6 +645,10 @@ static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   case B_TRAKT:
     *icon = "g_star";
     snprintf(out, cap, "%s", T("Trakt"));
+    break;
+  case B_RECOMMEND:
+    *icon = "g_heart";
+    snprintf(out, cap, "%s", T("Recommend"));
     break;
   case B_SHUFFLE:
     *icon = "shuffle";
@@ -760,6 +766,8 @@ static void make_btns(void) {
   ADD_BTN(B_SOURCES); /* CUSTOM_FORK: always show Sources button beside Library & Similar */
   if (traktrows_available() && imdb_of(im, sizeof im)[0])
     ADD_BTN(B_TRAKT); /* CUSTOM_FORK: direct Trakt 5-Star Rating */
+  if (cloudsync_connected() && imdb_of(im, sizeof im)[0])
+    ADD_BTN(B_RECOMMEND); /* CUSTOM_FORK: recommend title to family profiles */
   if (imdb_of(im, sizeof im)[0])
     ADD_BTN(B_REVIEWS);
   ADD_BTN(B_EYE);
@@ -978,6 +986,7 @@ typedef struct {
 static struct {
   int open, mode, idx, rating, busy, listRemove; /* rating: 0..10 (half-star steps: 1=0.5 .. 10=5.0) */
   int rateScope, rateSe, rateEp; /* CUSTOM_FORK: TRAKT_SCOPE_MOVIE..TRAKT_SCOPE_EPISODE */
+  int rateZone, rateSeIdx, rateEpIdx, savedRating; /* CUSTOM_FORK: Smart 3-zone rating modal + inline season/ep picker */
   int availSe, availEp; /* current season & episode available to switch between in modal */
   int wSeIdx, wEpIdx; /* selected season/episode indices inside TK_MODE_WATCHED */
   int dTarget, dCalOpen, dCalZone, dYear, dMonth, dDay; /* CUSTOM_FORK: Trakt watched_at Calendar modal */
@@ -1329,9 +1338,41 @@ static void tk_find_ep_title(int se, int ep, char *out, size_t cap) {
   }
 }
 
+static void tk_sync_rate_indices(void) {
+  if (!is_series() || D.nseasons <= 0) {
+    TK.rateSeIdx = TK.rateEpIdx = 0;
+    return;
+  }
+  if (TK.rateSeIdx < 0 || TK.rateSeIdx >= D.nseasons) {
+    TK.rateSeIdx = 0;
+    for (int i = 0; i < D.nseasons; i++)
+      if (D.seasons[i].n > 0) {
+        TK.rateSeIdx = i;
+        break;
+      }
+  }
+  Season *se = &D.seasons[TK.rateSeIdx];
+  if (TK.rateEpIdx < 0 || TK.rateEpIdx >= se->neps)
+    TK.rateEpIdx = 0;
+  TK.availSe = se->n > 0 ? se->n : 1;
+  TK.availEp = (se->neps > 0) ? (int)js_num(se->eps[TK.rateEpIdx], "episode", js_num(se->eps[TK.rateEpIdx], "number", 1)) : 1;
+  if (TK.rateScope == TRAKT_SCOPE_SEASON || TK.rateScope == TRAKT_SCOPE_EPISODE)
+    TK.rateSe = TK.availSe;
+  else
+    TK.rateSe = 0;
+  if (TK.rateScope == TRAKT_SCOPE_EPISODE) {
+    TK.rateEp = TK.availEp;
+    tk_find_ep_title(TK.rateSe, TK.rateEp, TK.epTitle, sizeof TK.epTitle);
+  } else {
+    TK.rateEp = 0;
+    TK.epTitle[0] = 0;
+  }
+}
+
 static void tk_load_scope_rating(int snap) {
   int cur = traktrows_rating_of(TK.imdb, TK.rateScope, TK.rateSe, TK.rateEp);
-  int nextRt = (cur >= 1 && cur <= 10) ? cur : 8; /* prefill existing Trakt rating, else 4.0/5 */
+  TK.savedRating = (cur >= 1 && cur <= 10) ? cur : 0;
+  int nextRt = TK.savedRating > 0 ? TK.savedRating : 8; /* prefill existing Trakt rating, else 4.0/5 suggestion */
   if (snap) {
     TK.rating = nextRt;
     tk_sync_star_tweens(1);
@@ -1350,17 +1391,21 @@ static void tk_load_scope_rating(int snap) {
 static void tk_select_scope(int newScope, int snap) {
   if (!is_series())
     newScope = TRAKT_SCOPE_MOVIE;
-  if (newScope == TRAKT_SCOPE_SEASON && TK.availSe <= 0)
+  if (newScope == TRAKT_SCOPE_SEASON && D.nseasons <= 0 && TK.availSe <= 0)
     newScope = TRAKT_SCOPE_SHOW;
-  if (newScope == TRAKT_SCOPE_EPISODE && (TK.availSe <= 0 || TK.availEp <= 0))
+  if (newScope == TRAKT_SCOPE_EPISODE && D.nseasons <= 0 && (TK.availSe <= 0 || TK.availEp <= 0))
     newScope = TK.availSe > 0 ? TRAKT_SCOPE_SEASON : TRAKT_SCOPE_SHOW;
   TK.rateScope = newScope;
-  TK.rateSe = (newScope == TRAKT_SCOPE_SEASON || newScope == TRAKT_SCOPE_EPISODE) ? TK.availSe : 0;
-  TK.rateEp = (newScope == TRAKT_SCOPE_EPISODE) ? TK.availEp : 0;
-  if (TK.rateScope == TRAKT_SCOPE_EPISODE)
-    tk_find_ep_title(TK.rateSe, TK.rateEp, TK.epTitle, sizeof TK.epTitle);
-  else
-    TK.epTitle[0] = 0;
+  if (D.nseasons > 0) {
+    tk_sync_rate_indices();
+  } else {
+    TK.rateSe = (newScope == TRAKT_SCOPE_SEASON || newScope == TRAKT_SCOPE_EPISODE) ? TK.availSe : 0;
+    TK.rateEp = (newScope == TRAKT_SCOPE_EPISODE) ? TK.availEp : 0;
+    if (TK.rateScope == TRAKT_SCOPE_EPISODE)
+      tk_find_ep_title(TK.rateSe, TK.rateEp, TK.epTitle, sizeof TK.epTitle);
+    else
+      TK.epTitle[0] = 0;
+  }
   tk_load_scope_rating(snap);
 }
 
@@ -1478,6 +1523,24 @@ void detail_open_rate(int scope, int season, int episode) {
   }
   TK.availSe = aSe;
   TK.availEp = aEp;
+  TK.rateSeIdx = 0;
+  TK.rateEpIdx = 0;
+  if (is_series() && D.nseasons > 0) {
+    for (int i = 0; i < D.nseasons; i++) {
+      if (D.seasons[i].n == aSe) {
+        TK.rateSeIdx = i;
+        for (int e = 0; e < D.seasons[i].neps; e++) {
+          int en = (int)js_num(D.seasons[i].eps[e], "episode", js_num(D.seasons[i].eps[e], "number", 0));
+          if (en == aEp) {
+            TK.rateEpIdx = e;
+            break;
+          }
+        }
+        break;
+      }
+    }
+  }
+  TK.rateZone = 3; /* start focused directly on the Disney fluid Stars stage; Up adjusts Episode/Season/Scope */
   tk_select_scope(scope, 1);
   /* Subtle Disney welcome wave as the stars appear */
   for (int i = 0; i < 5; i++) {
@@ -1706,21 +1769,66 @@ static void trakt_submit_list_row(int rowIdx) {
 
 static void h_tk_star_foc(int rt, int b) {
   (void)b;
-  if (TK.open && TK.mode == TK_MODE_RATE && TK.rating != rt)
-    tk_set_rating(rt);
+  if (TK.open && TK.mode == TK_MODE_RATE) {
+    TK.rateZone = 3;
+    if (TK.rating != rt)
+      tk_set_rating(rt);
+  }
 }
 static void h_tk_star_act(int rt, int b) {
   (void)b;
   if (TK.open && TK.mode == TK_MODE_RATE) {
+    TK.rateZone = 3;
     tk_set_rating(rt);
     trakt_submit_rate();
   }
 }
 static void h_tk_scope_act(int sc, int b) {
   (void)b;
-  if (TK.open && TK.mode == TK_MODE_RATE && is_series() && TK.rateScope != sc) {
-    tk_select_scope(sc, 0);
+  if (TK.open && TK.mode == TK_MODE_RATE && is_series()) {
+    TK.rateZone = 0;
+    if (TK.rateScope != sc) {
+      tk_select_scope(sc, 0);
+      sound_focus();
+    }
+  }
+}
+static void tk_step_season(int dir) {
+  if (!is_series() || D.nseasons <= 1)
+    return;
+  int next = TK.rateSeIdx;
+  for (int tries = 0; tries < D.nseasons; tries++) {
+    next = (next + dir + D.nseasons) % D.nseasons;
+    if (D.seasons[next].n > 0)
+      break;
+  }
+  if (next != TK.rateSeIdx) {
+    TK.rateSeIdx = next;
+    TK.rateEpIdx = 0;
+    tk_sync_rate_indices();
+    tk_load_scope_rating(0);
     sound_focus();
+  }
+}
+static void tk_step_episode(int dir) {
+  if (!is_series() || D.nseasons <= 0 || TK.rateSeIdx < 0 || TK.rateSeIdx >= D.nseasons)
+    return;
+  Season *se = &D.seasons[TK.rateSeIdx];
+  if (se->neps <= 1)
+    return;
+  TK.rateEpIdx = (TK.rateEpIdx + dir + se->neps) % se->neps;
+  tk_sync_rate_indices();
+  tk_load_scope_rating(0);
+  sound_focus();
+}
+static void h_tk_se_step(int dir, int b) { (void)b; TK.rateZone = 1; tk_step_season(dir); }
+static void h_tk_ep_step(int dir, int b) { (void)b; TK.rateZone = 2; tk_step_episode(dir); }
+static void h_tk_remove_act(int a, int b) {
+  (void)a;
+  (void)b;
+  if (TK.open && TK.mode == TK_MODE_RATE) {
+    TK.rating = 0;
+    trakt_submit_rate();
   }
 }
 static void h_tk_row_foc(int r, int b) {
@@ -1775,27 +1883,94 @@ static int trakt_menu_key(int k) {
     return 1;
   }
   if (TK.mode == TK_MODE_RATE) {
-    if (k == K_LEFT) {
-      tk_set_rating(TK.rating > 0 ? TK.rating - 1 : 10);
+    int hasScopes = is_series() && (D.nseasons > 0 || TK.availSe > 0);
+    int hasSePick = hasScopes && (TK.rateScope == TRAKT_SCOPE_SEASON || TK.rateScope == TRAKT_SCOPE_EPISODE) && D.nseasons > 0;
+    int hasEpPick = hasScopes && TK.rateScope == TRAKT_SCOPE_EPISODE && D.nseasons > 0 &&
+                    TK.rateSeIdx >= 0 && TK.rateSeIdx < D.nseasons && D.seasons[TK.rateSeIdx].neps > 0;
+    int hasRemove = TK.savedRating > 0;
+
+    /* Build ordered list of visible zones: [0=Scope] [1=Season] [2=Episode] 3=Stars [4=Remove] */
+    int zs[5], nz = 0, curZ = 0;
+    if (hasScopes)
+      zs[nz++] = 0;
+    if (hasSePick)
+      zs[nz++] = 1;
+    if (hasEpPick)
+      zs[nz++] = 2;
+    zs[nz++] = 3;
+    if (hasRemove)
+      zs[nz++] = 4;
+    for (int i = 0; i < nz; i++)
+      if (zs[i] == TK.rateZone)
+        curZ = i;
+    TK.rateZone = zs[curZ];
+
+    if (k == K_UP && curZ > 0) {
+      TK.rateZone = zs[curZ - 1];
       sound_focus();
-    } else if (k == K_RIGHT) {
-      tk_set_rating(TK.rating < 10 ? TK.rating + 1 : 0);
+      return 1;
+    }
+    if (k == K_DOWN && curZ + 1 < nz) {
+      TK.rateZone = zs[curZ + 1];
       sound_focus();
-    } else if ((k == K_UP || k == K_DOWN) && is_series()) {
+      return 1;
+    }
+    if (TK.rateZone == 0 && hasScopes) {
       int opts[3], nopt = 0, curI = 0;
       opts[nopt++] = TRAKT_SCOPE_SHOW;
-      if (TK.availSe > 0)
-        opts[nopt++] = TRAKT_SCOPE_SEASON;
-      if (TK.availSe > 0 && TK.availEp > 0)
-        opts[nopt++] = TRAKT_SCOPE_EPISODE;
+      opts[nopt++] = TRAKT_SCOPE_SEASON;
+      opts[nopt++] = TRAKT_SCOPE_EPISODE;
       for (int i = 0; i < nopt; i++)
         if (opts[i] == TK.rateScope)
           curI = i;
-      if (nopt > 1) {
-        int nextI = (k == K_DOWN) ? (curI + 1) % nopt : (curI + nopt - 1) % nopt;
-        tk_select_scope(opts[nextI], 0);
+      if (k == K_LEFT && curI > 0) {
+        tk_select_scope(opts[curI - 1], 0);
+        sound_focus();
+      } else if (k == K_RIGHT && curI + 1 < nopt) {
+        tk_select_scope(opts[curI + 1], 0);
+        sound_focus();
+      } else if (k == K_OK) {
+        TK.rateZone = 3; /* Jump straight to stars on OK */
         sound_focus();
       }
+      return 1;
+    }
+    if (TK.rateZone == 1 && hasSePick) {
+      if (k == K_LEFT)
+        tk_step_season(-1);
+      else if (k == K_RIGHT)
+        tk_step_season(1);
+      else if (k == K_OK) {
+        TK.rateZone = hasEpPick ? 2 : 3;
+        sound_focus();
+      }
+      return 1;
+    }
+    if (TK.rateZone == 2 && hasEpPick) {
+      if (k == K_LEFT)
+        tk_step_episode(-1);
+      else if (k == K_RIGHT)
+        tk_step_episode(1);
+      else if (k == K_OK) {
+        TK.rateZone = 3;
+        sound_focus();
+      }
+      return 1;
+    }
+    if (TK.rateZone == 4 && hasRemove) {
+      if (k == K_OK) {
+        TK.rating = 0;
+        trakt_submit_rate();
+      }
+      return 1;
+    }
+    /* Zone 3: Fluid Disney Stars */
+    if (k == K_LEFT) {
+      tk_set_rating(TK.rating > 1 ? TK.rating - 1 : 10);
+      sound_focus();
+    } else if (k == K_RIGHT) {
+      tk_set_rating(TK.rating < 10 ? TK.rating + 1 : 1);
+      sound_focus();
     } else if (k == K_OK) {
       trakt_submit_rate();
     }
@@ -2016,94 +2191,182 @@ static void trakt_menu_draw(void) {
   float msc = 0.94f + 0.06f * TK.openSp.v;
 
   if (TK.mode == TK_MODE_RATE) {
-    /* Ultra-clean minimalist cinema rating modal — pure white stars, Disney spring physics, zero halos/blobs */
-    int hasScopes = is_series() && TK.availSe > 0;
-    float mw = hasScopes ? 600.0f : 560.0f;
-    float mh = hasScopes ? (TK.epTitle[0] ? 388.0f : 366.0f) : 304.0f;
+    /* CUSTOM_FORK: Smart Apple tvOS Liquid Glass Rating Modal
+       - Instant visibility of what is rated vs. unrated (exact star values in every tab!)
+       - Inline Season & Episode steppers so you can rate ANY season or episode without leaving
+       - Pure-white Disney-spring half-star stage + explicit "Remove rating" button when rated */
+    int hasScopes = is_series() && (D.nseasons > 0 || TK.availSe > 0);
+    int hasSePick = hasScopes && (TK.rateScope == TRAKT_SCOPE_SEASON || TK.rateScope == TRAKT_SCOPE_EPISODE) && D.nseasons > 0;
+    int hasEpPick = hasScopes && TK.rateScope == TRAKT_SCOPE_EPISODE && D.nseasons > 0 &&
+                    TK.rateSeIdx >= 0 && TK.rateSeIdx < D.nseasons && D.seasons[TK.rateSeIdx].neps > 0;
+    int hasRemove = TK.savedRating > 0;
+
+    float mw = hasScopes ? 680.0f : 580.0f;
+    float mh = 342.0f;
+    if (hasScopes)
+      mh += 62.0f;
+    if (hasSePick)
+      mh += 54.0f;
+    if (hasEpPick)
+      mh += 54.0f;
+    if (hasRemove)
+      mh += 54.0f;
     float pad = 34.0f;
     float mx = SB_W * 0.5f - mw * 0.5f, my = SB_H * 0.5f - mh * 0.5f;
-    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(190 * oa)));
+    gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(192 * oa)));
     hit_shield(0, 0, SB_W, SB_H);
     gfx_opacity_push(oa);
     gfx_scale_push(msc, msc, SB_W * 0.5f, SB_H * 0.5f);
-    gfx_shadow(mx, my + 24, mw, mh, 28, 72, BLACK_A(225));
-    gfx_rrect(mx, my, mw, mh, 28, RGBA(11, 12, 17, 244));
-    gfx_rrect_v(mx, my, mw, 96, 28, WHITE_A(10), WHITE_A(0));
-    gfx_ring(mx, my, mw, mh, 28, 1.0f, WHITE_A(26));
+    gfx_shadow(mx, my + 24, mw, mh, 28, 74, BLACK_A(228));
+    gfx_rrect(mx, my, mw, mh, 28, RGBA(12, 13, 19, 248));
+    gfx_rrect_v(mx, my, mw, 110, 28, WHITE_A(12), WHITE_A(0));
+    gfx_ring(mx, my, mw, mh, 28, 1.0f, WHITE_A(30));
 
-    /* Quiet centered eyebrow + title */
-    char eye[96];
-    if (TK.rateScope == TRAKT_SCOPE_EPISODE && TK.rateSe > 0 && TK.rateEp > 0)
-      snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s S%d E%d", T("Episode"), TK.rateSe, TK.rateEp);
-    else if (TK.rateScope == TRAKT_SCOPE_SEASON && TK.rateSe > 0) {
-      char sn[12];
-      snprintf(sn, sizeof sn, "%d", TK.rateSe);
-      snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s", T1("Season {n}", "n", sn));
-    } else
-      snprintf(eye, sizeof eye, "TRAKT  \xc2\xb7  %s", is_series() ? T("Series") : T("Movie"));
-    text_draw(eye, SB_W * 0.5f, my + 26.0f, 13, 700, WHITE_A(115), 1.6f, mw - 64.0f, ALIGN_CENTER);
-    text_draw(mname(), SB_W * 0.5f, my + 48.0f, 26, 700, WHITE_A(248), -0.4f, mw - 68.0f, ALIGN_CENTER);
+    float curY = my + 24.0f;
+    text_draw("TRAKT", SB_W * 0.5f, curY, 12, 800, WHITE_A(115), 2.0f, 200.0f, ALIGN_CENTER);
+    curY += 20.0f;
+    text_draw(mname(), SB_W * 0.5f, curY, 26, 700, WHITE_A(250), -0.4f, mw - 68.0f, ALIGN_CENTER);
+    curY += 42.0f;
 
-    float sty0 = my + 110.0f;
+    /* Zone 0: Segmented Scope Capsule showing exact saved Trakt rating on EACH tab! */
     if (hasScopes) {
-      /* Sleek monochrome scope selector pills: Series · Season X · S X E Y (Up / Down or click) */
-      int scopes[3], ns = 0;
-      char slbl[3][40];
-      scopes[ns] = TRAKT_SCOPE_SHOW;
-      snprintf(slbl[ns], sizeof slbl[0], "%s", T("Series"));
-      ns++;
-      if (TK.availSe > 0) {
-        char sn[12];
-        snprintf(sn, sizeof sn, "%d", TK.availSe);
-        scopes[ns] = TRAKT_SCOPE_SEASON;
-        snprintf(slbl[ns], sizeof slbl[0], "%s", T1("Season {n}", "n", sn));
-        ns++;
-      }
-      if (TK.availSe > 0 && TK.availEp > 0) {
-        scopes[ns] = TRAKT_SCOPE_EPISODE;
-        snprintf(slbl[ns], sizeof slbl[0], "S%d E%d", TK.availSe, TK.availEp);
-        ns++;
-      }
-      float pw[3], totW = 0, pgap = 10.0f, ph = 36.0f;
-      for (int i = 0; i < ns; i++) {
+      int scopes[3] = { TRAKT_SCOPE_SHOW, TRAKT_SCOPE_SEASON, TRAKT_SCOPE_EPISODE };
+      const char *baseLbl[3] = { T("Series"), T("Season"), T("Episode") };
+      char tabTxt[3][48];
+      float pw[3], totW = 10.0f, pgap = 6.0f, ph = 42.0f;
+      for (int i = 0; i < 3; i++) {
         int r0 = traktrows_rating_of(TK.imdb, scopes[i], scopes[i] >= TRAKT_SCOPE_SEASON ? TK.availSe : 0,
                                      scopes[i] == TRAKT_SCOPE_EPISODE ? TK.availEp : 0);
-        pw[i] = text_width(slbl[i], 16, 700, 0) + (r0 > 0 ? 48.0f : 32.0f);
+        if (r0 > 0)
+          snprintf(tabTxt[i], sizeof tabTxt[0], "%s  \xe2\x98\x85 %.1f", baseLbl[i], (float)r0 * 0.5f);
+        else
+          snprintf(tabTxt[i], sizeof tabTxt[0], "%s  \xe2\x80\x94", baseLbl[i]);
+        pw[i] = text_width(tabTxt[i], 16, 700, 0) + 34.0f;
         totW += pw[i] + (i ? pgap : 0);
       }
-      float px = SB_W * 0.5f - totW * 0.5f;
-      float py = my + 90.0f;
-      for (int i = 0; i < ns; i++) {
-        int active = scopes[i] == TK.rateScope;
-        int r0 = traktrows_rating_of(TK.imdb, scopes[i], scopes[i] >= TRAKT_SCOPE_SEASON ? TK.availSe : 0,
-                                     scopes[i] == TRAKT_SCOPE_EPISODE ? TK.availEp : 0);
-        gfx_rrect(px, py, pw[i], ph, ph * 0.5f, active ? WHITE_A(246) : WHITE_A(16));
-        if (!active)
-          gfx_ring(px, py, pw[i], ph, ph * 0.5f, 1.0f, WHITE_A(30));
-        uint32_t fg = active ? RGB(11, 12, 17) : WHITE_A(185);
-        float tw = text_width(slbl[i], 16, 700, 0);
-        float tx = r0 > 0 ? (px + (pw[i] - (tw + 18.0f)) * 0.5f) : (px + (pw[i] - tw) * 0.5f);
-        text_draw(slbl[i], tx, py + (ph - text_line_height(16)) * 0.5f, 16, 700, fg, 0, pw[i] - 12.0f, ALIGN_LEFT);
-        if (r0 > 0)
-          icon_draw("lt_star", tx + tw + 6.0f, py + (ph - 13.0f) * 0.5f, 13.0f, active ? RGB(11, 12, 17) : WHITE_A(210));
-        hit_add(px, py, pw[i], ph, NULL, h_tk_scope_act, scopes[i], 0);
+      float capX = SB_W * 0.5f - totW * 0.5f;
+      int z0Foc = (TK.rateZone == 0);
+      gfx_rrect(capX, curY, totW, ph + 8.0f, (ph + 8.0f) * 0.5f, WHITE_A(12));
+      gfx_ring(capX, curY, totW, ph + 8.0f, (ph + 8.0f) * 0.5f, z0Foc ? 1.5f : 1.0f, z0Foc ? WHITE_A(120) : WHITE_A(26));
+      float px = capX + 5.0f;
+      for (int i = 0; i < 3; i++) {
+        int active = (scopes[i] == TK.rateScope);
+        uint32_t bg = active ? (z0Foc ? WHITE_A(250) : WHITE_A(38)) : WHITE_A(0);
+        if (active)
+          gfx_rrect(px, curY + 4.0f, pw[i], ph, ph * 0.5f, bg);
+        uint32_t fg = (active && z0Foc) ? RGB(10, 11, 16) : active ? WHITE_A(250) : WHITE_A(155);
+        text_draw(tabTxt[i], px + pw[i] * 0.5f, curY + 4.0f + (ph - text_line_height(16)) * 0.5f, 16,
+                  active ? 700 : 500, fg, 0, pw[i] - 10.0f, ALIGN_CENTER);
+        hit_add(px, curY + 4.0f, pw[i], ph, NULL, h_tk_scope_act, scopes[i], 0);
         px += pw[i] + pgap;
       }
-      if (TK.epTitle[0]) {
-        text_draw(TK.epTitle, SB_W * 0.5f, py + ph + 10.0f, 15, 500, WHITE_A(148), 0, mw - 72.0f, ALIGN_CENTER);
-        sty0 = py + ph + 44.0f;
-      } else {
-        sty0 = py + ph + 28.0f;
-      }
+      curY += ph + 20.0f;
     }
 
-    /* Floating pure-white 5-star stage (ZERO circles/blobs behind stars!) */
+    /* Zone 1: Inline Season Stepper (cycle ALL seasons without leaving!) */
+    if (hasSePick) {
+      float sw = mw - pad * 2.0f, sh = 44.0f, sx = mx + pad;
+      int foc = (TK.rateZone == 1);
+      int seRt = traktrows_rating_of(TK.imdb, TRAKT_SCOPE_SEASON, TK.availSe, 0);
+      gfx_rrect(sx, curY, sw, sh, 14.0f, foc ? WHITE_A(246) : WHITE_A(14));
+      if (!foc)
+        gfx_ring(sx, curY, sw, sh, 14.0f, 1.0f, WHITE_A(24));
+      uint32_t fg = foc ? RGB(10, 11, 16) : WHITE_A(235);
+      char snb[12], slbl[96], rbadge[32];
+      snprintf(snb, sizeof snb, "%d", TK.availSe);
+      snprintf(slbl, sizeof slbl, "%s", T1("Season {n}", "n", snb));
+      if (seRt > 0)
+        snprintf(rbadge, sizeof rbadge, "\xe2\x98\x85 %.1f", (float)seRt * 0.5f);
+      else
+        snprintf(rbadge, sizeof rbadge, "%s", T("Unrated"));
+      if (D.nseasons > 1) {
+        text_draw("\xe2\x80\xb9", sx + 18.0f, curY + (sh - text_line_height(24)) * 0.5f - 1.0f, 24, 700,
+                  foc ? RGB(10, 11, 16) : WHITE_A(165), 0, 28.0f, ALIGN_CENTER);
+        text_draw("\xe2\x80\xba", sx + sw - 18.0f, curY + (sh - text_line_height(24)) * 0.5f - 1.0f, 24, 700,
+                  foc ? RGB(10, 11, 16) : WHITE_A(165), 0, 28.0f, ALIGN_CENTER);
+        hit_act(sx, curY, 48.0f, sh, h_tk_se_step, -1, 0);
+        hit_act(sx + sw - 48.0f, curY, 48.0f, sh, h_tk_se_step, 1, 0);
+      }
+      text_draw(slbl, sx + 44.0f, curY + (sh - text_line_height(18)) * 0.5f, 18, 700, fg, 0, sw - 210.0f, ALIGN_LEFT);
+      text_draw(rbadge, sx + sw - 44.0f, curY + (sh - text_line_height(15)) * 0.5f, 15, 700,
+                seRt > 0 ? (foc ? RGB(16, 128, 78) : RGB(88, 232, 152)) : (foc ? RGBA(10, 11, 16, 145) : WHITE_A(115)),
+                0, 140.0f, ALIGN_RIGHT);
+      curY += sh + 10.0f;
+    }
+
+    /* Zone 2: Inline Episode Stepper (cycle ALL episodes of selected season!) */
+    if (hasEpPick) {
+      float sw = mw - pad * 2.0f, sh = 44.0f, sx = mx + pad;
+      int foc = (TK.rateZone == 2);
+      Season *se = &D.seasons[TK.rateSeIdx];
+      const cJSON *ev = se->eps[TK.rateEpIdx];
+      int epW = ev ? ep_watched(ev) : 0;
+      int epRt = traktrows_rating_of(TK.imdb, TRAKT_SCOPE_EPISODE, TK.availSe, TK.availEp);
+      gfx_rrect(sx, curY, sw, sh, 14.0f, foc ? WHITE_A(246) : WHITE_A(14));
+      if (!foc)
+        gfx_ring(sx, curY, sw, sh, 14.0f, 1.0f, WHITE_A(24));
+      uint32_t fg = foc ? RGB(10, 11, 16) : WHITE_A(235);
+      char elbl[160], rbadge[48];
+      if (TK.epTitle[0])
+        snprintf(elbl, sizeof elbl, "E%02d  \xc2\xb7  %s", TK.availEp, TK.epTitle);
+      else
+        snprintf(elbl, sizeof elbl, "%s %d", T("Episode"), TK.availEp);
+      if (epRt > 0)
+        snprintf(rbadge, sizeof rbadge, "%s\xe2\x98\x85 %.1f", epW ? "\xe2\x9c\x93  " : "", (float)epRt * 0.5f);
+      else
+        snprintf(rbadge, sizeof rbadge, "%s%s", epW ? "\xe2\x9c\x93  " : "", T("Unrated"));
+      if (se->neps > 1) {
+        text_draw("\xe2\x80\xb9", sx + 18.0f, curY + (sh - text_line_height(24)) * 0.5f - 1.0f, 24, 700,
+                  foc ? RGB(10, 11, 16) : WHITE_A(165), 0, 28.0f, ALIGN_CENTER);
+        text_draw("\xe2\x80\xba", sx + sw - 18.0f, curY + (sh - text_line_height(24)) * 0.5f - 1.0f, 24, 700,
+                  foc ? RGB(10, 11, 16) : WHITE_A(165), 0, 28.0f, ALIGN_CENTER);
+        hit_act(sx, curY, 48.0f, sh, h_tk_ep_step, -1, 0);
+        hit_act(sx + sw - 48.0f, curY, 48.0f, sh, h_tk_ep_step, 1, 0);
+      }
+      text_draw(elbl, sx + 44.0f, curY + (sh - text_line_height(17)) * 0.5f, 17, 600, fg, 0, sw - 220.0f, ALIGN_LEFT);
+      text_draw(rbadge, sx + sw - 44.0f, curY + (sh - text_line_height(15)) * 0.5f, 15, 700,
+                epRt > 0 ? (foc ? RGB(16, 128, 78) : RGB(88, 232, 152)) : (foc ? RGBA(10, 11, 16, 145) : WHITE_A(115)),
+                0, 160.0f, ALIGN_RIGHT);
+      curY += sh + 10.0f;
+    }
+
+    /* Clear saved status badge directly above stars */
+    {
+      char stLbl[96];
+      uint32_t stBg, stFg;
+      if (TK.savedRating > 0) {
+        snprintf(stLbl, sizeof stLbl, "%s: \xe2\x98\x85 %.1f", T("Your saved rating"), (float)TK.savedRating * 0.5f);
+        stBg = RGBA(16, 175, 112, 42);
+        stFg = RGB(112, 238, 172);
+      } else {
+        snprintf(stLbl, sizeof stLbl, "%s", T("Not rated yet"));
+        stBg = WHITE_A(14);
+        stFg = WHITE_A(148);
+      }
+      float bw = text_width(stLbl, 14, 700, 0.2f) + 28.0f, bh = 28.0f;
+      float bx = SB_W * 0.5f - bw * 0.5f;
+      gfx_rrect(bx, curY + 4.0f, bw, bh, bh * 0.5f, stBg);
+      text_draw(stLbl, SB_W * 0.5f, curY + 4.0f + (bh - text_line_height(14)) * 0.5f, 14, 700, stFg, 0.2f, bw - 8.0f,
+                ALIGN_CENTER);
+      curY += bh + 18.0f;
+    }
+
+    /* Zone 3: Floating pure-white 5-star stage (Disney spring physics + subtle focus container) */
+    float sty0 = curY + 6.0f;
     float starSz = 56.0f, starGap = 24.0f;
     float starsW = 5 * starSz + 4 * starGap;
     float stx0 = SB_W * 0.5f - starsW * 0.5f;
+    int z3Foc = (TK.rateZone == 3);
+    if (z3Foc) {
+      gfx_rrect(stx0 - 44.0f, sty0 - 14.0f, starsW + 88.0f, starSz + 28.0f, 22.0f, WHITE_A(12));
+      gfx_ring(stx0 - 44.0f, sty0 - 14.0f, starsW + 88.0f, starSz + 28.0f, 22.0f, 1.25f, WHITE_A(90));
+      text_draw("\xe2\x80\xb9", stx0 - 24.0f, sty0 + (starSz - text_line_height(28)) * 0.5f, 28, 700, WHITE_A(140), 0,
+                28.0f, ALIGN_CENTER);
+      text_draw("\xe2\x80\xba", stx0 + starsW + 24.0f, sty0 + (starSz - text_line_height(28)) * 0.5f, 28, 700,
+                WHITE_A(140), 0, 28.0f, ALIGN_CENTER);
+    }
     float ar = TK.ratingSp.v;
 
-    /* Subtle pure-white starlight glints */
     for (int j = 0; j < TK_MAX_SPARKS; j++) {
       TKSpark *sp = &TK.sparks[j];
       if (sp->life <= 0)
@@ -2129,44 +2392,48 @@ static void trakt_menu_draw(void) {
       float cy = sty0 + TK.starY[i].v;
       float sc = clampf(TK.starSc[i].v, 0.72f, 1.45f);
       gfx_scale_push(sc, sc, cx + starSz * 0.5f, cy + starSz * 0.5f);
-      /* Ultra-delicate frosted white silhouette for unfilled portion */
-      icon_draw("g_star", cx, cy, starSz, WHITE_A(40));
-      /* Smooth liquid pure-white fill (0.0 -> 0.5 -> 1.0) via clip */
+      icon_draw("g_star", cx, cy, starSz, WHITE_A(z3Foc ? 48 : 30));
       float fill = clampf((ar - (float)i * 2.0f) * 0.5f, 0.0f, 1.0f);
       if (fill >= 0.992f) {
-        icon_draw("lt_star", cx, cy, starSz, WHITE_A(255));
+        icon_draw("lt_star", cx, cy, starSz, WHITE_A(z3Foc ? 255 : 195));
       } else if (fill > 0.008f) {
         gfx_clip_push(cx, cy - 8.0f, starSz * fill, starSz + 16.0f);
-        icon_draw("lt_star", cx, cy, starSz, WHITE_A(255));
+        icon_draw("lt_star", cx, cy, starSz, WHITE_A(z3Foc ? 255 : 195));
         gfx_clip_pop();
       }
       gfx_scale_pop();
-      /* Left half (i*2 + 1) and right half (i*2 + 2) pointer targets */
       hit_add(cx - 6.0f, sty0 - 10.0f, starSz * 0.5f + 6.0f, starSz + 20.0f, h_tk_star_foc, h_tk_star_act,
               i * 2 + 1, 0);
       hit_add(cx + starSz * 0.5f, sty0 - 10.0f, starSz * 0.5f + 6.0f, starSz + 20.0f, h_tk_star_foc, h_tk_star_act,
               i * 2 + 2, 0);
     }
 
-    /* Clean monochrome score & verdict with smooth crossfade */
     float va = clampf(TK.verdictA.v, 0.0f, 1.0f);
     gfx_opacity_push(va);
     char vline[128];
-    if (TK.rating > 0)
-      snprintf(vline, sizeof vline, "%.1f / 5   \xc2\xb7   %s", (float)TK.rating * 0.5f, star_verdict(TK.rating));
-    else
-      snprintf(vline, sizeof vline, "%s", star_verdict(0));
-    text_draw(vline, SB_W * 0.5f, sty0 + starSz + 28.0f, 22, 600,
-              TK.rating > 0 ? WHITE_A(245) : WHITE_A(160), 0.1f, mw - pad * 2, ALIGN_CENTER);
+    snprintf(vline, sizeof vline, "%.1f / 5   \xc2\xb7   %s", (float)TK.rating * 0.5f, star_verdict(TK.rating));
+    text_draw(vline, SB_W * 0.5f, sty0 + starSz + 24.0f, 22, 600, WHITE_A(z3Foc ? 248 : 195), 0.1f, mw - pad * 2,
+              ALIGN_CENTER);
     gfx_opacity_pop();
 
-    /* Quiet bottom micro hint (accurately reflects watched behavior per scope!) */
+    /* Zone 4: Explicit "Remove rating" button when already rated */
+    if (hasRemove) {
+      float rbw = 250.0f, rbh = 42.0f, rbx = SB_W * 0.5f - rbw * 0.5f, rby = sty0 + starSz + 64.0f;
+      int rFoc = (TK.rateZone == 4);
+      gfx_rrect(rbx, rby, rbw, rbh, rbh * 0.5f, rFoc ? RGB(224, 62, 74) : WHITE_A(14));
+      if (!rFoc)
+        gfx_ring(rbx, rby, rbw, rbh, rbh * 0.5f, 1.0f, WHITE_A(28));
+      text_draw(T("Remove rating"), SB_W * 0.5f, rby + (rbh - text_line_height(16)) * 0.5f, 16, 700,
+                rFoc ? WHITE_A(255) : WHITE_A(180), 0, rbw - 16.0f, ALIGN_CENTER);
+      hit_act(rbx, rby, rbw, rbh, h_tk_remove_act, 0, 0);
+    }
+
     const char *hint =
-        !hasScopes ? T("Left / Right in half-star steps  \xc2\xb7  OK rates & marks as watched")
+        !hasScopes ? T("Left / Right adjusts half-stars  \xc2\xb7  OK saves & marks watched")
         : (TK.rateScope == TRAKT_SCOPE_EPISODE)
-            ? T("Up / Down switches scope  \xc2\xb7  OK rates & marks episode watched")
-            : T("Up / Down switches scope  \xc2\xb7  OK saves rating only");
-    text_draw(hint, SB_W * 0.5f, my + mh - 36.0f, 14, 500, WHITE_A(92), 0.1f, mw - 40.0f, ALIGN_CENTER);
+            ? T("Up / Down changes section  \xc2\xb7  OK saves & marks episode watched")
+            : T("Up / Down changes section  \xc2\xb7  OK saves rating only");
+    text_draw(hint, SB_W * 0.5f, my + mh - 32.0f, 14, 500, WHITE_A(96), 0.1f, mw - 40.0f, ALIGN_CENTER);
     gfx_scale_pop();
     gfx_opacity_pop();
     return;
@@ -2490,6 +2757,12 @@ static void btn_act(int kind) {
       return;
     }
     detail_open_rate(is_series() ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE, 0, 0);
+  } else if (kind == B_RECOMMEND) {
+    Item it = meta_item();
+    char im[32];
+    if (imdb_of(im, sizeof im)[0])
+      snprintf(it.id, sizeof it.id, "%s", im);
+    party_ui_show_recommend(&it);
   } else if (kind == B_LIB && live_page()) {
     Item it = meta_item();
     sound_play(SND_TOGGLE);
@@ -3259,10 +3532,18 @@ static void render(void) {
         paint();
         if (oe)
           detail_open_streams(vid);
+        else if (D.p.openRate) {
+          D.p.openRate = 0;
+          detail_open_rate(TRAKT_SCOPE_SHOW, 0, 0);
+        }
         return;
       }
     }
     paint();
+    if (D.p.openRate) {
+      D.p.openRate = 0;
+      detail_open_rate(TRAKT_SCOPE_SHOW, 0, 0);
+    }
   } else {
     char vid[80];
     snprintf(vid, sizeof vid, "%s", D.p.it.videoId);
@@ -3273,6 +3554,10 @@ static void render(void) {
     paint(); /* (Play is the way in, the best stream on or off) */
     if (oe)
       detail_open_streams(vid);
+    else if (D.p.openRate) {
+      D.p.openRate = 0;
+      detail_open_rate(TRAKT_SCOPE_MOVIE, 0, 0);
+    }
   }
 }
 /* the details as they come: held back while their translation is on its way (1.5 s at most) */

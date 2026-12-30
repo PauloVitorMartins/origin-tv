@@ -1,147 +1,154 @@
+/* CUSTOM_FORK: CinePaulo Native Watch Party (Cloudflare D1) + Live Family Invites & Unified Inbox Poll */
 #include "core/partyapp.h"
-#include "core/kidslock.h"
 #include "core/app.h"
+#include "core/cloudsync.h"
 #include "core/i18n.h"
-#include "core/nuvio.h"
+#include "core/json.h"
+#include "core/kidslock.h"
+#include "core/net.h"
 #include "core/store.h"
-#include "core/stremio.h"
-#include "core/wsconn.h"
-#include "screens/player.h"
+#include "core/stprof.h"
 #include "platform/plat.h"
+#include "screens/party_ui.h"
+#include "screens/player.h"
+#include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-static Party *party;
-static char owner[128];
-static int same_account(void) {
-  return acct_is_nuvio() && nv_signed_in() && !strcmp(owner, nv_user_key());
-}
-static int closedPending; /* the socket could not even start: said to the party on the next frame */
+#define WP_POLL_MS 2000.0
+#define WP_INBOX_MS 12000.0
+#define WP_LOCAL_CHECK_MS 250.0
 
-/* ---- what the module asks of the app ---- */
-static long long env_mono(void *ud) {
-  (void)ud;
+static struct {
+  int active, connected, busy;
+  int isHost, hostOnly, behind;
+  int paused;
+  float rate;
+  long long posMs;       /* room position at stateAtMs */
+  long long stateAtMs;   /* server ms when posMs was recorded */
+  long long serverOffMs; /* serverNowMs - localNowMs */
+  int seq, appliedSeq;
+  char code[16];
+  char mediaKey[PARTY_KEY];
+  PartyMedia media;
+  char hostDeviceId[PARTY_ID];
+  char lastActor[64];
+  char lastAction[24];
+  int nMembers;
+  PartyMemberView members[PARTY_MAX_MEMBERS];
+  unsigned serial;
+
+  /* Local playback tracker to detect user pause/resume/seek */
+  int localKnown;
+  int lastLocalPlaying;
+  double lastLocalPosMs;
+  double lastLocalCheck;
+  double lastPollAt;
+  double suppressUntil; /* ignore local echo right after applying remote state */
+  int pollInflight;
+
+  /* Unified family inbox (Watch Party invite + unseen recommendations count) */
+  double lastInboxAt;
+  int inboxInflight;
+  int inboxProfId;
+  char dismissedCode[16];
+  char toastedCode[16];
+  int unseenRecs;
+  unsigned recsVersion;
+
+  /* Active create/join callback */
+  PartyAppCb pendingCb;
+  void *pendingUd;
+  unsigned gen;
+} W;
+
+static long long now_ms(void) {
   return (long long)(app_now() * 1000.0);
 }
-static long long wallAnchor;
-static long long wall_offset(void) {
-  return (long long)time(NULL) * 1000LL - env_mono(NULL);
-}
-static long long env_wall(void *ud) { /* the clock's own seconds, then the monotonic clock's milliseconds from them */
-  if (!wallAnchor)
-    wallAnchor = wall_offset();
-  return wallAnchor + env_mono(ud);
-}
-/* the device slept (the monotonic clock does not count that on most systems), or its clock was set */
-static int clock_moved(void) {
-  long long now = wall_offset(), was = wallAnchor;
-  if (was && llabs(now - was) < 3000)
-    return 0;
-  wallAnchor = now;
-  return was != 0;
-}
-typedef struct {
-  PartyRpcCb cb;
-  void *ud;
-} RpcCtx;
-static void rpc_done(int st, const unsigned char *b, size_t n, void *ud) {
-  RpcCtx c = *(RpcCtx *)ud;
-  free(ud);
-  if (same_account())
-    c.cb(st, (const char *)b, n, c.ud);
-  else
-    c.cb(0, NULL, 0, c.ud);
-}
-static void env_rpc(void *ud, const char *fn, const char *json, PartyRpcCb cb, void *cbud) {
-  (void)ud;
-  if (!same_account()) {
-    cb(0, NULL, 0, cbud);
-    return;
-  }
-  RpcCtx *c = malloc(sizeof *c);
-  if (!c) {
-    cb(0, NULL, 0, cbud);
-    return;
-  }
-  c->cb = cb;
-  c->ud = cbud;
-  nv_rpc_raw(fn, json, rpc_done, c);
-}
-static void env_connect(void *ud) {
-  (void)ud;
-  char url[1024];
-  if (!same_account() || !nv_realtime_url(url, sizeof url) || !wsconn_connect(url))
-    closedPending = 1;
-  memset(url, 0, sizeof url); /* (it holds the server's public key: nothing keeps it, nothing logs it) */
-}
-static int env_send(void *ud, const char *text) {
-  (void)ud;
-  return wsconn_send(text);
-}
-static void env_close(void *ud) {
-  (void)ud;
-  wsconn_close();
-}
-static int env_token(void *ud, char *out, size_t cap) {
-  (void)ud;
-  return same_account() && nv_access_token(out, cap);
-}
-/* this device's id for the party: made once, kept (Nuvio takes 16 to 96 letters, digits, - and _) */
+
 static void device_id(char *out, size_t cap) {
-  const char *have = store_get("nvPartyDev", "");
-  if (strlen(have) >= 16 && strlen(have) < cap) {
+  const char *have = store_get("cpPartyDev", "");
+  if (strlen(have) >= 12 && strlen(have) < cap) {
     snprintf(out, cap, "%s", have);
     return;
   }
   static const char AL[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-  unsigned char r[32];
+  unsigned char r[16];
   if (!plat_random(r, sizeof r))
     for (size_t i = 0; i < sizeof r; i++)
       r[i] = (unsigned char)rand();
-  char id[48] = "origin-";
+  char id[40] = "cp-";
   size_t n = strlen(id);
-  for (size_t i = 0; i < sizeof r; i++)
+  for (size_t i = 0; i < sizeof r && n + 1 < sizeof id; i++)
     id[n++] = AL[r[i] % (sizeof AL - 1)];
   id[n] = 0;
-  store_set("nvPartyDev", id);
-  store_flush();
+  store_set("cpPartyDev", id);
   snprintf(out, cap, "%s", id);
 }
-static void env_identity(void *ud, PartyIdentity *id) {
-  (void)ud;
-  memset(id, 0, sizeof *id);
-  device_id(id->deviceId, sizeof id->deviceId);
-  const char *nm = nv_profile_name();
-  snprintf(id->name, sizeof id->name, "%s", nm && *nm ? nm : "CinePaulo"); /* CUSTOM_FORK */
-  id->profileIndex = nv_profile_current();
-  NvProfile p;
-  for (int i = 0; i < nv_profile_count(); i++)
-    if (nv_profile_get(i, &p) && p.index == id->profileIndex && p.color)
-      snprintf(id->color, sizeof id->color, "#%06X", p.color & 0xFFFFFFu);
+
+static void current_profile_info(int *pidOut, char *nameOut, size_t ncap, char *avOut, size_t acap) {
+  int pid = sp_current();
+  if (pid <= 0)
+    pid = 1;
+  if (pidOut)
+    *pidOut = pid;
+  const char *nm = sp_name();
+  if (nameOut && ncap)
+    snprintf(nameOut, ncap, "%s", nm && *nm ? nm : "CinePaulo");
+  if (avOut && acap) {
+    avOut[0] = 0;
+    for (int i = 0; i < sp_count(); i++) {
+      NvProfile p;
+      if (sp_get(i, &p) && p.index == pid) {
+        snprintf(avOut, acap, "%s", p.avatar);
+        break;
+      }
+    }
+  }
 }
-static int env_local(void *ud, PartyLocal *l) {
-  (void)ud;
-  player_party_local(l);
-  l->background = app_away();
+
+static int make_auth_hdr(char *out, size_t cap, int json) {
+  char tok[256];
+  if (!cloudsync_auth_token(tok, sizeof tok))
+    return 0;
+  if (json)
+    snprintf(out, cap, "Authorization: Bearer %s\nContent-Type: application/json", tok);
+  else
+    snprintf(out, cap, "Authorization: Bearer %s", tok);
   return 1;
 }
-static void env_set_paused(void *ud, int paused) {
-  (void)ud;
-  player_cast(paused ? 1 : 2, 0);
+
+static void norm_code(const char *in, char *out, size_t cap) {
+  char clean[16];
+  size_t k = 0;
+  for (const char *p = in ? in : ""; *p && k + 1 < sizeof clean; p++) {
+    unsigned char c = (unsigned char)*p;
+    if (isalnum(c))
+      clean[k++] = (char)toupper(c);
+  }
+  clean[k] = 0;
+  if (!strncmp(clean, "CP", 2) && k >= 6)
+    snprintf(out, cap, "CP-%.4s", clean + 2);
+  else if (k == 4)
+    snprintf(out, cap, "CP-%s", clean);
+  else
+    snprintf(out, cap, "%s", clean);
 }
-static void env_seek(void *ud, double ms) {
-  (void)ud;
-  player_party_seek(ms / 1000.0);
-}
-static void env_set_rate(void *ud, float rate) {
-  (void)ud;
-  player_party_set_rate(rate);
-}
-static int env_describe(void *ud, PartyMedia *m) {
-  (void)ud;
-  return player_party_describe(m);
+
+static long long expected_room_ms(void) {
+  if (!W.active)
+    return 0;
+  if (W.paused)
+    return W.posMs;
+  long long srvNow = now_ms() + W.serverOffMs;
+  long long elapsed = srvNow - W.stateAtMs;
+  if (elapsed < 0)
+    elapsed = 0;
+  float r = W.rate > 0.2f ? W.rate : 1.0f;
+  return W.posMs + (long long)((double)elapsed * (double)r);
 }
 
 static void say_time(char *out, size_t cap, long long ms) {
@@ -149,244 +156,737 @@ static void say_time(char *out, size_t cap, long long ms) {
   if (s < 0)
     s = 0;
   if (s >= 3600)
-    snprintf(out, cap, "%lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60);
+    snprintf(out, cap, "%lld:%02lld:%02lld", s / 3600, (s / 60) % 60, s % 60);
   else
     snprintf(out, cap, "%lld:%02lld", s / 60, s % 60);
 }
-static void env_event(void *ud, const PartyEvent *e) {
-  (void)ud;
-  char t[24];
-  switch (e->ev) {
-  case PE_MEMBER_JOINED:
-    toast(T1("{name} joined the party", "name", e->name), 3000, NULL);
-    break;
-  case PE_MEMBER_LEFT:
-    toast(T1("{name} left the party", "name", e->name), 3000, NULL);
-    break;
-  case PE_REMOVED:
-    toast(T("You were removed from the party"), 4000, NULL);
-    break;
-  case PE_ENDED:
-    toast(T("The party ended"), 4000, NULL);
-    break;
-  case PE_MEDIA:
-    if (same_account() && e->media && !player_party_open(e->media))
-      toast(T("Unsupported party video"), 4000, NULL);
-    break;
-  case PE_CONTROL:
-    toast(e->flag ? T("Only the host controls playback") : T("Everyone can control playback"), 3000, NULL);
-    break;
-  case PE_CAUGHT_UP:
-    toast(T("Back with the party"), 2500, NULL);
-    break;
-  case PE_NOTICE:
-    if (e->action == PN_PAUSED)
-      toast(T1("{name} paused", "name", e->name), 2200, NULL);
-    else if (e->action == PN_RESUMED)
-      toast(T1("{name} resumed", "name", e->name), 2200, NULL);
-    else if (e->action == PN_SEEKED) {
-      say_time(t, sizeof t, e->positionMs);
-      toast(T2("{name} jumped to {time}", "name", e->name, "time", t), 2500, NULL);
-    } else if (e->action == PN_SPEED) {
-      snprintf(t, sizeof t, "%.2gx", (double)e->rate);
-      toast(T2("{name} changed the speed to {speed}", "name", e->name, "speed", t), 2500, NULL);
+
+static void parse_media_json(const cJSON *m, PartyMedia *out) {
+  memset(out, 0, sizeof *out);
+  out->season = -1;
+  out->episode = -1;
+  if (!m)
+    return;
+  snprintf(out->type, sizeof out->type, "%s", js_str(m, "type", "movie"));
+  snprintf(out->metaType, sizeof out->metaType, "%s", out->type);
+  snprintf(out->metaId, sizeof out->metaId, "%s", js_str(m, "metaId", ""));
+  snprintf(out->videoId, sizeof out->videoId, "%s", js_str(m, "videoId", ""));
+  snprintf(out->title, sizeof out->title, "%s", js_str(m, "title", ""));
+  snprintf(out->episodeTitle, sizeof out->episodeTitle, "%s", js_str(m, "episodeTitle", ""));
+  out->season = (int)js_num(m, "season", -1);
+  out->episode = (int)js_num(m, "episode", -1);
+}
+
+static void apply_room_json(const cJSON *root, int isJoinOrCreate) {
+  const cJSON *room = js_obj(root, "room");
+  if (!room)
+    return;
+  double srvNow = js_num(root, "serverNowMs", 0);
+  if (srvNow > 1e11)
+    W.serverOffMs = (long long)srvNow - now_ms();
+
+  if (js_bool(room, "ended", 0)) {
+    W.active = 0;
+    W.connected = 0;
+    W.serial++;
+    player_party_reset_rate();
+    toast(T("The party ended"), 3800, NULL);
+    return;
+  }
+
+  char dev[PARTY_ID];
+  device_id(dev, sizeof dev);
+  int prevSeq = W.seq;
+  int prevMembers = W.nMembers;
+  char prevKey[PARTY_KEY];
+  snprintf(prevKey, sizeof prevKey, "%s", W.mediaKey);
+
+  snprintf(W.code, sizeof W.code, "%s", js_str(room, "code", W.code));
+  snprintf(W.hostDeviceId, sizeof W.hostDeviceId, "%s", js_str(room, "hostDeviceId", ""));
+  W.isHost = !strcmp(W.hostDeviceId, dev);
+  W.hostOnly = js_bool(room, "hostOnly", 0);
+  W.posMs = (long long)js_num(room, "posMs", 0);
+  W.stateAtMs = (long long)js_num(room, "stateAtMs", srvNow > 0 ? srvNow : (double)(now_ms() + W.serverOffMs));
+  W.paused = js_bool(room, "paused", 0);
+  W.rate = (float)js_num(room, "rate", 1.0);
+  if (W.rate < 0.25f || W.rate > 4.0f)
+    W.rate = 1.0f;
+  W.seq = (int)js_num(room, "seq", W.seq);
+  snprintf(W.lastActor, sizeof W.lastActor, "%s", js_str(room, "lastActor", ""));
+  snprintf(W.lastAction, sizeof W.lastAction, "%s", js_str(room, "lastAction", ""));
+
+  parse_media_json(js_obj(room, "media"), &W.media);
+  party_media_key(&W.media, W.mediaKey);
+
+  const cJSON *mems = js_arr(room, "members");
+  W.nMembers = 0;
+  if (mems) {
+    const cJSON *m;
+    cJSON_ArrayForEach(m, mems) {
+      if (W.nMembers >= PARTY_MAX_MEMBERS)
+        break;
+      PartyMemberView *mv = &W.members[W.nMembers++];
+      memset(mv, 0, sizeof *mv);
+      snprintf(mv->name, sizeof mv->name, "%s", js_str(m, "name", "CinePaulo"));
+      mv->isHost = js_bool(m, "isHost", 0);
+      mv->isSelf = !strcmp(js_str(m, "deviceId", ""), dev);
+      mv->here = 1;
+      mv->status = PM_READY;
     }
-    break;
+  }
+  W.active = 1;
+  W.connected = 1;
+  W.serial++;
+
+  if (!isJoinOrCreate && W.nMembers > prevMembers && prevMembers > 0) {
+    const char *joined = W.members[W.nMembers - 1].name;
+    if (!W.members[W.nMembers - 1].isSelf)
+      toast(T1("{name} joined the party", "name", joined), 3000, NULL);
+  }
+
+  /* If guest just joined or host switched episode/movie, open the party media in the player! */
+  if (isJoinOrCreate && !W.isHost) {
+    W.appliedSeq = W.seq;
+    W.suppressUntil = app_now() + 3.0;
+    if (!player_party_open(&W.media))
+      toast(T("Unsupported party video"), 3500, NULL);
+    return;
+  }
+  if (!isJoinOrCreate && prevKey[0] && W.mediaKey[0] && strcmp(prevKey, W.mediaKey) != 0 && !W.isHost) {
+    W.appliedSeq = W.seq;
+    W.suppressUntil = app_now() + 3.0;
+    player_party_open(&W.media);
+    return;
+  }
+
+  /* Apply remote pause/resume/seek changes */
+  if (!isJoinOrCreate && W.seq > prevSeq && W.seq > W.appliedSeq) {
+    W.appliedSeq = W.seq;
+    PartyLocal loc;
+    player_party_local(&loc);
+    if (loc.open && !strcmp(loc.key, W.mediaKey)) {
+      W.suppressUntil = app_now() + 2.2;
+      int wantPlay = !W.paused;
+      if (loc.playing != wantPlay) {
+        player_cast(W.paused ? 1 : 2, 0);
+        W.lastLocalPlaying = wantPlay;
+      }
+      long long expMs = expected_room_ms();
+      if (loc.hasPos && llabs(expMs - (long long)loc.posMs) > 1800) {
+        player_party_seek((double)expMs / 1000.0);
+        W.lastLocalPosMs = (double)expMs;
+      }
+      char meName[64];
+      current_profile_info(NULL, meName, sizeof meName, NULL, 0);
+      if (W.lastActor[0] && strcmp(W.lastActor, meName) != 0) {
+        if (!strcmp(W.lastAction, "paused"))
+          toast(T1("{name} paused", "name", W.lastActor), 2200, NULL);
+        else if (!strcmp(W.lastAction, "resumed"))
+          toast(T1("{name} resumed", "name", W.lastActor), 2200, NULL);
+        else if (!strcmp(W.lastAction, "seeked")) {
+          char tb[24];
+          say_time(tb, sizeof tb, expMs);
+          toast(T2("{name} jumped to {time}", "name", W.lastActor, "time", tb), 2400, NULL);
+        }
+      }
+    }
   }
 }
 
-/* ---- the party ---- */
-int partyapp_enabled(void) {
-  /* (not in Kids mode: a party plays what its host picks, which the Kids lock has not rated; the tick leaves it) */
-  return !strcmp(store_get("partyOn", "false"), "true") && acct_is_nuvio() && nv_signed_in() && !nv_no_keys() &&
-         !device_kids_active();
+static void push_state(long long posMs, int paused, const char *action, int includeMedia, int hostOnlyOverride) {
+  if (!W.active || !W.code[0])
+    return;
+  char base[320], url[440], hdr[384], dev[PARTY_ID], meName[64];
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1))
+    return;
+  device_id(dev, sizeof dev);
+  current_profile_info(NULL, meName, sizeof meName, NULL, 0);
+  snprintf(url, sizeof url, "%s/api/party/%s/state", base, W.code);
+
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddStringToObject(j, "deviceId", dev);
+  cJSON_AddNumberToObject(j, "posMs", (double)(posMs < 0 ? 0 : posMs));
+  cJSON_AddBoolToObject(j, "paused", paused != 0);
+  cJSON_AddNumberToObject(j, "rate", 1.0);
+  cJSON_AddStringToObject(j, "actor", meName);
+  if (action && *action)
+    cJSON_AddStringToObject(j, "action", action);
+  if (hostOnlyOverride >= 0)
+    cJSON_AddBoolToObject(j, "hostOnly", hostOnlyOverride != 0);
+  if (includeMedia) {
+    PartyMedia m;
+    if (player_party_describe(&m)) {
+      cJSON *mj = cJSON_CreateObject();
+      cJSON_AddStringToObject(mj, "type", m.type);
+      cJSON_AddStringToObject(mj, "metaId", m.metaId);
+      cJSON_AddStringToObject(mj, "videoId", m.videoId);
+      cJSON_AddStringToObject(mj, "title", m.title);
+      cJSON_AddStringToObject(mj, "episodeTitle", m.episodeTitle);
+      cJSON_AddNumberToObject(mj, "season", m.season);
+      cJSON_AddNumberToObject(mj, "episode", m.episode);
+      cJSON_AddItemToObject(j, "media", mj);
+    }
+  }
+  char *body = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (!body)
+    return;
+  W.posMs = posMs < 0 ? 0 : posMs;
+  W.stateAtMs = now_ms() + W.serverOffMs;
+  W.paused = paused != 0;
+  W.seq++;
+  W.appliedSeq = W.seq;
+  net_post_hdr_t(url, body, NULL, hdr, 8000, NULL, NULL);
+  free(body);
 }
+
+static void on_create_or_join(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  if (gen != W.gen)
+    return;
+  W.busy = 0;
+  PartyAppCb cb = W.pendingCb;
+  void *cbud = W.pendingUd;
+  W.pendingCb = NULL;
+  W.pendingUd = NULL;
+  int err = PERR_NETWORK;
+  if (st == 200 && body) {
+    cJSON *j = net_json(body);
+    if (j && js_bool(j, "ok", 0)) {
+      apply_room_json(j, 1);
+      err = PERR_NONE;
+    }
+    net_json_free(j);
+  } else if (st == 404) {
+    err = PERR_NOT_FOUND;
+  } else if (st == 410) {
+    err = PERR_ENDED;
+  }
+  if (cb)
+    cb(err, cbud);
+}
+
+static void on_poll_room(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  unsigned gen = (unsigned)(uintptr_t)ud;
+  W.pollInflight = 0;
+  if (gen != W.gen || !W.active)
+    return;
+  if (st == 200 && body) {
+    cJSON *j = net_json(body);
+    if (j && js_bool(j, "ok", 0))
+      apply_room_json(j, 0);
+    net_json_free(j);
+  } else if (st == 404 || st == 410) {
+    W.active = 0;
+    W.connected = 0;
+    W.serial++;
+    player_party_reset_rate();
+    toast(T("The party ended"), 3500, NULL);
+  }
+}
+
+static void on_inbox_done(int st, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  int pid = (int)(uintptr_t)ud;
+  W.inboxInflight = 0;
+  if (pid != sp_current() || st != 200 || !body)
+    return;
+  cJSON *j = net_json(body);
+  if (j && js_bool(j, "ok", 0)) {
+    double srvNow = js_num(j, "serverNowMs", 0);
+    if (srvNow > 1e11)
+      W.serverOffMs = (long long)srvNow - now_ms();
+    W.unseenRecs = (int)js_num(j, "unseenRecs", 0);
+    unsigned rv = (unsigned)js_num(j, "recsVersion", 0);
+    if (rv != W.recsVersion)
+      W.recsVersion = rv;
+    const cJSON *inv = js_obj(j, "invite");
+    if (inv && !W.active) {
+      const char *code = js_str(inv, "code", "");
+      if (*code && strcmp(code, W.dismissedCode) != 0 && strcmp(code, W.code) != 0) {
+        PartyInvite pi;
+        memset(&pi, 0, sizeof pi);
+        snprintf(pi.code, sizeof pi.code, "%s", code);
+        pi.fromProfileId = (int)js_num(inv, "fromProfileId", 0);
+        snprintf(pi.fromName, sizeof pi.fromName, "%s", js_str(inv, "fromName", "CinePaulo"));
+        snprintf(pi.fromAvatar, sizeof pi.fromAvatar, "%s", js_str(inv, "fromAvatar", ""));
+        parse_media_json(js_obj(inv, "media"), &pi.media);
+        pi.posMs = (long long)js_num(inv, "posMs", 0);
+        pi.paused = js_bool(inv, "paused", 0);
+        pi.memberCount = (int)js_num(inv, "memberCount", 1);
+        if (player_open()) {
+          if (strcmp(code, W.toastedCode) != 0) {
+            snprintf(W.toastedCode, sizeof W.toastedCode, "%s", code);
+            char msg[192];
+            snprintf(msg, sizeof msg, "%s",
+                     T2("{name} invited you to Watch Party ({code})", "name", pi.fromName, "code", pi.code));
+            toast(msg, 6500, NULL);
+          }
+        } else if (!app_overlay && SCR != SCR_LOGIN) {
+          party_ui_show_invite(&pi);
+        }
+      }
+    }
+  }
+  net_json_free(j);
+}
+
+/* ---- Public API ---- */
+int partyapp_enabled(void) {
+  return cloudsync_connected() && !device_kids_active();
+}
+
 const char *partyapp_unavailable(void) {
-  if (!nv_configured())
-    return T("Watch Together needs a Nuvio account");
-  if (nv_no_keys())
-    return T("This build has no Nuvio keys, so it cannot sign in to Nuvio. Use the official release or add your keys "
-             "(docs/building.md)");
-  if (!acct_is_nuvio() || !nv_signed_in())
-    return T("Watch Together needs a Nuvio account. Sign in with Nuvio in Settings > Account");
+  if (!cloudsync_connected())
+    return T("Connect Cloud Sync first to use Watch Party");
   return "";
 }
-static Party *ensure(void) {
-  if (party)
-    return party;
-  PartyEnv e;
-  memset(&e, 0, sizeof e);
-  e.mono_ms = env_mono;
-  e.wall_ms = env_wall;
-  e.rpc = env_rpc;
-  e.sock_connect = env_connect;
-  e.sock_send = env_send;
-  e.sock_close = env_close;
-  e.token = env_token;
-  e.identity = env_identity;
-  e.local = env_local;
-  e.set_paused = env_set_paused;
-  e.seek = env_seek;
-  e.set_rate = env_set_rate;
-  e.describe = env_describe;
-  e.event = env_event;
-  snprintf(owner, sizeof owner, "%s", nv_user_key());
-  party = party_new(&e);
-  return party;
-}
-static int usable(PartyAppCb cb, void *ud) {
-  if (party && !same_account())
-    partyapp_stop();
-  if (partyapp_enabled() && wsconn_supported() && ensure())
-    return 1;
-  int err = nv_no_keys() ? PARTYAPP_NO_KEYS : !nv_signed_in() || !acct_is_nuvio() ? PERR_SIGN_IN : PERR_UNAVAILABLE;
-  if (cb)
-    cb(err, ud);
-  return 0;
-}
+
 double partyapp_start(const char *key) {
-  if (!party || !party_is_media(party, key))
+  if (!W.active || !key || strcmp(W.mediaKey, key) != 0)
     return 0;
-  long long ms = party_resume_ms(party);
-  return ms > 0 ? ms / 1000.0 : -1;
+  long long ms = expected_room_ms();
+  return ms > 1000 ? (double)ms / 1000.0 : -1;
 }
+
 void partyapp_result(int err, void *ud) {
   (void)ud;
-  PartyInfo info;
   if (err)
     toast(partyapp_error_text(err), 4000, NULL);
-  else if (partyapp_info(&info))
-    toast(T1("Party code {code}", "code", info.code), 7000, NULL);
+  else if (W.active)
+    toast(T1("Party code {code}", "code", W.code), 7000, NULL);
 }
-void partyapp_join(const char *text, PartyAppCb cb, void *ud) {
-  if (!usable(cb, ud))
-    return;
-  party_join(party, text, cb, ud);
-}
+
 void partyapp_create(PartyAppCb cb, void *ud) {
-  if (!usable(cb, ud))
+  if (!partyapp_enabled()) {
+    if (cb)
+      cb(PERR_UNAVAILABLE, ud);
     return;
-  party_create(party, cb, ud);
+  }
+  PartyMedia m;
+  if (!player_party_describe(&m)) {
+    if (cb)
+      cb(PERR_UNAVAILABLE, ud);
+    return;
+  }
+  PartyLocal loc;
+  player_party_local(&loc);
+  char base[320], url[440], hdr[384], dev[PARTY_ID], meName[64], meAv[400];
+  int pid = 1;
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1)) {
+    if (cb)
+      cb(PERR_UNAVAILABLE, ud);
+    return;
+  }
+  device_id(dev, sizeof dev);
+  current_profile_info(&pid, meName, sizeof meName, meAv, sizeof meAv);
+  snprintf(url, sizeof url, "%s/api/party/create", base);
+
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddNumberToObject(j, "profileId", pid);
+  cJSON_AddStringToObject(j, "deviceId", dev);
+  cJSON_AddStringToObject(j, "name", meName);
+  cJSON_AddStringToObject(j, "avatar", meAv);
+  cJSON_AddNumberToObject(j, "posMs", loc.hasPos ? loc.posMs : 0);
+  cJSON_AddBoolToObject(j, "paused", !loc.playing);
+  cJSON_AddBoolToObject(j, "hostOnly", 0);
+  cJSON *mj = cJSON_CreateObject();
+  cJSON_AddStringToObject(mj, "type", m.type);
+  cJSON_AddStringToObject(mj, "metaId", m.metaId);
+  cJSON_AddStringToObject(mj, "videoId", m.videoId);
+  cJSON_AddStringToObject(mj, "title", m.title);
+  cJSON_AddStringToObject(mj, "episodeTitle", m.episodeTitle);
+  cJSON_AddNumberToObject(mj, "season", m.season);
+  cJSON_AddNumberToObject(mj, "episode", m.episode);
+  cJSON_AddItemToObject(j, "media", mj);
+  char *body = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (!body)
+    return;
+
+  W.gen++;
+  W.busy = 1;
+  W.pendingCb = cb;
+  W.pendingUd = ud;
+  W.localKnown = 0;
+  net_post_hdr_t(url, body, NULL, hdr, 10000, on_create_or_join, (void *)(uintptr_t)W.gen);
+  free(body);
 }
+
+void partyapp_join(const char *text, PartyAppCb cb, void *ud) {
+  if (!partyapp_enabled() || !text || !*text) {
+    if (cb)
+      cb(PERR_NOT_FOUND, ud);
+    return;
+  }
+  char code[16];
+  norm_code(text, code, sizeof code);
+  if (strlen(code) < 4) {
+    if (cb)
+      cb(PERR_NOT_FOUND, ud);
+    return;
+  }
+  char base[320], url[440], hdr[384], dev[PARTY_ID], meName[64], meAv[400];
+  int pid = 1;
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1)) {
+    if (cb)
+      cb(PERR_UNAVAILABLE, ud);
+    return;
+  }
+  device_id(dev, sizeof dev);
+  current_profile_info(&pid, meName, sizeof meName, meAv, sizeof meAv);
+  snprintf(url, sizeof url, "%s/api/party/%s/join", base, code);
+
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddNumberToObject(j, "profileId", pid);
+  cJSON_AddStringToObject(j, "deviceId", dev);
+  cJSON_AddStringToObject(j, "name", meName);
+  cJSON_AddStringToObject(j, "avatar", meAv);
+  char *body = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (!body)
+    return;
+
+  W.gen++;
+  W.busy = 1;
+  W.pendingCb = cb;
+  W.pendingUd = ud;
+  W.localKnown = 0;
+  snprintf(W.dismissedCode, sizeof W.dismissedCode, "%s", code);
+  net_post_hdr_t(url, body, NULL, hdr, 10000, on_create_or_join, (void *)(uintptr_t)W.gen);
+  free(body);
+}
+
+static void send_leave_req(int endForAll) {
+  if (!W.active || !W.code[0])
+    return;
+  char base[320], url[440], hdr[384], dev[PARTY_ID];
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1))
+    return;
+  device_id(dev, sizeof dev);
+  snprintf(url, sizeof url, "%s/api/party/%s/leave", base, W.code);
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddStringToObject(j, "deviceId", dev);
+  if (endForAll)
+    cJSON_AddBoolToObject(j, "end", 1);
+  char *body = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (body) {
+    net_post_hdr_t(url, body, NULL, hdr, 8000, NULL, NULL);
+    free(body);
+  }
+}
+
 void partyapp_leave(void) {
-  if (party)
-    party_leave(party);
+  send_leave_req(0);
+  W.active = W.connected = W.busy = W.behind = 0;
+  W.code[0] = 0;
+  W.gen++;
+  W.serial++;
+  player_party_reset_rate();
+  toast(T("Left the Watch Party"), 2200, NULL);
 }
+
 void partyapp_end(void) {
-  if (party)
-    party_end(party);
+  send_leave_req(1);
+  W.active = W.connected = W.busy = W.behind = 0;
+  W.code[0] = 0;
+  W.gen++;
+  W.serial++;
+  player_party_reset_rate();
+  toast(T("The party ended"), 2600, NULL);
 }
+
 void partyapp_set_host_only(int on) {
-  if (party)
-    party_set_host_only(party, on);
+  if (!W.active || !W.isHost)
+    return;
+  W.hostOnly = on != 0;
+  W.serial++;
+  PartyLocal loc;
+  player_party_local(&loc);
+  push_state(loc.hasPos ? (long long)loc.posMs : expected_room_ms(), !loc.playing, "", 0, W.hostOnly);
+  toast(W.hostOnly ? T("Only the host controls playback") : T("Everyone can control playback"), 2800, NULL);
 }
+
 void partyapp_catch_up(void) {
-  if (party)
-    party_catch_up(party);
+  if (!W.active)
+    return;
+  long long expMs = expected_room_ms();
+  W.behind = 0;
+  W.suppressUntil = app_now() + 2.5;
+  player_party_seek((double)expMs / 1000.0);
+  player_party_set_rate(1.0f);
+  toast(T("Back with the party"), 2200, NULL);
 }
+
 int partyapp_user_seek(double sec) {
-  int r = party ? party_user_seek(party, sec * 1000.0) : PS_GO;
-  if (r == PS_BLOCKED)
-    toast(T("Only the host controls playback"), 3000, NULL);
-  return r == PS_GO;
+  if (!W.active)
+    return 1;
+  if (W.hostOnly && !W.isHost) {
+    toast(T("Only the host controls playback"), 2800, NULL);
+    return 0;
+  }
+  W.suppressUntil = app_now() + 1.5;
+  push_state((long long)(sec * 1000.0), W.paused, "seeked", 0, -1);
+  return 1;
 }
+
 void partyapp_remove(const char *memberId) {
-  if (party)
-    party_remove_member(party, memberId);
+  (void)memberId;
 }
+
+void partyapp_invite_profile(int targetProfileId) {
+  if (!W.active || !W.code[0] || targetProfileId < 1 || targetProfileId > SP_MAX)
+    return;
+  char base[320], url[440], hdr[384], meName[64], meAv[400];
+  int pid = 1;
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1))
+    return;
+  current_profile_info(&pid, meName, sizeof meName, meAv, sizeof meAv);
+  snprintf(url, sizeof url, "%s/api/party/%s/invite", base, W.code);
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddNumberToObject(j, "profileId", pid);
+  cJSON_AddStringToObject(j, "name", meName);
+  cJSON_AddStringToObject(j, "avatar", meAv);
+  cJSON *arr = cJSON_CreateArray();
+  cJSON_AddItemToArray(arr, cJSON_CreateNumber(targetProfileId));
+  cJSON_AddItemToObject(j, "inviteProfileIds", arr);
+  char *body = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (body) {
+    net_post_hdr_t(url, body, NULL, hdr, 8000, NULL, NULL);
+    free(body);
+  }
+  char tname[64] = "";
+  for (int i = 0; i < sp_count(); i++) {
+    NvProfile p;
+    if (sp_get(i, &p) && p.index == targetProfileId) {
+      snprintf(tname, sizeof tname, "%s", p.name);
+      break;
+    }
+  }
+  toast(tname[0] ? T1("Watch Party invite sent to {name}!", "name", tname) : T("Watch Party invite sent!"), 2800, NULL);
+}
+
+void partyapp_invite_all(void) {
+  if (!W.active || !W.code[0])
+    return;
+  char base[320], url[440], hdr[384], meName[64], meAv[400];
+  int pid = 1;
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1))
+    return;
+  current_profile_info(&pid, meName, sizeof meName, meAv, sizeof meAv);
+  snprintf(url, sizeof url, "%s/api/party/%s/invite", base, W.code);
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddNumberToObject(j, "profileId", pid);
+  cJSON_AddStringToObject(j, "name", meName);
+  cJSON_AddStringToObject(j, "avatar", meAv);
+  cJSON_AddBoolToObject(j, "all", 1);
+  char *body = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (body) {
+    net_post_hdr_t(url, body, NULL, hdr, 8000, NULL, NULL);
+    free(body);
+  }
+  toast(T("Invite sent to all family profiles!"), 2800, NULL);
+}
+
+void partyapp_dismiss_invite(const char *code) {
+  if (code && *code)
+    snprintf(W.dismissedCode, sizeof W.dismissedCode, "%s", code);
+  int pid = sp_current();
+  if (pid <= 0 || !cloudsync_connected())
+    return;
+  char base[320], url[440], hdr[384];
+  cloudsync_base_url(base, sizeof base);
+  if (!make_auth_hdr(hdr, sizeof hdr, 1))
+    return;
+  snprintf(url, sizeof url, "%s/api/profile/%d/invite/dismiss", base, pid);
+  net_post_hdr_t(url, "{}", NULL, hdr, 6000, NULL, NULL);
+}
+
+int partyapp_unseen_recs(void) {
+  return W.unseenRecs;
+}
+unsigned partyapp_recs_version(void) {
+  return W.recsVersion;
+}
+void partyapp_clear_unseen_recs(void) {
+  W.unseenRecs = 0;
+}
+
 const char *partyapp_error_text(int err) {
   switch (err) {
   case PERR_NOT_FOUND:
     return T("That code does not match a party");
   case PERR_FULL:
     return T("That party is full");
-  case PERR_REMOVED:
-    return T("You were removed from that party");
   case PERR_ENDED:
     return T("That party has ended");
-  case PERR_RATE_LIMITED:
-    return T("Too many tries. Wait a minute and try again");
-  case PERR_SIGN_IN:
-    return T("Watch Together needs a Nuvio account. Sign in with Nuvio in Settings > Account");
   case PERR_UNAVAILABLE:
-    return T("Watch Together is not available on Nuvio right now");
-  case PARTYAPP_NO_KEYS:
-    return T("This build has no Nuvio keys, so it cannot sign in to Nuvio. Use the official release or add your keys "
-             "(docs/building.md)");
+    return T("Start playing a movie or episode first");
   default:
-    return T(
-        "Can\xe2\x80\x99t reach Nuvio from this network. Check the connection or try another network, then try again");
+    return T("Could not connect to Watch Party right now");
   }
 }
+
 int partyapp_active(void) {
-  return party && party_active(party);
+  return W.active;
 }
+
 int partyapp_info(PartyInfo *out) {
   memset(out, 0, sizeof *out);
-  if (!party)
+  if (!W.active)
     return 0;
-  party_info(party, out);
-  return out->active;
+  out->active = 1;
+  out->busy = W.busy;
+  out->connected = W.connected;
+  out->isHost = W.isHost;
+  out->canControl = W.isHost || !W.hostOnly;
+  out->hostOnly = W.hostOnly;
+  out->behind = W.behind;
+  snprintf(out->code, sizeof out->code, "%s", W.code);
+  snprintf(out->title, sizeof out->title, "%s", W.media.title);
+  snprintf(out->episode, sizeof out->episode, "%s", W.media.episodeTitle);
+  snprintf(out->mediaKey, sizeof out->mediaKey, "%s", W.mediaKey);
+  out->nMembers = W.nMembers;
+  out->maxMembers = PARTY_MAX_MEMBERS;
+  memcpy(out->members, W.members, sizeof out->members);
+  PartyLocal loc;
+  player_party_local(&loc);
+  out->sameMedia = loc.open && !strcmp(loc.key, W.mediaKey);
+  return 1;
 }
+
 unsigned partyapp_serial(void) {
-  PartyInfo in;
-  if (!partyapp_info(&in))
-    return 0;
-  unsigned h = 2166136261u;
-#define MIX(v) h = (h ^ (unsigned)(v)) * 16777619u
-  MIX(in.nMembers);
-  MIX(in.isHost);
-  MIX(in.hostOnly);
-  MIX(in.connected);
-  MIX(in.behind);
-  for (const char *c = in.code; *c; c++)
-    MIX(*c);
-  for (int i = 0; i < in.nMembers; i++) {
-    MIX(in.members[i].status);
-    MIX(in.members[i].isHost);
-    for (const char *c = in.members[i].name; *c; c++)
-      MIX(*c);
-  }
-#undef MIX
-  return h | 1u;
+  return W.active ? (W.serial | 1u) : 0;
 }
-static void ws_cb(int ev, const char *text, size_t n, void *ud) {
-  (void)ud;
-  if (!party)
-    return;
-  if (ev == WSC_OPEN)
-    party_socket_open(party);
-  else if (ev == WSC_TEXT)
-    party_socket_text(party, text, n);
-  else if (ev == WSC_CLOSED)
-    party_socket_closed(party);
-}
+
 void partyapp_stop(void) {
-  if (!party)
-    return;
-  party_free(party);
+  if (W.active)
+    send_leave_req(0);
+  W.active = W.connected = W.busy = W.behind = 0;
+  W.code[0] = 0;
+  W.gen++;
+  W.serial++;
   player_party_reset_rate();
-  party = NULL;
-  wsconn_close();
-  closedPending = 0;
 }
+
 void partyapp_tick(void) {
-  if (!party)
+  if (!app_splash_done || !partyapp_enabled())
     return;
-  if (!partyapp_enabled() || !same_account()) { /* switched off, signed out or another account: out of the party now */
-    partyapp_stop();
+  double now = app_now();
+  int pid = sp_current();
+  if (pid != W.inboxProfId) {
+    W.inboxProfId = pid;
+    W.lastInboxAt = 0;
+    W.dismissedCode[0] = 0;
+    W.toastedCode[0] = 0;
+    W.unseenRecs = 0;
+  }
+
+  /* 1) Lightweight unified inbox poll every 12s when NOT in a party */
+  if (!W.active && !W.inboxInflight && !app_away() && pid > 0 && SCR != SCR_LOGIN &&
+      (W.lastInboxAt == 0 || (now - W.lastInboxAt) * 1000.0 >= WP_INBOX_MS)) {
+    char base[320], url[440], hdr[384];
+    cloudsync_base_url(base, sizeof base);
+    if (make_auth_hdr(hdr, sizeof hdr, 0)) {
+      snprintf(url, sizeof url, "%s/api/profile/%d/inbox", base, pid);
+      W.lastInboxAt = now;
+      W.inboxInflight = 1;
+      net_get_hdr(url, hdr, on_inbox_done, (void *)(uintptr_t)pid);
+    }
+  }
+
+  if (!W.active)
+    return;
+
+  /* 2) Active room sync poll every 2s */
+  if (!W.pollInflight && (now - W.lastPollAt) * 1000.0 >= WP_POLL_MS) {
+    char base[320], url[440], hdr[384], dev[PARTY_ID];
+    cloudsync_base_url(base, sizeof base);
+    if (make_auth_hdr(hdr, sizeof hdr, 0)) {
+      device_id(dev, sizeof dev);
+      snprintf(url, sizeof url, "%s/api/party/%s?dev=%s", base, W.code, dev);
+      W.lastPollAt = now;
+      W.pollInflight = 1;
+      net_get_hdr(url, hdr, on_poll_room, (void *)(uintptr_t)W.gen);
+    }
+  }
+
+  /* 3) Check local player every 250ms: broadcast controller actions & nudge guest drift smoothly */
+  if ((now - W.lastLocalCheck) * 1000.0 < WP_LOCAL_CHECK_MS)
+    return;
+  W.lastLocalCheck = now;
+
+  PartyLocal loc;
+  player_party_local(&loc);
+  if (!loc.open || !loc.rendered || !loc.hasPos)
+    return;
+
+  int canCtrl = W.isHost || !W.hostOnly;
+  if (strcmp(loc.key, W.mediaKey) != 0) {
+    if (W.isHost && now > W.suppressUntil) {
+      PartyMedia m;
+      if (player_party_describe(&m)) {
+        W.media = m;
+        party_media_key(&W.media, W.mediaKey);
+        W.suppressUntil = now + 2.0;
+        push_state((long long)loc.posMs, !loc.playing, "changed", 1, -1);
+      }
+    }
     return;
   }
-  if (closedPending) {
-    closedPending = 0;
-    party_socket_closed(party);
+
+  if (!W.localKnown) {
+    W.localKnown = 1;
+    W.lastLocalPlaying = loc.playing;
+    W.lastLocalPosMs = loc.posMs;
+    return;
   }
-  if (clock_moved())
-    party_clock_moved(party);
-  wsconn_poll(ws_cb, NULL);
-  if (!party)
-    return; /* (what came in ended it: the player closed meanwhile) */
-  party_tick(party);
-  if (party && !party_active(party))
-    player_party_reset_rate();
+
+  if (now > W.suppressUntil && canCtrl) {
+    if (loc.playing != W.lastLocalPlaying) {
+      W.lastLocalPlaying = loc.playing;
+      W.lastLocalPosMs = loc.posMs;
+      W.suppressUntil = now + 1.4;
+      push_state((long long)loc.posMs, !loc.playing, loc.playing ? "resumed" : "paused", 0, -1);
+      return;
+    }
+    double expectedLocal = W.lastLocalPosMs + (loc.playing ? WP_LOCAL_CHECK_MS * (double)(loc.speed > 0.1f ? loc.speed : 1.0f) : 0.0);
+    if (!loc.seeking && fabs(loc.posMs - expectedLocal) > 2600.0) {
+      W.lastLocalPosMs = loc.posMs;
+      W.suppressUntil = now + 1.6;
+      push_state((long long)loc.posMs, !loc.playing, "seeked", 0, -1);
+      return;
+    }
+  }
+  W.lastLocalPlaying = loc.playing;
+  W.lastLocalPosMs = loc.posMs;
+
+  /* Smooth drift correction when playing together */
+  if (now > W.suppressUntil && !W.paused && loc.playing && !loc.seeking && !loc.loading) {
+    long long expMs = expected_room_ms();
+    long long drift = expMs - (long long)loc.posMs;
+    W.behind = llabs(drift) > 3500;
+    if (llabs(drift) > 2400) {
+      W.suppressUntil = now + 2.4;
+      player_party_seek((double)expMs / 1000.0);
+      player_party_set_rate(1.0f);
+    } else if (drift > 450) {
+      player_party_set_rate(1.04f);
+    } else if (drift < -450) {
+      player_party_set_rate(0.96f);
+    } else if (llabs(drift) < 220 && fabsf(loc.speed - 1.0f) > 0.005f) {
+      player_party_set_rate(1.0f);
+    }
+  }
 }

@@ -321,6 +321,7 @@ static int vsyncOn
 #include "screens/streamings_tab.h" /* CUSTOM_FORK */
 #include "screens/history_tab.h" /* CUSTOM_FORK */
 #include "screens/letterboxd_tab.h" /* CUSTOM_FORK */
+#include "screens/recs_tab.h"       /* CUSTOM_FORK */
 #include "screens/mcu_prime.h" /* CUSTOM_FORK */
 #include "screens/similar.h"
 #include "screens/catgrid.h"
@@ -1111,6 +1112,7 @@ int main(int argc, char **argv) {
   app_register(SCR_STREAMINGS, &streamingsTabScreen); /* CUSTOM_FORK */
   app_register(SCR_HISTORY, &historyTabScreen); /* CUSTOM_FORK */
   app_register(SCR_LETTERBOXD, &letterboxdTabScreen); /* CUSTOM_FORK */
+  app_register(SCR_RECS, &recsTabScreen); /* CUSTOM_FORK */
   app_register(SCR_MCU, &mcuPrimeScreen); /* CUSTOM_FORK */
   app_register(SCR_SEARCH, &searchScreen);
   app_register(SCR_SET, &setScreen);

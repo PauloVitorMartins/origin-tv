@@ -2714,5 +2714,388 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       return jsonResponse({ ok: true, profileId: Number(pid) });
     }
 
+    // =========================================================================
+    // CinePaulo Native Watch Party + Family Recommendations (D1 Free Tier)
+    // =========================================================================
+    const normPartyCode = (raw: string): string => {
+      const clean = decodeURIComponent(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (clean.startsWith("CP") && clean.length >= 6) return `CP-${clean.slice(2, 6)}`;
+      if (clean.length === 4) return `CP-${clean}`;
+      return clean.slice(0, 10);
+    };
+    const genPartyCode = (): string => {
+      const chars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+      let s = "";
+      const b = new Uint8Array(4);
+      crypto.getRandomValues(b);
+      for (let i = 0; i < 4; i++) s += chars[b[i] % chars.length];
+      return `CP-${s}`;
+    };
+
+    // Unified lightweight inbox poll (Watch Party invite + unseen recommendations count)
+    const inboxMatch = path.match(/^\/api\/profile\/([1-6])\/inbox$/);
+    if (inboxMatch && request.method === "GET") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = Number(inboxMatch[1]);
+      const nowMs = Date.now();
+      let invite: Record<string, unknown> | null = null;
+      const invRaw = await storeGet(env, `wp_invite:${pid}`);
+      if (invRaw) {
+        try {
+          const inv = JSON.parse(invRaw) as { code?: string; fromName?: string; fromAvatar?: string; fromProfileId?: number; atMs?: number };
+          if (inv.code) {
+            const roomRaw = await storeGet(env, `wp_room:${inv.code}`);
+            if (roomRaw) {
+              const room = JSON.parse(roomRaw) as {
+                ended?: boolean; code: string; media?: Record<string, unknown>; posMs?: number;
+                stateAtMs?: number; paused?: boolean; rate?: number; hostName?: string; members?: unknown[];
+              };
+              if (!room.ended) {
+                const elapsed = room.paused ? 0 : Math.max(0, nowMs - (room.stateAtMs || nowMs)) * (room.rate || 1);
+                invite = {
+                  code: room.code,
+                  fromProfileId: inv.fromProfileId || 0,
+                  fromName: inv.fromName || room.hostName || "CinePaulo",
+                  fromAvatar: inv.fromAvatar || "",
+                  media: room.media || {},
+                  posMs: Math.round((room.posMs || 0) + elapsed),
+                  paused: !!room.paused,
+                  memberCount: Array.isArray(room.members) ? room.members.length : 1,
+                  atMs: inv.atMs || nowMs,
+                };
+              }
+            }
+          }
+        } catch {
+          // ignore corrupted invite
+        }
+      }
+      let unseenRecs = 0;
+      let recsVersion = 0;
+      const recsRaw = await storeGet(env, `recs_inbox:${pid}`);
+      if (recsRaw) {
+        try {
+          const parsed = JSON.parse(recsRaw) as { version?: number; items?: Array<{ seen?: boolean }> };
+          recsVersion = parsed.version || 0;
+          if (Array.isArray(parsed.items)) {
+            for (const r of parsed.items) if (!r.seen) unseenRecs++;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return jsonResponse({ ok: true, serverNowMs: nowMs, invite, unseenRecs, recsVersion });
+    }
+
+    const dismissInvMatch = path.match(/^\/api\/profile\/([1-6])\/invite\/dismiss$/);
+    if (dismissInvMatch && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      await storeDelete(env, `wp_invite:${dismissInvMatch[1]}`);
+      return jsonResponse({ ok: true });
+    }
+
+    // Create Watch Party room
+    if (path === "/api/party/create" && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const nowMs = Date.now();
+      let code = genPartyCode();
+      for (let i = 0; i < 4; i++) {
+        const exists = await storeGet(env, `wp_room:${code}`);
+        if (!exists) break;
+        code = genPartyCode();
+      }
+      const hostProfileId = Number(body.profileId || 1);
+      const hostName = String(body.name || "CinePaulo").slice(0, 48);
+      const hostAvatar = String(body.avatar || "").slice(0, 400);
+      const deviceId = String(body.deviceId || `dev-${hostProfileId}`).slice(0, 64);
+      const mediaIn = (body.media && typeof body.media === "object" ? body.media : {}) as Record<string, unknown>;
+      const room = {
+        code,
+        hostProfileId,
+        hostDeviceId: deviceId,
+        hostName,
+        hostAvatar,
+        hostOnly: !!body.hostOnly,
+        media: {
+          type: String(mediaIn.type || "movie").slice(0, 16),
+          metaId: String(mediaIn.metaId || "").slice(0, 48),
+          videoId: String(mediaIn.videoId || "").slice(0, 64),
+          title: String(mediaIn.title || "").slice(0, 140),
+          episodeTitle: String(mediaIn.episodeTitle || "").slice(0, 140),
+          poster: String(mediaIn.poster || "").slice(0, 320),
+          season: Number(mediaIn.season ?? -1),
+          episode: Number(mediaIn.episode ?? -1),
+        },
+        posMs: Math.max(0, Number(body.posMs || 0)),
+        stateAtMs: nowMs,
+        paused: !!body.paused,
+        rate: Number(body.rate || 1) || 1,
+        seq: 1,
+        lastActor: hostName,
+        lastAction: "",
+        members: [{ profileId: hostProfileId, deviceId, name: hostName, avatar: hostAvatar, isHost: true, lastSeenMs: nowMs }],
+        ended: false,
+        createdAtMs: nowMs,
+      };
+      await storePut(env, `wp_room:${code}`, JSON.stringify(room), 14400);
+      const inviteIds = Array.isArray(body.inviteProfileIds) ? body.inviteProfileIds.map(Number).filter((x) => x >= 1 && x <= 6 && x !== hostProfileId) : [];
+      for (const targetPid of inviteIds) {
+        await storePut(
+          env,
+          `wp_invite:${targetPid}`,
+          JSON.stringify({ code, fromProfileId: hostProfileId, fromName: hostName, fromAvatar: hostAvatar, atMs: nowMs }),
+          600,
+        );
+      }
+      return jsonResponse({ ok: true, room, serverNowMs: nowMs });
+    }
+
+    const partyInviteMatch = path.match(/^\/api\/party\/([^/]+)\/invite$/);
+    if (partyInviteMatch && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const code = normPartyCode(partyInviteMatch[1]);
+      const roomRaw = await storeGet(env, `wp_room:${code}`);
+      if (!roomRaw) return jsonResponse({ error: "room_not_found" }, 404);
+      const room = JSON.parse(roomRaw) as { ended?: boolean; hostProfileId: number; hostName: string; hostAvatar: string };
+      if (room.ended) return jsonResponse({ error: "room_ended" }, 410);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const fromPid = Number(body.profileId || room.hostProfileId);
+      const fromName = String(body.name || room.hostName || "CinePaulo").slice(0, 48);
+      const fromAvatar = String(body.avatar || room.hostAvatar || "").slice(0, 400);
+      const nowMs = Date.now();
+      let targets: number[] = [];
+      if (body.all === true) {
+        const cfg = await getConfig(env);
+        targets = cfg.profiles.map((p) => p.id).filter((id) => id !== fromPid);
+      } else if (Array.isArray(body.inviteProfileIds)) {
+        targets = body.inviteProfileIds.map(Number).filter((x) => x >= 1 && x <= 6 && x !== fromPid);
+      }
+      for (const pid of targets) {
+        await storePut(
+          env,
+          `wp_invite:${pid}`,
+          JSON.stringify({ code, fromProfileId: fromPid, fromName, fromAvatar, atMs: nowMs }),
+          600,
+        );
+      }
+      return jsonResponse({ ok: true, invited: targets });
+    }
+
+    const partyJoinMatch = path.match(/^\/api\/party\/([^/]+)\/join$/);
+    if (partyJoinMatch && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const code = normPartyCode(partyJoinMatch[1]);
+      const roomRaw = await storeGet(env, `wp_room:${code}`);
+      if (!roomRaw) return jsonResponse({ error: "room_not_found" }, 404);
+      const room = JSON.parse(roomRaw) as {
+        ended?: boolean; code: string; hostDeviceId?: string;
+        members: Array<{ profileId: number; deviceId: string; name: string; avatar: string; isHost?: boolean; lastSeenMs: number }>;
+      };
+      if (room.ended) return jsonResponse({ error: "room_ended" }, 410);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const nowMs = Date.now();
+      const pid = Number(body.profileId || 1);
+      const deviceId = String(body.deviceId || `dev-${pid}`).slice(0, 64);
+      const name = String(body.name || "Convidado").slice(0, 48);
+      const avatar = String(body.avatar || "").slice(0, 400);
+      room.members = (room.members || []).filter((m) => nowMs - m.lastSeenMs < 90000);
+      const existing = room.members.find((m) => m.deviceId === deviceId);
+      if (existing) {
+        existing.name = name;
+        existing.avatar = avatar;
+        existing.lastSeenMs = nowMs;
+      } else if (room.members.length < 8) {
+        room.members.push({ profileId: pid, deviceId, name, avatar, isHost: deviceId === room.hostDeviceId, lastSeenMs: nowMs });
+      }
+      await storePut(env, `wp_room:${code}`, JSON.stringify(room), 14400);
+      await storeDelete(env, `wp_invite:${pid}`);
+      return jsonResponse({ ok: true, room, serverNowMs: nowMs });
+    }
+
+    const partyStateMatch = path.match(/^\/api\/party\/([^/]+)\/state$/);
+    if (partyStateMatch && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const code = normPartyCode(partyStateMatch[1]);
+      const roomRaw = await storeGet(env, `wp_room:${code}`);
+      if (!roomRaw) return jsonResponse({ error: "room_not_found" }, 404);
+      const room = JSON.parse(roomRaw) as Record<string, unknown>;
+      if (room.ended) return jsonResponse({ error: "room_ended" }, 410);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const nowMs = Date.now();
+      const deviceId = String(body.deviceId || "");
+      const isHost = deviceId && deviceId === room.hostDeviceId;
+      if (room.hostOnly && !isHost && body.heartbeat !== true) {
+        return jsonResponse({ ok: true, room, serverNowMs: nowMs, ignored: true });
+      }
+      const members = Array.isArray(room.members)
+        ? (room.members as Array<{ deviceId: string; lastSeenMs: number }>).filter((m) => nowMs - m.lastSeenMs < 90000)
+        : [];
+      const me = members.find((m) => m.deviceId === deviceId);
+      if (me) me.lastSeenMs = nowMs;
+      room.members = members;
+      if (body.heartbeat !== true) {
+        if (typeof body.posMs === "number") {
+          room.posMs = Math.max(0, body.posMs);
+          room.stateAtMs = nowMs;
+        }
+        if (typeof body.paused === "boolean") room.paused = body.paused;
+        if (typeof body.rate === "number" && body.rate > 0.2 && body.rate < 4) room.rate = body.rate;
+        if (typeof body.hostOnly === "boolean" && isHost) room.hostOnly = body.hostOnly;
+        if (body.media && typeof body.media === "object" && isHost) {
+          room.media = body.media;
+        }
+        if (typeof body.actor === "string") room.lastActor = body.actor.slice(0, 48);
+        if (typeof body.action === "string") room.lastAction = body.action.slice(0, 24);
+        room.seq = Number(room.seq || 0) + 1;
+      }
+      await storePut(env, `wp_room:${code}`, JSON.stringify(room), 14400);
+      return jsonResponse({ ok: true, room, serverNowMs: nowMs });
+    }
+
+    const partyLeaveMatch = path.match(/^\/api\/party\/([^/]+)\/leave$/);
+    if (partyLeaveMatch && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const code = normPartyCode(partyLeaveMatch[1]);
+      const roomRaw = await storeGet(env, `wp_room:${code}`);
+      if (!roomRaw) return jsonResponse({ ok: true });
+      const room = JSON.parse(roomRaw) as Record<string, unknown>;
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const deviceId = String(body.deviceId || "");
+      const isHost = deviceId && deviceId === room.hostDeviceId;
+      if (body.end === true && isHost) {
+        room.ended = true;
+        room.seq = Number(room.seq || 0) + 1;
+        await storePut(env, `wp_room:${code}`, JSON.stringify(room), 300);
+        return jsonResponse({ ok: true, ended: true });
+      }
+      const members = Array.isArray(room.members)
+        ? (room.members as Array<{ deviceId: string }>).filter((m) => m.deviceId !== deviceId)
+        : [];
+      room.members = members;
+      if (members.length === 0) room.ended = true;
+      await storePut(env, `wp_room:${code}`, JSON.stringify(room), members.length ? 14400 : 300);
+      return jsonResponse({ ok: true });
+    }
+
+    const partyGetMatch = path.match(/^\/api\/party\/([^/]+)$/);
+    if (partyGetMatch && request.method === "GET") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const code = normPartyCode(partyGetMatch[1]);
+      const roomRaw = await storeGet(env, `wp_room:${code}`);
+      if (!roomRaw) return jsonResponse({ error: "room_not_found" }, 404);
+      const room = JSON.parse(roomRaw) as Record<string, unknown>;
+      const nowMs = Date.now();
+      const dev = url.searchParams.get("dev") || "";
+      if (dev && Array.isArray(room.members)) {
+        const me = (room.members as Array<{ deviceId: string; lastSeenMs: number }>).find((m) => m.deviceId === dev);
+        if (me && nowMs - me.lastSeenMs >= 15000) {
+          me.lastSeenMs = nowMs;
+          await storePut(env, `wp_room:${code}`, JSON.stringify(room), 14400);
+        }
+      }
+      return jsonResponse({ ok: true, room, serverNowMs: nowMs });
+    }
+
+    // Family Recommendations API
+    if (path === "/api/recs/send" && request.method === "POST") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const fromPid = Number(body.fromProfileId || 1);
+      const fromName = String(body.fromName || "CinePaulo").slice(0, 48);
+      const fromAvatar = String(body.fromAvatar || "").slice(0, 400);
+      const imdb = String(body.imdb || "").trim().slice(0, 32);
+      const type = String(body.type || "movie").slice(0, 16);
+      const title = String(body.title || "").trim().slice(0, 160);
+      const year = String(body.year || "").slice(0, 12);
+      const poster = String(body.poster || "").slice(0, 360);
+      const backdrop = String(body.backdrop || "").slice(0, 360);
+      const tag = String(body.tag || "").slice(0, 40);
+      if (!imdb || !title) return jsonResponse({ error: "missing_item" }, 400);
+      const targets = Array.isArray(body.toProfileIds)
+        ? body.toProfileIds.map(Number).filter((x) => x >= 1 && x <= 6 && x !== fromPid)
+        : [];
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const pid of targets) {
+        let box: { version: number; items: Array<Record<string, unknown>> } = { version: 0, items: [] };
+        const raw = await storeGet(env, `recs_inbox:${pid}`);
+        if (raw) {
+          try {
+            const p = JSON.parse(raw) as { version?: number; items?: Array<Record<string, unknown>> };
+            box = { version: p.version || 0, items: Array.isArray(p.items) ? p.items : [] };
+          } catch {
+            // reset
+          }
+        }
+        box.items = box.items.filter((x) => !(x.imdb === imdb && Number(x.fromProfileId) === fromPid));
+        box.items.unshift({
+          id: `${nowSec}-${fromPid}-${imdb}`,
+          fromProfileId: fromPid,
+          fromName,
+          fromAvatar,
+          toProfileId: pid,
+          imdb,
+          type,
+          title,
+          year,
+          poster,
+          backdrop,
+          tag,
+          createdAt: nowSec,
+          seen: false,
+        });
+        if (box.items.length > 120) box.items = box.items.slice(0, 120);
+        box.version = (box.version || 0) + 1;
+        await storePut(env, `recs_inbox:${pid}`, JSON.stringify(box));
+      }
+      return jsonResponse({ ok: true, sentTo: targets });
+    }
+
+    const recsGetMatch = path.match(/^\/api\/profile\/([1-6])\/recs$/);
+    if (recsGetMatch && request.method === "GET") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = Number(recsGetMatch[1]);
+      let box: { version: number; items: Array<Record<string, unknown>> } = { version: 0, items: [] };
+      const raw = await storeGet(env, `recs_inbox:${pid}`);
+      if (raw) {
+        try {
+          const p = JSON.parse(raw) as { version?: number; items?: Array<Record<string, unknown>> };
+          box = { version: p.version || 0, items: Array.isArray(p.items) ? p.items : [] };
+        } catch {
+          // ignore
+        }
+      }
+      if (url.searchParams.get("markSeen") === "1") {
+        let changed = false;
+        for (const it of box.items) {
+          if (!it.seen) {
+            it.seen = true;
+            changed = true;
+          }
+        }
+        if (changed) await storePut(env, `recs_inbox:${pid}`, JSON.stringify(box));
+      }
+      const unseenCount = box.items.filter((x) => !x.seen).length;
+      return jsonResponse({ ok: true, version: box.version, unseenCount, items: box.items });
+    }
+
+    const recsDelMatch = path.match(/^\/api\/profile\/([1-6])\/recs\/([^/]+)$/);
+    if (recsDelMatch && request.method === "DELETE") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = Number(recsDelMatch[1]);
+      const recId = decodeURIComponent(recsDelMatch[2]);
+      const raw = await storeGet(env, `recs_inbox:${pid}`);
+      if (raw) {
+        try {
+          const p = JSON.parse(raw) as { version?: number; items?: Array<{ id?: string }> };
+          const items = Array.isArray(p.items) ? p.items.filter((x) => x.id !== recId) : [];
+          await storePut(env, `recs_inbox:${pid}`, JSON.stringify({ version: (p.version || 0) + 1, items }));
+        } catch {
+          // ignore
+        }
+      }
+      return jsonResponse({ ok: true });
+    }
+
     return jsonResponse({ error: "not_found" }, 404);
 }

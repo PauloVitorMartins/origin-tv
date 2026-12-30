@@ -63,6 +63,17 @@ int cloudsync_connected(void) {
   return *store_get("cloudSyncUrl", "") != 0 && *store_get("cloudSyncToken", "") != 0;
 }
 
+int cloudsync_auth_token(char *out, size_t cap) {
+  if (!out || cap < 2)
+    return 0;
+  out[0] = 0;
+  const char *tok = store_get("cloudSyncToken", "");
+  if (!tok || !*tok)
+    return 0;
+  snprintf(out, cap, "%s", tok);
+  return 1;
+}
+
 void cloudsync_base_url(char *out, size_t cap) {
   if (!out || !cap)
     return;

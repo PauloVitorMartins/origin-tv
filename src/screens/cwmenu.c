@@ -16,8 +16,12 @@
 #include "screens/revpanel.h"
 #include "screens/sheet.h"
 #include "screens/streams.h"
+#include "screens/lib.h"
+#include "screens/board.h"
+#include "screens/party_ui.h"
 #include "core/app.h"
-#include "core/traktrows.h" /* CUSTOM_FORK: sync Mark as Watched/Unwatched to Trakt */
+#include "core/cloudsync.h"
+#include "core/traktrows.h" /* CUSTOM_FORK: sync Watchlist, Lists, Ratings & Mark as Watched to Trakt */
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/json.h"
@@ -39,7 +43,7 @@
 #define CW 640.0f
 #define PX 36.0f
 #define IH 64.0f /* an option, and 4 between them */
-#define MENU_ACTIONS 11
+#define MENU_ACTIONS 14
 #define COLLECTION_PAGE 6
 enum {
   A_STREAMS,
@@ -47,6 +51,8 @@ enum {
   A_RESTART,
   A_DETAILS,
   A_WATCHED,
+  A_RATE,
+  A_RECOMMEND,
   A_TRAILER,
   A_SIMILAR,
   A_REVIEWS,
@@ -56,6 +62,7 @@ enum {
   A_COLLECTIONS,
   A_WATCH,
   A_FAV,
+  A_TRAKT_WATCHLIST,
   A_COLLECTION_NEW,
   A_COLLECTION_PREV,
   A_COLLECTION_NEXT,
@@ -392,10 +399,73 @@ static void fx_draw(void) {
 static float items_y(void);
 static float card_x(void);
 
+static void on_cw_trakt_done(int ok, void *ud) {
+  int kind = (int)(intptr_t)ud;
+  if (!ok) {
+    toast(T("Trakt request failed"), 2800, NULL);
+    return;
+  }
+  lib_trakt_dirty();
+  board_trakt_stale();
+  if (kind == 1)
+    toast(T("Saved to Trakt Watchlist!"), 2400, NULL);
+  else if (kind == 2)
+    toast(T("Removed from Trakt Watchlist"), 2400, NULL);
+  else if (kind == 3)
+    toast(T("Added to Trakt list!"), 2400, NULL);
+  else if (kind == 4)
+    toast(T("Removed from Trakt list"), 2400, NULL);
+  else if (kind == 5)
+    toast(T("Trakt list created & title added!"), 2800, NULL);
+}
+
+typedef struct {
+  char type[16];
+  char imdb[32];
+} CwNewListCtx;
+
+static void on_cw_list_created(int ok, const char *slug, void *ud) {
+  CwNewListCtx *ctx = (CwNewListCtx *)ud;
+  if (!ok || !slug || !*slug) {
+    free(ctx);
+    toast(T("Could not create Trakt list"), 2800, NULL);
+    return;
+  }
+  lib_trakt_dirty();
+  if (ctx) {
+    traktrows_list_add(slug, ctx->type, ctx->imdb, on_cw_trakt_done, (void *)(intptr_t)5);
+    free(ctx);
+  }
+}
+
 static void collection_rows(void) {
+  M.n = M.idx = 0;
+  if (traktrows_available() && sb_is_imdb(M.it.id)) {
+    traktrows_warm_list_membership();
+    int total = traktrows_user_list_count();
+    int inWl = traktrows_in_watchlist(M.it.id);
+    if (M.collectionPage > 0)
+      add(A_COLLECTION_PREV, "k_up", T("Previous"));
+    add(A_TRAKT_WATCHLIST, inWl ? "check" : "plus", T(inWl ? "In Trakt Watchlist" : "Add to Trakt Watchlist"));
+    add(A_COLLECTION_NEW, "plus", T("Create new Trakt list…"));
+    for (int i = 0; i < COLLECTION_PAGE; i++) {
+      int index = M.collectionPage * COLLECTION_PAGE + i;
+      char nm[72] = "", slug[96] = "";
+      if (!traktrows_user_list_get(index, nm, sizeof nm, slug, sizeof slug))
+        break;
+      add(A_COLLECTION_ENTRY + index, traktrows_in_list(slug, M.it.id) ? "check" : "plus", nm);
+    }
+    if ((M.collectionPage + 1) * COLLECTION_PAGE < total)
+      add(A_COLLECTION_NEXT, "k_down", T("Next"));
+    snprintf(M.kind, sizeof M.kind, "%s", T("Trakt Lists"));
+    M.h = items_y() + M.n * (IH + 4) + 30;
+    app_occluder_drop();
+    sglass_bake(&M.glass, card_x(), SB_H / 2 - M.h / 2, CW, M.h);
+    fpill_snap(&M.pill);
+    return;
+  }
   const cJSON *all = saved_collections();
   int total = cJSON_GetArraySize(all);
-  M.n = M.idx = 0;
   if (M.collectionPage > 0)
     add(A_COLLECTION_PREV, "k_up", T("Previous"));
   add(A_COLLECTION_NEW, "plus", T("New collection"));
@@ -416,6 +486,18 @@ static void collection_rows(void) {
 }
 
 static void collection_apply(const char *name) {
+  if (traktrows_available() && sb_is_imdb(M.it.id)) {
+    CwNewListCtx *ctx = calloc(1, sizeof *ctx);
+    if (ctx) {
+      snprintf(ctx->type, sizeof ctx->type, "%s", !strcmp(M.it.type, "series") ? "series" : "movie");
+      snprintf(ctx->imdb, sizeof ctx->imdb, "%s", M.it.id);
+    }
+    menu_close();
+    sound_play(SND_TOGGLE);
+    toast(T("Creating Trakt list…"), 2200, NULL);
+    traktrows_list_create(name, "private", on_cw_list_created, ctx);
+    return;
+  }
   int result = saved_collection_toggle(name, &M.it);
   menu_close();
   if (result < 0) {
@@ -462,12 +544,47 @@ static void act(int a) {
   Item it = M.it;
   fpill_press(&M.pill);
   if (a >= A_COLLECTION_ENTRY) {
+    if (traktrows_available() && sb_is_imdb(it.id)) {
+      char nm[72] = "", slug[96] = "";
+      if (traktrows_user_list_get(a - A_COLLECTION_ENTRY, nm, sizeof nm, slug, sizeof slug)) {
+        const char *tp = !strcmp(it.type, "series") ? "series" : "movie";
+        int inList = traktrows_in_list(slug, it.id);
+        menu_close();
+        sound_play(SND_TOGGLE);
+        if (inList)
+          traktrows_list_remove(slug, tp, it.id, on_cw_trakt_done, (void *)(intptr_t)4);
+        else
+          traktrows_list_add(slug, tp, it.id, on_cw_trakt_done, (void *)(intptr_t)3);
+      }
+      return;
+    }
     const cJSON *entry = cJSON_GetArrayItem(saved_collections(), a - A_COLLECTION_ENTRY);
     if (entry)
       collection_apply(saved_collection_name(entry));
     return;
   }
   switch (a) {
+  case A_TRAKT_WATCHLIST: {
+    const char *tp = !strcmp(it.type, "series") ? "series" : "movie";
+    int inWl = traktrows_in_watchlist(it.id);
+    menu_close();
+    sound_play(SND_TOGGLE);
+    traktrows_watchlist_set(tp, it.id, !inWl, on_cw_trakt_done, (void *)(intptr_t)(inWl ? 2 : 1));
+    break;
+  }
+  case A_RATE: {
+    menu_close();
+    DetailParams p;
+    memset(&p, 0, sizeof p);
+    p.it = it;
+    p.openRate = 1;
+    app_go(SCR_DETAIL, &p, 0);
+    break;
+  }
+  case A_RECOMMEND:
+    menu_close();
+    party_ui_show_recommend(&it);
+    break;
   case A_COLLECTIONS:
     M.collectionPage = 0;
     collection_rows();
@@ -857,16 +974,30 @@ void cwmenu_show(const Item *it) {
     add(A_TRAILER, "trailer", T("Trailer"));
   if (!it->ep && !it->video && !plays)
     add(A_SIMILAR, "similar", T("Watch something similar"));
-  if (!it->ep && sb_is_imdb(it->id))
+  if (!it->ep && sb_is_imdb(it->id)) {
+    if (traktrows_available()) {
+      int rt = traktrows_effective_rating(it->id, !strcmp(it->type, "series"), NULL);
+      char rlbl[96];
+      if (rt > 0)
+        snprintf(rlbl, sizeof rlbl, "%s  \xc2\xb7  \xe2\x98\x85 %.1f", T("Rate on Trakt"), (float)rt * 0.5f);
+      else
+        snprintf(rlbl, sizeof rlbl, "%s", T("Rate on Trakt"));
+      add(A_RATE, rt > 0 ? "lt_star" : "g_star", rlbl);
+    }
+    if (cloudsync_connected())
+      add(A_RECOMMEND, "g_heart", T("Recommend to profile"));
     add(A_REVIEWS, "reviews", T("Reviews"));
-  int inL = lib_has(it->id);
+  }
   if (live)
     add(A_FAV, live_favourite(it->id) ? "lt_star" : "g_star",
         T(live_favourite(it->id) ? "Remove from favorites" : "Add to favorites"));
-  else
+  else if (traktrows_available() && sb_is_imdb(it->id)) {
+    int inAny = traktrows_in_any_list(it->id);
+    add(A_COLLECTIONS, inAny ? "check" : "plus", T(inAny ? "Saved in Trakt lists" : "Add to Trakt lists"));
+  } else {
+    int inL = lib_has(it->id);
     add(A_LIB, inL ? "minus" : "plus", T(inL ? "Remove from Library" : "Add to Library"));
-  if (!it->ep && (!strcmp(it->type, "movie") || !strcmp(it->type, "series") || it->anime))
-    add(A_COLLECTIONS, "similar", T("Collections"));
+  }
   if (getenv("SB_SLOWLOG"))
     fprintf(stderr, "[menu] options in %u ms\n", SDL_GetTicks() - tm0);
   M.titleLines = (float)text_wrap_count(it->name, CW - 2 * PX, 2, 38, 700, -0.5f);

@@ -71,6 +71,8 @@
 #include "core/sleeptimer.h"
 #include "core/subsync.h"
 #include "core/subtrans.h" /* CUSTOM_FORK: Native on-the-fly subtitle translator */
+#include "core/stprof.h"
+#include "screens/party_ui.h"
 #include "core/clockfmt.h"
 #include "core/epid.h"
 #include "ui/asssubs.h"
@@ -6923,13 +6925,36 @@ static void tray_data(void) {
   } else if (t.kind == 6) {
     PartyInfo in;
     if (!partyapp_info(&in)) {
-      snprintf(P.tray.title, sizeof P.tray.title, "%s", T("Watch Together"));
+      snprintf(P.tray.title, sizeof P.tray.title, "%s", T("Watch Party"));
       TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
-      snprintf(x->lb, sizeof x->lb, "%s", T("Start a party"));
+      snprintf(x->lb, sizeof x->lb, "%s", T("Start Watch Party"));
       snprintf(x->u, sizeof x->u, "create");
+      x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+      snprintf(x->lb, sizeof x->lb, "%s", T("Join with code (CP-XXXX)…"));
+      snprintf(x->u, sizeof x->u, "join_code");
     } else {
-      snprintf(P.tray.title, sizeof P.tray.title, "%s   %s   (%d)%s", T("Watch Together"), in.code, in.nMembers,
+      snprintf(P.tray.title, sizeof P.tray.title, "%s   %s   (%d)%s", T("Watch Party"), in.code, in.nMembers,
                in.connected ? "" : T(" • Connecting…"));
+      int mePid = sp_current();
+      int otherCnt = 0;
+      for (int i = 0; i < sp_count(); i++) {
+        NvProfile pf;
+        if (sp_get(i, &pf) && pf.index != mePid)
+          otherCnt++;
+      }
+      if (otherCnt > 1) {
+        TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+        snprintf(x->lb, sizeof x->lb, "%s", T("Invite all family profiles"));
+        snprintf(x->u, sizeof x->u, "invite_all");
+      }
+      for (int i = 0; i < sp_count() && P.tray.n < MAXROW - 4; i++) {
+        NvProfile pf;
+        if (!sp_get(i, &pf) || pf.index == mePid)
+          continue;
+        TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
+        snprintf(x->lb, sizeof x->lb, "%s", T1("Invite {name}", "name", pf.name));
+        snprintf(x->u, sizeof x->u, "invite:%d", pf.index);
+      }
       if (in.isHost || in.behind) {
         TItem *x = add_item(P.tray.row, &P.tray.n, MAXROW, 4);
         snprintf(x->lb, sizeof x->lb, "%s", in.isHost ? T("Host controls only") : T("Catch up"));
@@ -7329,16 +7354,25 @@ static void choose(TItem *it) {
   if (!it)
     return;
   if (P.tray.kind == 6) {
-    if (!strcmp(it->u, "create"))
+    if (!strcmp(it->u, "create")) {
       partyapp_create(partyapp_result, NULL);
-    else if (!strcmp(it->u, "host"))
+    } else if (!strcmp(it->u, "join_code")) {
+      close_tray();
+      party_ui_show_join_code();
+      return;
+    } else if (!strcmp(it->u, "invite_all")) {
+      partyapp_invite_all();
+    } else if (!strncmp(it->u, "invite:", 7)) {
+      partyapp_invite_profile(atoi(it->u + 7));
+    } else if (!strcmp(it->u, "host")) {
       partyapp_set_host_only(!it->on);
-    else if (!strcmp(it->u, "catch"))
+    } else if (!strcmp(it->u, "catch")) {
       partyapp_catch_up();
-    else if (!strcmp(it->u, "leave"))
+    } else if (!strcmp(it->u, "leave")) {
       partyapp_leave();
-    else if (!strcmp(it->u, "end"))
+    } else if (!strcmp(it->u, "end")) {
       partyapp_end();
+    }
     close_tray();
     return;
   }

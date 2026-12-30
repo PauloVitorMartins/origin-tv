@@ -24,6 +24,7 @@ typedef enum {
   SCR_STREAMINGS,  /* CUSTOM_FORK: Streaming Hubs, Direct Platform Tabs & Brazilian Novelas */
   SCR_HISTORY,     /* CUSTOM_FORK: Complete Trakt-synced Watch History + Edit History */
   SCR_LETTERBOXD,  /* CUSTOM_FORK: Per-Profile Letterboxd Watchlist, Diary, Personal & Curated Lists */
+  SCR_RECS,        /* CUSTOM_FORK: Family Recommendations Tab ("Recomendados") + Watch Party Code Join */
   SCR_MCU,         /* CUSTOM_FORK: Prime Collection #1 — MCU & Multiverse Chronological Screen */
   SCR_N
 } Scr;
@@ -51,6 +52,7 @@ typedef struct {
   Item it;
   int openStreams;
   int reopenStreams;
+  int openRate; /* CUSTOM_FORK: open Trakt Rating modal immediately when Details loads */
   int similar; /* a phone: the page opens at its Similar row (app_go) */
 } DetailParams;
 
@@ -190,10 +192,11 @@ float app_hold_k(double since); /* 0..1 of a hold begun then, on the same clock 
 #define NAV_HISTORY     20 /* CUSTOM_FORK: Complete Trakt-synced Watch History + Edit History */
 #define NAV_LETTERBOXD  21 /* CUSTOM_FORK: Per-Profile Letterboxd Watchlist, Diary & Lists */
 #define NAV_LIB         22 /* My List */
-#define NAV_MCU         23 /* CUSTOM_FORK: Prime Collection #1 — ALWAYS LAST after My List */
+#define NAV_RECS        23 /* CUSTOM_FORK: Family Recommendations ("Recomendados") */
+#define NAV_MCU         24 /* CUSTOM_FORK: Prime Collection #1 — ALWAYS LAST after My List & Recommended */
 #define NAV_LAST        NAV_MCU
-#define NAV_SET         24
-#define NAV_N           25
+#define NAV_SET         25
+#define NAV_N           26
 typedef struct {
   int idx, active;
   int want;

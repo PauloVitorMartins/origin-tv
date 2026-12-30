@@ -1,34 +1,48 @@
-/* Nuvio's Watch Together joined to this app: the party (core/party.h) bound to the account's session (core/nuvio.h),
-   the Realtime socket (core/wsconn.h) and the player (screens/player.h). Off until Settings > Account > Watch Together
-   is switched on, and only with a Nuvio account in use. One party at a time. Everything here runs on the main thread.
- */
+/* CUSTOM_FORK: CinePaulo Native Watch Party (Cloudflare D1, zero Nuvio keys) + Live Family Invites & Inbox */
 #ifndef SB_PARTYAPP_H
 #define SB_PARTYAPP_H
 #include "core/party.h"
 
-/* the switch is on, a Nuvio account is signed in, and this build has Nuvio's keys */
+typedef struct {
+  char code[16];
+  int fromProfileId;
+  char fromName[64];
+  char fromAvatar[400];
+  PartyMedia media;
+  long long posMs;
+  int paused;
+  int memberCount;
+} PartyInvite;
+
 int partyapp_enabled(void);
-/* why it cannot be used when it cannot: "" when it can; else a sentence, translated */
 const char *partyapp_unavailable(void);
 
-enum { PARTYAPP_NO_KEYS = 100 }; /* an error besides core/party.h's PERR_* */
-typedef void (*PartyAppCb)(int err, void *ud); /* PERR_NONE or an error, once */
+enum { PARTYAPP_NO_KEYS = 100 };
+typedef void (*PartyAppCb)(int err, void *ud);
 double partyapp_start(const char *key);
 void partyapp_result(int err, void *ud);
-void partyapp_join(const char *text, PartyAppCb cb, void *ud); /* a code, or an invite pasted whole */
-void partyapp_create(PartyAppCb cb, void *ud); /* a party for the film that plays */
+void partyapp_join(const char *text, PartyAppCb cb, void *ud);
+void partyapp_create(PartyAppCb cb, void *ud);
 void partyapp_leave(void);
-void partyapp_end(void); /* the host: ends it for everyone */
+void partyapp_end(void);
 void partyapp_set_host_only(int on);
 void partyapp_catch_up(void);
-int partyapp_user_seek(double sec); /* before every seek the viewer makes: 0 when it is not to be done (core/party.h) */
+int partyapp_user_seek(double sec);
 void partyapp_remove(const char *memberId);
-const char *partyapp_error_text(int err); /* translated, for a toast */
+const char *partyapp_error_text(int err);
+
+/* CUSTOM_FORK: Family invite & unified inbox helpers */
+void partyapp_invite_profile(int targetProfileId);
+void partyapp_invite_all(void);
+void partyapp_dismiss_invite(const char *code);
+int partyapp_unseen_recs(void);
+unsigned partyapp_recs_version(void);
+void partyapp_clear_unseen_recs(void);
 
 int partyapp_active(void);
-int partyapp_info(PartyInfo *out); /* 1 and the party's state when one is on */
-unsigned partyapp_serial(void); /* moves when what the screens show has changed */
+int partyapp_info(PartyInfo *out);
+unsigned partyapp_serial(void);
 
-void partyapp_tick(void); /* once a frame */
-void partyapp_stop(void); /* leave and let go at once (a sign-out, an account switch) */
+void partyapp_tick(void);
+void partyapp_stop(void);
 #endif
