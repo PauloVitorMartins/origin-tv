@@ -262,6 +262,17 @@ static void apply_remote_profile_state(int curId, const cJSON *states, int onlyH
   double localEditTs = atof(store_get(editKey, "0"));
   const cJSON *wh = cJSON_GetObjectItemCaseSensitive(st, "watchHistoryGrant");
   const cJSON *curWh = store_node("watchHistoryGrant");
+  const cJSON *remAds = cJSON_GetObjectItemCaseSensitive(st, "profileAddons");
+  const cJSON *curAds = store_node("profileAddons");
+  /* CUSTOM_FORK: Recover missing profileAddons (e.g. Torrentio RD added in Web Panel or on another TV) even if
+     local preferences had pending edits or timestamps matched! */
+  int remHasAds = cJSON_IsArray(remAds) && cJSON_GetArraySize(remAds) > 0;
+  int curHasAds = cJSON_IsArray(curAds) && cJSON_GetArraySize(curAds) > 0;
+  double remAdsTs = js_num(st, "addonsUpdatedAt", 0);
+  char adsTsKey[36];
+  snprintf(adsTsKey, sizeof adsTsKey, "csAdsTs_%d", curId);
+  double locAdsTs = atof(store_get(adsTsKey, "0"));
+  int forceAddonsHeal = remHasAds && (!curHasAds || (remAdsTs > 0 && remAdsTs > locAdsTs));
   /* CUSTOM_FORK: Recover a missing/incomplete local Trakt token, or adopt a strictly newer remote token (by expires) */
   int curHasValidClient = grant_is_trakt(curWh) && *js_str(curWh, "client", "") != 0;
   int forceTraktHeal =
@@ -270,16 +281,33 @@ static void apply_remote_profile_state(int curId, const cJSON *states, int onlyH
        (strcmp(js_str(wh, "token", ""), js_str(curWh, "token", "")) != 0 &&
         js_num(wh, "expires", 0) > js_num(curWh, "expires", 0)));
   /* CUSTOM_FORK: If this TV has pending local preference edits newer than the cloud snapshot, preserve local prefs
-     but ALWAYS heal a missing/newer Trakt OAuth grant so new TVs never get stuck on the Trakt Gate! */
+     but ALWAYS heal a missing/newer Trakt OAuth grant or missing/newer profileAddons! */
   if (onlyHealTrakt || (localEditTs > 0.0 && localEditTs >= remoteTs)) {
+    int healed = 0;
     if (forceTraktHeal) {
       cJSON *norm = normalize_trakt_grant(wh);
       if (norm)
         store_set_node("watchHistoryGrant", norm);
-      store_flush();
       traktrows_forget();
       if (traktrows_available())
         traktrows_sync_now();
+      healed = 1;
+    }
+    if (forceAddonsHeal) {
+      store_set_node("profileAddons", cJSON_Duplicate(remAds, 1));
+      if (remAdsTs > 0) {
+        char ab[32];
+        snprintf(ab, sizeof ab, "%.0f", remAdsTs);
+        store_set(adsTsKey, ab);
+      }
+      sb_addons_invalidate();
+      sb_meta_addons_changed();
+      streams_invalidate_cache();
+      board_addons_changed();
+      healed = 1;
+    }
+    if (healed) {
+      store_flush();
       topnav_relayout();
       board_invalidate_all();
       if ((SCR == SCR_HOME || SCR == SCR_LIB) && !player_open())
@@ -291,19 +319,33 @@ static void apply_remote_profile_state(int curId, const cJSON *states, int onlyH
     }
     return;
   }
-  if (remoteTs <= localTs && !forceTraktHeal)
+  if (remoteTs <= localTs && !forceTraktHeal && !forceAddonsHeal)
     return;
 
   int changed = 0;
   int usesTrakt = wh ? grant_is_trakt(wh) : grant_is_trakt(curWh);
-  if (remoteTs <= localTs && forceTraktHeal) {
-    cJSON *norm = normalize_trakt_grant(wh);
-    if (norm)
-      store_set_node("watchHistoryGrant", norm);
+  if (remoteTs <= localTs && (forceTraktHeal || forceAddonsHeal)) {
+    if (forceTraktHeal) {
+      cJSON *norm = normalize_trakt_grant(wh);
+      if (norm)
+        store_set_node("watchHistoryGrant", norm);
+      traktrows_forget();
+      if (traktrows_available())
+        traktrows_sync_now();
+    }
+    if (forceAddonsHeal) {
+      store_set_node("profileAddons", cJSON_Duplicate(remAds, 1));
+      if (remAdsTs > 0) {
+        char ab[32];
+        snprintf(ab, sizeof ab, "%.0f", remAdsTs);
+        store_set(adsTsKey, ab);
+      }
+      sb_addons_invalidate();
+      sb_meta_addons_changed();
+      streams_invalidate_cache();
+      board_addons_changed();
+    }
     store_flush();
-    traktrows_forget();
-    if (traktrows_available())
-      traktrows_sync_now();
     topnav_relayout();
     board_invalidate_all();
     if ((SCR == SCR_HOME || SCR == SCR_LIB) && !player_open())

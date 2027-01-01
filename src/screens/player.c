@@ -555,6 +555,7 @@ static struct {
   char subLang[24];
   int browseProvider; /* source order + 1, or zero to browse by language */
   unsigned ytTok;
+  unsigned dohTok; /* CUSTOM_FORK: resolves ISP-blocked addon redirect URLs (e.g. torrentio.strem.fun -> RD CDN) via DoH before ExoPlayer */
   /* the addons' subtitles (the stream's own, then each subtitles addon's), apart from the built-in list in ext */
   SubEntry *adx;
   int nAdx, adxLoading, adxTry;
@@ -9362,6 +9363,10 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
     usenet_player_closed();
     if (P.ytTok)
       trailer_cancel(P.ytTok);
+    if (P.dohTok) {
+      net_cancel(P.dohTok);
+      P.dohTok = 0;
+    }
   }
   p2pTok++; /* (a stream still being found for the last play is not this one's) */
   SubEntry *keep = NULL;
@@ -9492,6 +9497,23 @@ static void on_yt(const Trailer *t, const char *err, void *ud) {
   snprintf(P.alt, sizeof P.alt, "%s", t->alt);
   start_video();
 }
+static void on_doh_resolve(int st, const unsigned char *body, size_t len, void *ud) {
+  if (!P.open || P.closing || (unsigned)(uintptr_t)ud != p2pTok)
+    return;
+  P.resolving = 0;
+  P.dohTok = 0;
+  if (body && len > 7 && (!strncmp((const char *)body, "http://", 7) || !strncmp((const char *)body, "https://", 8))) {
+    char resolved[sizeof P.url];
+    size_t n = len < sizeof resolved - 1 ? len : sizeof resolved - 1;
+    memcpy(resolved, body, n);
+    resolved[n] = 0;
+    if (strcmp(resolved, P.url) != 0) {
+      fprintf(stderr, "[player] DoH redirect resolved (HTTP %d) -> direct CDN\n", st);
+      snprintf(P.url, sizeof P.url, "%s", resolved);
+    }
+  }
+  start_video();
+}
 static void play_stream(const Stream *s, const char *vid, double startAt) {
   PR.open = 0;
   if (!kids_playable(P.type, P.id, vid)) {
@@ -9565,6 +9587,17 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
     p2pTok++;
     usenet_resolve(P.url, s->usenet, on_usenet, (void *)(uintptr_t)p2pTok);
     return;
+  }
+  /* CUSTOM_FORK: If the stream URL points to an ISP-blocked addon redirect host (e.g. torrentio.strem.fun/resolve/...),
+     resolve the 302 redirect via libcurl + DoH first so ExoPlayer receives the direct Real-Debrid CDN URL! */
+  if ((!strncmp(P.url, "http://", 7) || !strncmp(P.url, "https://", 8)) && net_host_uses_doh(P.url)) {
+    P.resolving = 1;
+    set_status("");
+    p2pTok++;
+    P.dohTok = net_resolve(P.url, on_doh_resolve, (void *)(uintptr_t)p2pTok);
+    if (P.dohTok)
+      return;
+    P.resolving = 0;
   }
   start_video();
 }
@@ -10292,6 +10325,10 @@ static void finish_close(void) {
 #endif
     p2p_player_closed();
   usenet_player_closed();
+  if (P.dohTok) {
+    net_cancel(P.dohTok);
+    P.dohTok = 0;
+  }
   p2pTok++;
   metaTok++;
   P.open = 0;

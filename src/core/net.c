@@ -247,6 +247,7 @@ typedef struct {
   Req *req; /* published under mu; only the multi thread touches the easy handle and headers */
   CURL *easy;
   struct curl_slist *headers;
+  int retried; /* CUSTOM_FORK: 1 after DoH retry for ISP-blocked stream/addon hosts */
 } SlowTransfer;
 static SlowTransfer slowActive[SLOW_MAX];
 static int slowLimit;
@@ -709,6 +710,15 @@ static int fix_retry_ms(const char *url, int waitMs, int gen0) {
 static int fix_retry(const char *url) {
   return fix_retry_ms(url, 4000, -1);
 }
+int net_host_uses_doh(const char *url) {
+  int i = fix_idx_url(url);
+  if (i < 0)
+    return 0;
+  pthread_mutex_lock(&fxMu);
+  int used = fx[i].fixed && fx[i].ip[0] && ms_now() < fx[i].until;
+  pthread_mutex_unlock(&fxMu);
+  return used;
+}
 
 /* Is the link itself down? Every request tells it how it ended; connection failures in a row, with no answer between
    them from any host, mean the network (or its DNS, or the TV's clock) and not one addon. */
@@ -993,7 +1003,7 @@ static void perform(Req *r, int slot) {
       f_slist_free_all(r->res);
       r->res = NULL;
     }
-    if (attempt || r->status != 0 || r->size || is_cancelled(r) || !fix_retry(r->url))
+    if (attempt || r->status != 0 || r->size == 1 || is_cancelled(r) || !fix_retry(r->url))
       break;
   }
   if (!kept)
@@ -1232,6 +1242,7 @@ static void *slow_worker(void *arg) {
         rc = f_multi_remove_handle(m, t->easy);
         if (rc != CURLM_OK)
           goto failed;
+        t->retried = 0;
         slow_finish(t);
         active--;
       }
@@ -1239,8 +1250,10 @@ static void *slow_worker(void *arg) {
     if (active < slowLimit) {
       pthread_mutex_lock(&mu);
       for (int i = 0; slowQ && i < slowLimit; i++)
-        if (!slowActive[i].req)
+        if (!slowActive[i].req) {
           slowActive[i].req = pop_req(&slowQ, &slowTail);
+          slowActive[i].retried = 0;
+        }
       pthread_mutex_unlock(&mu);
     }
     int retry = 0;
@@ -1250,6 +1263,7 @@ static void *slow_worker(void *arg) {
         if (!is_cancelled(t->req) && slow_add(m, t))
           active++;
         else {
+          t->retried = 0;
           slow_finish(t);
           retry = 1; /* a skipped request left a slot free */
         }
@@ -1280,6 +1294,30 @@ static void *slow_worker(void *arg) {
       if (rc != CURLM_OK)
         goto failed;
       read_result(t->easy, t->req, result);
+      /* CUSTOM_FORK: Stream/addon requests (45s timeout) run in slow_worker; retry immediately over DoH
+         whenever ISP DNS blocks an addon host (e.g. torrentio.strem.fun)! */
+      if (!t->retried && t->req->status == 0 && t->req->size != 1 && !is_cancelled(t->req) && fix_retry(t->req->url)) {
+        t->retried = 1;
+        f_easy_cleanup(t->easy);
+        t->easy = NULL;
+        if (t->headers) {
+          f_slist_free_all(t->headers);
+          t->headers = NULL;
+        }
+        if (t->req->res) {
+          f_slist_free_all(t->req->res);
+          t->req->res = NULL;
+        }
+        free(t->req->body);
+        t->req->body = NULL;
+        t->req->len = t->req->cap = 0;
+        t->req->cut = 0;
+        if (slow_add(m, t)) {
+          retry = 1;
+          continue; /* active stays active: immediately retries over DoH CURLOPT_RESOLVE! */
+        }
+      }
+      t->retried = 0;
       slow_finish(t);
       active--;
       retry = 1;
