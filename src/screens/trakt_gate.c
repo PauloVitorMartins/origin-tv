@@ -193,10 +193,11 @@ static void activate_opt(int i) {
     }
   } else if (i == 2) {
     /* Sync now & check */
-    if (cloudsync_connected())
-      cloudsync_pull_now(1);
     if (traktrows_available()) {
       on_trakt_connected_cb();
+    } else if (cloudsync_connected()) {
+      cloudsync_pull_now(1);
+      toast(T("Checking Cloud Sync for Trakt\xe2\x80\xa6"), 2600, NULL);
     } else {
       toast(T("Still waiting for Trakt — connect on your phone and press Check again"), 3000, NULL);
     }

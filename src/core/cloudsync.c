@@ -27,7 +27,7 @@
 #define CS_DEFAULT_URL "https://origin-plus-sync.stardew-modpack-license-worker.workers.dev"
 
 static struct {
-  int pulling, repull, pushing, pairing, pulledOnce, prefDirty;
+  int pulling, repull, pushing, pairing, pulledOnce, prefDirty, justPaired;
   Uint32 lastPull, lastPush, dirtyAt;
   unsigned lastSerial;
   int lastProf;
@@ -227,7 +227,24 @@ static void apply_remote_profiles(const cJSON *arr) {
   }
 }
 
-static void apply_remote_profile_state(int curId, const cJSON *states) {
+/* Ensure a synced Trakt grant always carries a valid client_id (falling back to global traktKey if omitted) */
+static cJSON *normalize_trakt_grant(const cJSON *wh) {
+  if (!cJSON_IsObject(wh))
+    return NULL;
+  cJSON *dup = cJSON_Duplicate(wh, 1);
+  if (!dup)
+    return NULL;
+  if (!strcmp(js_str(dup, "service", ""), "trakt") && !*js_str(dup, "client", "")) {
+    const char *tk = store_get("traktKey", "");
+    if (*tk) {
+      cJSON_DeleteItemFromObjectCaseSensitive(dup, "client");
+      cJSON_AddStringToObject(dup, "client", tk);
+    }
+  }
+  return dup;
+}
+
+static void apply_remote_profile_state(int curId, const cJSON *states, int onlyHealTrakt) {
   if (curId < 1 || !cJSON_IsObject(states))
     return;
   char key[16];
@@ -243,17 +260,20 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
   double localEditTs = atof(store_get(editKey, "0"));
   const cJSON *wh = cJSON_GetObjectItemCaseSensitive(st, "watchHistoryGrant");
   const cJSON *curWh = store_node("watchHistoryGrant");
-  /* CUSTOM_FORK: Recover a missing local Trakt token, or adopt a strictly newer remote token (by expires) */
+  /* CUSTOM_FORK: Recover a missing/incomplete local Trakt token, or adopt a strictly newer remote token (by expires) */
+  int curHasValidClient = grant_is_trakt(curWh) && *js_str(curWh, "client", "") != 0;
   int forceTraktHeal =
       grant_is_trakt(wh) &&
-      (!grant_is_trakt(curWh) ||
+      (!curHasValidClient ||
        (strcmp(js_str(wh, "token", ""), js_str(curWh, "token", "")) != 0 &&
         js_num(wh, "expires", 0) > js_num(curWh, "expires", 0)));
-  /* CUSTOM_FORK: If this TV has local preference edits newer than the cloud snapshot (e.g. app was exited
-     before the previous async PUT finished), NEVER overwrite local settings with stale cloud prefs — push instead! */
-  if (localEditTs > 0.0 && localEditTs >= remoteTs) {
+  /* CUSTOM_FORK: If this TV has pending local preference edits newer than the cloud snapshot, preserve local prefs
+     but ALWAYS heal a missing/newer Trakt OAuth grant so new TVs never get stuck on the Trakt Gate! */
+  if (onlyHealTrakt || (localEditTs > 0.0 && localEditTs >= remoteTs)) {
     if (forceTraktHeal) {
-      store_set_node("watchHistoryGrant", cJSON_Duplicate(wh, 1));
+      cJSON *norm = normalize_trakt_grant(wh);
+      if (norm)
+        store_set_node("watchHistoryGrant", norm);
       store_flush();
       traktrows_forget();
       if (traktrows_available())
@@ -263,8 +283,10 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
       if ((SCR == SCR_HOME || SCR == SCR_LIB) && !player_open())
         board_rebuild();
     }
-    CS.prefDirty = 1;
-    CS.dirtyAt = (SDL_GetTicks() - CS_PREF_DEBOUNCE) | 1;
+    if (localEditTs > 0.0 && localEditTs >= remoteTs) {
+      CS.prefDirty = 1;
+      CS.dirtyAt = (SDL_GetTicks() - CS_PREF_DEBOUNCE) | 1;
+    }
     return;
   }
   if (remoteTs <= localTs && !forceTraktHeal)
@@ -273,7 +295,10 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
   int changed = 0;
   int usesTrakt = wh ? grant_is_trakt(wh) : grant_is_trakt(curWh);
   if (remoteTs <= localTs && forceTraktHeal) {
-    store_set_node("watchHistoryGrant", cJSON_Duplicate(wh, 1));
+    cJSON *norm = normalize_trakt_grant(wh);
+    if (norm)
+      store_set_node("watchHistoryGrant", norm);
+    store_flush();
     traktrows_forget();
     if (traktrows_available())
       traktrows_sync_now();
@@ -309,8 +334,11 @@ static void apply_remote_profile_state(int curId, const cJSON *states) {
         changed = 1;
       }
     } else if (cJSON_IsObject(wh)) {
-      store_set_node("watchHistoryGrant", cJSON_Duplicate(wh, 1));
-      changed = 1;
+      cJSON *norm = normalize_trakt_grant(wh);
+      if (norm) {
+        store_set_node("watchHistoryGrant", norm);
+        changed = 1;
+      }
     }
   }
   const cJSON *prefs = cJSON_GetObjectItemCaseSensitive(st, "prefs");
@@ -363,6 +391,11 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
     net_json_free(root);
     return;
   }
+  /* CUSTOM_FORK: Snapshot pending local edits BEFORE remote writes mutate store_serial()!
+     When a brand-new TV just paired (CS.justPaired), cloud state ALWAYS wins 100%. */
+  int hadPendingLocal = (!CS.justPaired) && (CS.dirtyAt != 0 || CS.prefDirty != 0);
+  CS.justPaired = 0;
+
   if (!acct_is_nuvio() && sb_signed_in())
     apply_remote_profiles(cJSON_GetObjectItemCaseSensitive(root, "profiles"));
 
@@ -410,15 +443,16 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
     }
   }
 
-  int hadPendingLocal = (CS.dirtyAt != 0 || CS.prefDirty != 0 || store_serial() != CS.lastSerial);
-  if (!acct_is_nuvio() && sb_signed_in() && !hadPendingLocal)
-    apply_remote_profile_state(sp_current(), cJSON_GetObjectItemCaseSensitive(root, "profileStates"));
+  if (!acct_is_nuvio() && sb_signed_in())
+    apply_remote_profile_state(sp_current(), cJSON_GetObjectItemCaseSensitive(root, "profileStates"), hadPendingLocal);
 
+  /* Always re-baseline lastSerial after remote writes so our own pull never looks like a pending local edit! */
+  CS.lastSerial = store_serial();
   if (!hadPendingLocal) {
-    CS.lastSerial = store_serial();
     CS.dirtyAt = 0;
+    CS.prefDirty = 0;
   } else {
-    /* Local preference edits are pending upload: never discard them — push right away! */
+    /* Genuine local preference edits are pending upload: push them promptly */
     CS.dirtyAt = (SDL_GetTicks() - CS_PREF_DEBOUNCE) | 1;
     CS.prefDirty = 1;
   }
@@ -656,6 +690,7 @@ void cloudsync_after_profile_switch(int newId) {
   CS.lastProf = newId;
   CS.lastSerial = store_serial();
   CS.dirtyAt = 0;
+  CS.prefDirty = 0;
   cloudsync_pull_now(0);
 }
 
@@ -684,6 +719,10 @@ static void on_pair_done(int status, const unsigned char *body, size_t len, void
   store_set("cloudSyncToken", tok);
   net_json_free(j);
   free(base);
+  CS.justPaired = 1;
+  CS.dirtyAt = 0;
+  CS.prefDirty = 0;
+  CS.lastSerial = store_serial();
   cloudsync_pull_now(1);
   if (cb)
     cb(1, "Cloud Sync paired!");
@@ -729,6 +768,10 @@ void cloudsync_configure(const char *input, void (*done)(int ok, const char *msg
   if (strlen(code) >= 24) {
     store_set("cloudSyncUrl", base);
     store_set("cloudSyncToken", code);
+    CS.justPaired = 1;
+    CS.dirtyAt = 0;
+    CS.prefDirty = 0;
+    CS.lastSerial = store_serial();
     cloudsync_pull_now(1);
     if (done)
       done(1, "Cloud Sync connected!");
