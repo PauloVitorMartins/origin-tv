@@ -61,6 +61,7 @@ unsigned sb_lib_sync_age(void); /* ms since the last library pull began (huge wh
 cJSON *sb_addons(void); /* the installed addon list (array), including those off on this TV, and this device's own
                            (the Anime Kitsu addon while the Anime tab is on: core/anime_addon.c) */
 cJSON *sb_addons_account(void); /* only the account's addons (what Settings lists and a sync compares) */
+void sb_addons_invalidate(void); /* CUSTOM_FORK: drop cached effective addon list after Cloud Sync / Stremio sync */
 int sb_profile_inherit_addons(void); /* CUSTOM_FORK: whether current profile inherits Stremio account addons */
 int sb_addon_on(const cJSON *addon); /* not switched off on this TV ("adOn_<key>") */
 void sb_addon_key(const cJSON *addon, char *out, size_t cap); /* its manifest id, or its URL */

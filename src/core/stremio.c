@@ -344,6 +344,7 @@ int sb_forget_local(void) {
   store_remove("authKey");
   store_remove("user");
   store_remove("addons");
+  sb_addons_invalidate();
   store_remove("lib");
   store_remove("cwDismissed");
   store_remove("recsDismissed"); /* (the account's "Not interested", as the Nuvio sign-out and the swap treat it) */
@@ -357,21 +358,44 @@ int sb_forget_local(void) {
   return saved;
 }
 /* addons */
-/* CUSTOM_FORK: Per-profile addon isolation. Profile 1 (SP_MAIN) inherits Stremio account addons by default;
-   secondary profiles (2..6) default to NOT copying Stremio addons (keeping only Cinemeta + their own profileAddons),
-   with a per-profile toggle "inheritStremioAddons" configurable from Settings or the Cloud Sync Web Panel. */
+/* CUSTOM_FORK: Per-profile addon inheritance. All profiles inherit Stremio account addons by default so a newly
+   paired TV or secondary profile ALWAYS has working stream sources; a profile can only opt out of Stremio addons
+   when explicitly disabled AND it actually has exclusive profileAddons configured in Cloud Sync. */
 int sb_profile_inherit_addons(void) {
-  int prof = atoi(store_get("spProfile", "0"));
-  if (acct_is_nuvio() || prof <= 1)
+  if (acct_is_nuvio())
     return strcmp(store_get("inheritStremioAddons", "true"), "false") != 0;
-  return strcmp(store_get("inheritStremioAddons", "false"), "true") == 0;
+  return strcmp(store_get("inheritStremioAddons", "true"), "false") != 0;
 }
 static int is_core_cinemeta_addon(const cJSON *a) {
   const char *id = js_str(js_obj(a, "manifest"), "id", "");
   return !strcmp(id, "com.linvo.cinemeta");
 }
-static cJSON *effAddons, *effRawSeen, *effCustomSeen;
-static int effRawN, effCustomN, effAddonsProf = -1, effAddonsInh = -1;
+static cJSON *effAddons;
+static int effAddonsProf = -1, effAddonsInh = -1;
+static unsigned effGen = 1, effBuiltGen;
+static unsigned long long effHash;
+static unsigned long long addons_sig(const cJSON *raw, const cJSON *custom) {
+  unsigned long long h = 14695981039346656037ULL;
+  const cJSON *lists[2] = { raw, custom };
+  for (int li = 0; li < 2; li++) {
+    h = (h ^ (unsigned long long)(li + 1)) * 1099511628211ULL;
+    const cJSON *ad;
+    cJSON_ArrayForEach(ad, lists[li]) {
+      const char *u = js_str(ad, "transportUrl", "");
+      for (const unsigned char *p = (const unsigned char *)u; *p; p++)
+        h = (h ^ *p) * 1099511628211ULL;
+      h = (h ^ 0xFFu) * 1099511628211ULL;
+    }
+  }
+  return h;
+}
+void sb_addons_invalidate(void) {
+  cJSON_Delete(effAddons);
+  effAddons = NULL;
+  effAddonsProf = effAddonsInh = -1;
+  effHash = 0;
+  effGen++;
+}
 cJSON *sb_addons_account(void) {
   cJSON *raw = store_node("addons");
   if (!cJSON_IsArray(raw))
@@ -383,21 +407,20 @@ cJSON *sb_addons_account(void) {
   cJSON *custom = store_node("profileAddons");
   if (!cJSON_IsArray(custom))
     custom = NULL;
-  if (inh && !custom)
-    return raw;
-  int rn = raw ? cJSON_GetArraySize(raw) : 0;
   int cn = custom ? cJSON_GetArraySize(custom) : 0;
-  if (effAddons && effRawSeen == raw && effCustomSeen == custom && effRawN == rn && effCustomN == cn &&
-      effAddonsProf == prof && effAddonsInh == inh)
+  /* Safety net: never strand a profile with ZERO stream addons if inherit=false and profileAddons is empty */
+  int effectiveInh = inh || cn == 0;
+  if (effectiveInh && cn == 0)
+    return raw;
+  unsigned long long h = addons_sig(raw, custom);
+  if (effAddons && effBuiltGen == effGen && effHash == h && effAddonsProf == prof && effAddonsInh == effectiveInh)
     return effAddons;
   cJSON_Delete(effAddons);
   effAddons = cJSON_CreateArray();
-  effRawSeen = raw;
-  effCustomSeen = custom;
-  effRawN = rn;
-  effCustomN = cn;
+  effHash = h;
   effAddonsProf = prof;
-  effAddonsInh = inh;
+  effAddonsInh = effectiveInh;
+  effBuiltGen = effGen;
   if (!effAddons)
     return raw;
   const cJSON *ad;
@@ -405,7 +428,7 @@ cJSON *sb_addons_account(void) {
     cJSON_ArrayForEach(ad, raw) {
       if (is_stremio_trakt_addon(ad))
         continue;
-      if (inh || is_core_cinemeta_addon(ad))
+      if (effectiveInh || is_core_cinemeta_addon(ad))
         cJSON_AddItemToArray(effAddons, cJSON_Duplicate(ad, 1));
     }
   }
@@ -477,6 +500,7 @@ static void on_addons(int st, const unsigned char *b, size_t n, void *ud) {
     char *curs = cJSON_IsArray(cur) ? cJSON_PrintUnformatted(cur) : NULL;
     if (!curs || strcmp(curs, next)) {
       store_set_node("addons", filt);
+      sb_addons_invalidate();
       store_flush();
       changed = 1;
     } else

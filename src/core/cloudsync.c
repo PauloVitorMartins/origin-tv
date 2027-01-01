@@ -15,6 +15,7 @@
 #include "core/traktrows.h"
 #include "screens/board.h"
 #include "screens/player.h"
+#include "screens/streams.h" /* CUSTOM_FORK: invalidate cached streams when Cloud Sync updates addons/prefs */
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -357,6 +358,9 @@ static void apply_remote_profile_state(int curId, const cJSON *states, int onlyH
     store_set(tsKey, tsBuf);
     store_remove(editKey);
     store_flush();
+    sb_addons_invalidate();
+    sb_meta_addons_changed();
+    streams_invalidate_cache();
     lib_invalidate();
     traktrows_forget();
     if (traktrows_available())
@@ -443,8 +447,13 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
     }
   }
 
-  if (!acct_is_nuvio() && sb_signed_in())
+  if (!acct_is_nuvio() && sb_signed_in()) {
     apply_remote_profile_state(sp_current(), cJSON_GetObjectItemCaseSensitive(root, "profileStates"), hadPendingLocal);
+    /* CUSTOM_FORK: On a newly paired TV, if Stremio account addons haven't arrived yet (<= 1 addon), fetch them now */
+    const cJSON *rawAds = store_node("addons");
+    if (!cJSON_IsArray(rawAds) || cJSON_GetArraySize(rawAds) <= 1)
+      sb_sync_addons(NULL, NULL);
+  }
 
   /* Always re-baseline lastSerial after remote writes so our own pull never looks like a pending local edit! */
   CS.lastSerial = store_serial();
@@ -546,8 +555,6 @@ static void push_profile(int profileId, int force) {
       cJSON_AddItemToObject(payload, syncKeys[i], cJSON_Duplicate(node, 1));
     else if (i == 0)
       cJSON_AddItemToObject(payload, "lib", cJSON_CreateObject());
-    else if (i == 8)
-      cJSON_AddItemToObject(payload, "profileAddons", cJSON_CreateArray());
   }
   /* CUSTOM_FORK: Only push watchHistoryGrant when valid; NEVER send null from TV to avoid wiping server Trakt token! */
   if (grant_is_trakt(wh) || (wh && cJSON_IsObject(wh) && *js_str(wh, "token", "")))

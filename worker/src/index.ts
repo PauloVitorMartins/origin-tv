@@ -2172,7 +2172,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           const ok = !!(st?.watchHistoryGrant && st.watchHistoryGrant.service === "trakt" && st.watchHistoryGrant.token);
           const libCount = st?.lib && typeof st.lib === "object" ? Object.keys(st.lib).length : 0;
           const rawInh = st?.prefs?.inheritStremioAddons;
-          const inheritAddons = rawInh ? rawInh === "true" : p.id === 1;
+          const hasCustomAddons = Array.isArray(st?.profileAddons) && st.profileAddons.length > 0;
+          const inheritAddons = rawInh ? (rawInh === "true" || !hasCustomAddons) : true;
           const profileAddons = Array.isArray(st?.profileAddons)
             ? st.profileAddons
                 .filter((a) => a && typeof a.transportUrl === "string")
@@ -2609,8 +2610,13 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           : { updatedAt: p.made || Math.floor(Date.now() / 1000) }) as Record<string, unknown>;
         const prefs = (existing.prefs && typeof existing.prefs === "object" ? existing.prefs : {}) as Record<string, string>;
         let touched = false;
-        if (p.id > 1 && !prefs.inheritStremioAddons) {
-          prefs.inheritStremioAddons = "false";
+        const hasCustomAddons = Array.isArray(existing.profileAddons) && existing.profileAddons.length > 0;
+        if (!prefs.inheritStremioAddons) {
+          prefs.inheritStremioAddons = "true";
+          touched = true;
+        } else if (prefs.inheritStremioAddons === "false" && !hasCustomAddons && !existing.addonsUpdatedAt) {
+          // Auto-heal legacy secondary profiles that defaulted to inherit=false with 0 exclusive addons (caused "No sources")
+          prefs.inheritStremioAddons = "true";
           touched = true;
         }
         // Mirror Web Panel Letterboxd username into profile prefs when newer or missing locally
@@ -2672,15 +2678,20 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         incoming.cwDismissed = {};
         incoming.historyResetAt = prevResetTs;
       }
-      // Protect newer Web Panel exclusive addons / inheritStremioAddons toggle from a stale TV push
+      // Protect Web Panel exclusive addons: TVs never add/remove profileAddons, so a TV push with missing/empty
+      // profileAddons must NEVER wipe existing server profileAddons! Also protect newer inheritStremioAddons toggle.
       const prevAddonsTs = typeof prev.addonsUpdatedAt === "number" ? prev.addonsUpdatedAt : 0;
+      const prevCustom = Array.isArray(prev.profileAddons) ? prev.profileAddons : [];
+      const inCustom = Array.isArray(incoming.profileAddons) ? incoming.profileAddons : [];
+      if (prevAddonsTs > inTs || (prevCustom.length > 0 && inCustom.length === 0)) {
+        incoming.profileAddons = prevCustom;
+        if (prevAddonsTs) incoming.addonsUpdatedAt = prevAddonsTs;
+      }
       if (prevAddonsTs > inTs) {
-        incoming.profileAddons = prev.profileAddons ?? [];
         const prevPrefs = (prev.prefs && typeof prev.prefs === "object" ? prev.prefs : {}) as Record<string, string>;
         const inPrefs = (incoming.prefs && typeof incoming.prefs === "object" ? incoming.prefs : {}) as Record<string, string>;
         if (prevPrefs.inheritStremioAddons) inPrefs.inheritStremioAddons = prevPrefs.inheritStremioAddons;
         incoming.prefs = inPrefs;
-        incoming.addonsUpdatedAt = prevAddonsTs;
       }
       // Protect newer Web Panel saved Letterboxd lists from a stale TV push
       const prevLbTs = typeof prev.lbListsUpdatedAt === "number" ? prev.lbListsUpdatedAt : 0;

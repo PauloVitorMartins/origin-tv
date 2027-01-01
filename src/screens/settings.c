@@ -961,7 +961,7 @@ static int addon_opts(void) {
           "Fetch your addon list from your account"); /* (either service's) */
   if (!acct_is_nuvio() && sp_local_only()) /* CUSTOM_FORK: per-profile toggle to disable copied Stremio addons */
     set_s(&addonS[n++], "inheritStremioAddons", "Copy Stremio account addons",
-          "Off: only Cinemeta and this profile's exclusive addons from Cloud Sync", OO, 2, "false");
+          "Off: only Cinemeta and this profile's exclusive addons from Cloud Sync", OO, 2, "true");
   if (sb_meta_choice())
     set_s(
         &addonS[n++], "addonMeta", "Details from my addons first",

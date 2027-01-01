@@ -6,6 +6,8 @@
 #include "core/nuvio.h"
 #include "screens/board.h"
 #include "screens/player.h"
+#include "screens/streams.h" /* CUSTOM_FORK: refresh streams immediately after addon sync */
+#include "core/store.h"
 #include "platform/plat.h"
 #include "ui/img.h"
 #include <SDL2/SDL.h>
@@ -56,6 +58,9 @@ static void on_addons(int changed, void *ud) {
   (void)ud;
   if (!changed)
     return;
+  sb_addons_invalidate();
+  sb_meta_addons_changed();
+  streams_invalidate_cache();
   toast(T("Addons updated"), 2600, NULL);
   board_addons_changed();
   homeSettingsWanted = 0;
@@ -112,6 +117,17 @@ void sync_tick(void) {
   if (!addonBoot && now - bootAt >= 0.9) {
     addonBoot = 1;
     sb_sync_addons(on_addons, NULL);
+  }
+  /* CUSTOM_FORK: Auto-recover Stremio addons on a newly signed-in TV if the initial login fetch failed or missed */
+  {
+    static double lastAddonRetry;
+    if (sb_signed_in() && !acct_is_nuvio() && now - lastAddonRetry >= 18.0) {
+      const cJSON *rawAds = store_node("addons");
+      if (!cJSON_IsArray(rawAds) || cJSON_GetArraySize(rawAds) <= 1) {
+        lastAddonRetry = now;
+        sb_sync_addons(on_addons, NULL);
+      }
+    }
   }
   if (purgeWanted && (!app_away() || app_now() - awayAt >= PURGE_AFTER_S)) {
     purgeWanted = 0;
