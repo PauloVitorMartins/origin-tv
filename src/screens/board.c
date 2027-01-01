@@ -1533,6 +1533,33 @@ static unsigned heroCatGen;
 static void hero_stale(void) {
   boards[0].recsVer = recs_version() - 1; /* (it is not the version now: the next tick makes Home again) */
 }
+/* CUSTOM_FORK: Unified >= 73% approval & no-anime gate for ALL billboards (Home/Movies/Shows) and Screensaver */
+static int board_item_quality_ok(const Item *it) {
+  if (!it || !it->id[0] || it->video)
+    return 0;
+  if (strcmp(it->type, "movie") && strcmp(it->type, "series"))
+    return 0;
+  if (sb_item_is_anime(it))
+    return 0;
+  const char *p = strstr(it->metaLine, "IMDb");
+  if (p) {
+    float pct = recs_parse_rating_pct(p);
+    if (pct > 0.0f)
+      return pct >= RECS_BILL_MIN_APPROVAL;
+  }
+  const cJSON *m = sb_meta_cached(it->type, it->id);
+  if (m) {
+    const cJSON *ir = cJSON_GetObjectItemCaseSensitive(m, "imdbRating");
+    float pct = 0.0f;
+    if (cJSON_IsString(ir) && ir->valuestring && ir->valuestring[0])
+      pct = recs_parse_rating_pct(ir->valuestring);
+    else if (cJSON_IsNumber(ir) && ir->valuedouble > 0.0)
+      pct = (float)(ir->valuedouble <= 10.0 ? ir->valuedouble * 10.0 : ir->valuedouble);
+    if (pct > 0.0f)
+      return pct >= RECS_BILL_MIN_APPROVAL;
+  }
+  return 0;
+}
 static void on_hero_cat(ItemList *l, int cached, void *ud) {
   (void)cached;
   if ((unsigned)(uintptr_t)ud != heroCatGen) { /* (another catalogue was chosen since) */
@@ -1541,14 +1568,26 @@ static void on_hero_cat(ItemList *l, int cached, void *ud) {
   }
   heroCatState = 2;
   int n = 0;
-  for (int i = 0; l && i < l->n && n < NFEAT; i++) {
-    const Item *it = &l->items[i];
-    int kind = !strcmp(it->type, "movie") || !strcmp(it->type, "series");
-    if (kind && (it->background[0] || !strncmp(it->id, "tt", 2))) /* (a title with an IMDb id has its backdrop) */
-      l->items[n++] = *it;
+  Item picked[NFEAT];
+  for (int pass = 0; pass < 2 && n < NFEAT; pass++) {
+    if (pass == 1 && n > 0)
+      break; /* Never mix <73% titles once we already have verified >=73% highlights */
+    for (int i = 0; l && i < l->n && n < NFEAT; i++) {
+      const Item *it = &l->items[i];
+      int kind = !strcmp(it->type, "movie") || !strcmp(it->type, "series");
+      if (!kind || sb_item_is_anime(it))
+        continue;
+      if (!(it->background[0] || !strncmp(it->id, "tt", 2)))
+        continue;
+      if (pass == 0 && !board_item_quality_ok(it))
+        continue;
+      picked[n++] = *it;
+    }
   }
-  if (n) { /* (an answer with none, after a cached one that had some, leaves those) */
+  if (n && l) { /* (an answer with none, after a cached one that had some, leaves those) */
     itemlist_clear(&heroCat);
+    for (int i = 0; i < n; i++)
+      l->items[i] = picked[i];
     l->n = n;
     heroCat = *l;
     l->items = NULL;
@@ -1622,8 +1661,11 @@ static void bill_fill(Board *b, int first, int pg) {
   if (!cat) {
     b->recsFeat = n > 0;
     b->nfeat = 0;
-    for (int i = 0; i < n && b->nfeat < NFEAT; i++)
+    for (int i = 0; i < n && b->nfeat < NFEAT; i++) {
+      if (b->dtype != 4 && sb_item_is_anime(&l.items[i]))
+        continue; /* CUSTOM_FORK: strictly block anime from Home, Movies & Shows billboards */
       b->feat[b->nfeat++] = l.items[i];
+    }
   }
   itemlist_clear(&l);
   b->recsVer = recs_version();
@@ -2049,14 +2091,9 @@ static void logos_ahead(Board *b, int force);
 static int feat_keep(const Item *it) {
   return it->id[0] && (it->background[0] || it->poster[0]);
 }
-/* CUSTOM_FORK: Filter Cinemeta fallback highlights to genuine >= 73% acclaimed titles (IMDb rating in metaLine) */
+/* CUSTOM_FORK: Filter Cinemeta fallback highlights to genuine >= 73% acclaimed non-anime titles (Home, Movies & Shows) */
 static int feat_acclaimed(const Item *it) {
-  if (!feat_keep(it))
-    return 0;
-  const char *p = strstr(it->metaLine, "IMDb");
-  if (!p)
-    return 0;
-  return recs_parse_rating_pct(p) >= RECS_BILL_MIN_APPROVAL;
+  return feat_keep(it) && board_item_quality_ok(it);
 }
 static void feat_done(Board *b) {
   if (!b->featGotM || !b->featGotS || b->nfeat)
@@ -2064,8 +2101,13 @@ static void feat_done(Board *b) {
   /* Discover: acclaimed films and trending series in turn; Shows / Movies tab: only its own kind, eight of them */
   int lim = b->dtype ? NFEAT : 4, mmax = b->dtype == 1 ? 0 : lim, mv[NFEAT], sr[64], nm = 0, ns = 0;
   for (int pass = 0; pass < 2 && nm < mmax; pass++) {
+    if (pass == 1 && nm > 0)
+      break; /* Never dilute >=73% acclaimed highlights with lower-rated titles */
     for (int i = 0; i < b->featM.n && nm < mmax; i++) {
-      if (pass == 0 ? !feat_acclaimed(&b->featM.items[i]) : !feat_keep(&b->featM.items[i]))
+      const Item *it = &b->featM.items[i];
+      if (sb_item_is_anime(it))
+        continue;
+      if (pass == 0 ? !feat_acclaimed(it) : !feat_keep(it))
         continue;
       int dup = 0;
       for (int q = 0; q < nm; q++)
@@ -2076,8 +2118,13 @@ static void feat_done(Board *b) {
     }
   }
   for (int pass = 0; pass < 2 && ns < 64; pass++) {
+    if (pass == 1 && ns > 0)
+      break; /* Never dilute >=73% acclaimed highlights with lower-rated titles */
     for (int i = 0; i < b->featS.n && ns < 64; i++) {
-      if (pass == 0 ? !feat_acclaimed(&b->featS.items[i]) : !feat_keep(&b->featS.items[i]))
+      const Item *it = &b->featS.items[i];
+      if (sb_item_is_anime(it))
+        continue;
+      if (pass == 0 ? !feat_acclaimed(it) : !feat_keep(it))
         continue;
       int dup = 0;
       for (int q = 0; q < ns; q++)
@@ -5811,33 +5858,41 @@ void board_from_bar(void) {
   }
   hero_soon(b, 150);
 }
-/* the titles of the moment for the screensaver: the spotlight, then the first rows of Home and Discover (6 of each) */
+/* CUSTOM_FORK: Screensaver candidates — strictly >= 73% acclaimed movies & series, ZERO anime!
+   Draws first from verified Home/Movies/Shows billboards, then high-rated rows across Home, Shows & Movies. */
 int board_saver_items(Item *out, int max) {
   int n = 0;
-  Board *d = &boards[1];
-#define TAKE(it)                                    \
-  do {                                              \
-    const Item *x_ = (it);                          \
-    char bu_[512];                                  \
-    int dup_ = 0;                                   \
-    if (!x_->id[0] || n >= max)                     \
-      break;                                        \
-    for (int q_ = 0; q_ < n; q_++)                  \
-      if (!strcmp(out[q_].id, x_->id))              \
-        dup_ = 1;                                   \
-    if (!dup_ && sb_bg_mid(x_, bu_, sizeof bu_)[0]) \
-      out[n++] = *x_;                               \
+  static const int sboards[3] = { 0, 1, 3 }; /* Home, Shows, Movies (never B_ANIME / B_LIVE) */
+#define TAKE(it, trusted)                                                  \
+  do {                                                                     \
+    const Item *x_ = (it);                                                 \
+    char bu_[512];                                                         \
+    int dup_ = 0;                                                          \
+    if (!x_->id[0] || n >= max || x_->video || sb_item_is_anime(x_))       \
+      break;                                                               \
+    if (strcmp(x_->type, "movie") && strcmp(x_->type, "series"))           \
+      break;                                                               \
+    if (!(trusted) && !board_item_quality_ok(x_))                          \
+      break;                                                               \
+    for (int q_ = 0; q_ < n; q_++)                                         \
+      if (!strcmp(out[q_].id, x_->id))                                     \
+        dup_ = 1;                                                          \
+    if (!dup_ && sb_bg_mid(x_, bu_, sizeof bu_)[0])                        \
+      out[n++] = *x_;                                                      \
   } while (0)
-  for (int j = 0; j < d->nfeat && j < 6; j++)
-    TAKE(&d->feat[j]);
-  for (int bi = 0; bi < 2; bi++) {
-    Board *b = &boards[bi];
-    for (int r = 0, took = 0; r < b->n && took < 4; r++) {
+  for (int si = 0; si < 3; si++) {
+    Board *b = &boards[sboards[si]];
+    for (int j = 0; j < b->nfeat && j < NFEAT; j++)
+      TAKE(&b->feat[j], b->recsFeat);
+  }
+  for (int si = 0; si < 3 && n < max; si++) {
+    Board *b = &boards[sboards[si]];
+    for (int r = 0, took = 0; r < b->n && took < 6 && n < max; r++) {
       if (!b->rows[r].items.n)
-        continue; /* (Discover's collections: tiles, no titles) */
+        continue;
       took++;
-      for (int j = 0; j < b->rows[r].items.n && j < 6; j++)
-        TAKE(&b->rows[r].items.items[j]);
+      for (int j = 0; j < b->rows[r].items.n && j < 10 && n < max; j++)
+        TAKE(&b->rows[r].items.items[j], 0);
     }
   }
 #undef TAKE

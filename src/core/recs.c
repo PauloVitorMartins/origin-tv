@@ -3,6 +3,7 @@
    sends the requests the worker asks for and swaps in what it finished (see "threads" below). */
 #include "core/recs.h"
 #include "core/recs_core.h"
+#include "core/anime_map.h" /* CUSTOM_FORK: block anime from all non-anime highlight billboards */
 #include "core/sbthread.h"
 #include "core/app.h"
 #include "core/form.h"
@@ -26,7 +27,7 @@
 #define INFLIGHT \
   3 /* requests asked of TMDB at once (the id lookups after the page is up: at most 2 of them, and only while idle) */
 #define BILL 8 /* billboard titles */
-#define BILL_CAND 18 /* CUSTOM_FORK: editorial shortlist verified against >=73% IMDb->RT->TMDB->Trakt before trimming to BILL */
+#define BILL_CAND 24 /* CUSTOM_FORK: editorial shortlist verified against >=73% IMDb->RT->TMDB->Trakt + no-anime before trimming to BILL */
 #define SHOWN_MIN 8 /* a row with fewer known cards than this never reaches the page */
 #define SLICE_US                                                                                       \
   100 /* what one main-thread tick may spend on gathering the library's seeds or moving the old id map \
@@ -595,7 +596,7 @@ typedef struct {
   unsigned ixn;
 } Page;
 enum { CF_LOVE = 1, CF_HIDE = 2, CF_NOID = 4 };
-#define PG_MAGIC 0x32475052u /* CUSTOM_FORK: "RPG2" — invalidates stale pre-v4.20.0 billboards so >=73% editorial curation applies immediately */
+#define PG_MAGIC 0x33475052u /* CUSTOM_FORK: "RPG3" — invalidates stale billboards so strict >=73% + no-anime applies immediately to Home/Movies/Shows */
 /* in h.ver: built by a run whose TMDB requests partly failed (an ISP block, a timeout). Shown, but asked again soon
    instead of trusted for RESULT_AGE. Builds before this flag read such a file as no page, which is safe. */
 #define PG_SHAKY 0x100u
@@ -1716,7 +1717,8 @@ static int bill_excluded(const RecPrefs *P, const RecCand *c) {
     return 1;
   if (P->kind && c->kind != P->kind)
     return 1;
-  if (P->noAnime && recs_is_anime(c))
+  /* CUSTOM_FORK: NEVER show anime in Home, Movies or Shows highlight billboards */
+  if (recs_is_anime(c))
     return 1;
   int k = recs_key(c->tmdb, c->kind);
   for (int i = 0; i < P->nexclude; i++)
@@ -1777,7 +1779,7 @@ static int bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDef
       }
     }
   }
-  /* Relaxed fallback only if very few editorial entries existed */
+  /* Relaxed fallback only if very few editorial entries existed (still pre-screened >= 6.8 to avoid low-rated filler) */
   if (nGlob < BILL_CAND) {
     for (int fi = 0; fi < 4 && nGlob < 128; fi++) {
       for (int d = 0; d < nd && nGlob < 128; d++) {
@@ -1785,7 +1787,7 @@ static int bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDef
           continue;
         for (int i = 0; i < rn[d] && nGlob < 128; i++) {
           const RecCand *c = &rc[d][i];
-          if (bill_excluded(P, c))
+          if (bill_excluded(P, c) || c->vote < 6.8f)
             continue;
           if (onlyKind && c->kind != onlyKind)
             continue;
@@ -1819,7 +1821,7 @@ static int bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDef
       for (int pass = 0; pass < 2 && !picked; pass++) {
         for (int i = 0; i < nOrig; i++) {
           const RecCand *c = &orig[i];
-          if (!c->backdrop[0] || c->vote < 7.0f)
+          if (bill_excluded(P, c) || c->vote < 7.0f)
             continue;
           if (onlyKind && c->kind != onlyKind)
             continue;
@@ -1872,7 +1874,7 @@ static int bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDef
     }
   }
   for (int i = 0; i < nOrig && nb < BILL_CAND && persCount < maxPers + 1; i++) {
-    if (!orig[i].backdrop[0] || orig[i].vote < 7.0f)
+    if (bill_excluded(P, &orig[i]) || orig[i].vote < 7.0f)
       continue;
     int k = recs_key(orig[i].tmdb, orig[i].kind);
     if (!bill_key_in(usedKeys, nb, k)) {
@@ -1900,7 +1902,9 @@ static int bill_curate(RecCand *picks, int *npOut, int maxPicks, const RecRowDef
 /* CUSTOM_FORK: Verify Billboard shortlist on the worker thread using strict priority:
    1. IMDb (Cinemeta meta.imdbRating) -> 2. Rotten Tomatoes (Wikidata Q105584) -> 3. TMDB (vote) -> 4. Trakt (/ratings).
    Requires >= RECS_BILL_MIN_APPROVAL (73%). Stops immediately once BILL (8) verified highlights are locked in! */
-static float fetch_cinemeta_imdb(const char *kind, const char *tt) {
+static float fetch_cinemeta_check(const char *kind, const char *tt, int *isAnimeOut) {
+  if (isAnimeOut)
+    *isAnimeOut = 0;
   char url[220];
   snprintf(url, sizeof url, CINEMETA "/meta/%s/%s.json", kind, tt);
   size_t len = 0;
@@ -1915,6 +1919,20 @@ static float fetch_cinemeta_imdb(const char *kind, const char *tt) {
       r = (float)atof(ir->valuestring);
     else if (cJSON_IsNumber(ir))
       r = (float)ir->valuedouble;
+    if (m && isAnimeOut) {
+      const char *ctry = rjs(m, "country");
+      const char *lang = rjs(m, "language");
+      int isJp = strstr(ctry, "Japan") != NULL || !strcmp(ctry, "JP") || strstr(lang, "Japanese") != NULL;
+      const cJSON *gs = cJSON_GetObjectItemCaseSensitive(m, "genres"), *g;
+      cJSON_ArrayForEach(g, gs) {
+        if (!cJSON_IsString(g) || !g->valuestring)
+          continue;
+        if (!strcmp(g->valuestring, "Anime") || (isJp && !strcmp(g->valuestring, "Animation"))) {
+          *isAnimeOut = 1;
+          break;
+        }
+      }
+    }
     cJSON_Delete(j);
   }
   free(body);
@@ -1990,11 +2008,18 @@ static void bill_verify_approval(PB *b, unsigned G, const char *traktCid) {
     BCard *bc = &b->c[i];
     if (!bc->imdb || (bc->flags & CF_NOID) || !bc->c)
       continue;
+    if (recs_is_anime(bc->c))
+      continue;
     char tt[20];
     snprintf(tt, sizeof tt, "tt%0*u", bc->dig ? (int)bc->dig : 7, bc->imdb);
+    if (anime_map_alid(tt) > 0)
+      continue;
     const char *kind = bc->c->kind == 't' ? "series" : "movie";
+    int cmAnime = 0;
     RecApproval ap = { 0 };
-    ap.imdb = fetch_cinemeta_imdb(kind, tt);
+    ap.imdb = fetch_cinemeta_check(kind, tt, &cmAnime);
+    if (cmAnime)
+      continue; /* Strictly block anime from all Home, Movies & Shows highlight billboards */
     if (ap.imdb <= 0.0f)
       ap.rt = fetch_wikidata_rt(tt);
     ap.tmdb = bc->c->vote;
@@ -2010,24 +2035,23 @@ static void bill_verify_approval(PB *b, unsigned G, const char *traktCid) {
       fbPct[nFb++] = pct;
     }
   }
-  /* Graceful safety backfill only if fewer than 4 candidates passed >=73% (e.g. offline/narrow niche),
-     preferring highest approval score first so the billboard never collapses to empty */
-  while (nPass < 4 && nFb > 0) {
+  /* Strict quality gate: NEVER mix <73% titles into billboards if we have ANY verified >=73% highlight!
+     Only use the single highest-rated non-anime fallback in total-offline emergency when nPass == 0. */
+  if (nPass == 0 && nFb > 0) {
     int best = 0;
     for (int j = 1; j < nFb; j++)
       if (fbPct[j] > fbPct[best])
         best = j;
     passed[nPass++] = fallback[best];
-    fallback[best] = fallback[nFb - 1];
-    fbPct[best] = fbPct[nFb - 1];
-    nFb--;
   }
   if (nPass > 0) {
     for (int i = 0; i < nPass; i++)
       b->c[i] = passed[i];
     b->nbill = nPass;
-    fprintf(stderr, "[recs] billboard approval filter: %d/%d verified >= %.0f%% (IMDb->RT->TMDB->Trakt)\n", nPass,
-            checked, RECS_BILL_MIN_APPROVAL);
+    fprintf(stderr, "[recs] billboard approval filter: %d/%d verified >= %.0f%% (no-anime, IMDb->RT->TMDB->Trakt)\n",
+            nPass, checked, RECS_BILL_MIN_APPROVAL);
+  } else {
+    b->nbill = 0;
   }
 }
 /* returns 1 when the page went out */

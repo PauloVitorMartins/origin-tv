@@ -1573,14 +1573,22 @@ void sb_meta_line(const cJSON *m, char *out, size_t cap) {
            *irs ? "IMDb " : "", irs);
 }
 static int meta_is_anime(const cJSON *m) {
+  if (!m)
+    return 0;
   if (js_bool(m, "anime", 0))
     return 1;
-  if (!strstr(js_str(m, "country", ""), "Japan"))
-    return 0;
+  const char *ctry = js_str(m, "country", "");
+  const char *lang = js_str(m, "language", "");
+  int isJp = strstr(ctry, "Japan") != NULL || !strcmp(ctry, "JP") || strstr(lang, "Japanese") != NULL;
   const cJSON *g;
-  cJSON_ArrayForEach(g, js_arr(m, "genres"))
-    if (cJSON_IsString(g) && !strcmp(g->valuestring, "Animation"))
+  cJSON_ArrayForEach(g, js_arr(m, "genres")) {
+    if (!cJSON_IsString(g) || !g->valuestring)
+      continue;
+    if (!strcmp(g->valuestring, "Anime"))
       return 1;
+    if (isJp && !strcmp(g->valuestring, "Animation"))
+      return 1;
+  }
   return 0;
 }
 static const char *video_shape(int kind) {
@@ -2856,6 +2864,21 @@ int lib_item_is_anime(const cJSON *it) {
   return lib_id_is_anime(type, id) || lib_id_is_anime(NULL, js_str(js_obj(it, "state"), "video_id", "")) ||
          meta_is_anime(it) || js_bool(store_node(ANIME_LIBRARY_KINDS), id, 0) ||
          meta_is_anime(sb_meta_cached(type, id));
+}
+int sb_item_is_anime(const Item *it) {
+  if (!it || !it->id[0])
+    return 0;
+  if (it->anime)
+    return 1;
+  if (lib_id_is_anime(it->type, it->id))
+    return 1;
+  if (!strncmp(it->id, "tt", 2) && anime_map_alid(it->id) > 0)
+    return 1;
+  if (js_bool(store_node(ANIME_LIBRARY_KINDS), it->id, 0))
+    return 1;
+  if (meta_is_anime(sb_meta_cached(it->type, it->id)))
+    return 1;
+  return 0;
 }
 /* Old library records often contain just an IMDb ID and artwork. Resolve their in-progress titles in the
    background and remember the classification on this device. */
