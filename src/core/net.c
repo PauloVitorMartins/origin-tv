@@ -901,7 +901,7 @@ static int prepare(CURL *c, Req *r, struct curl_slist **hs) {
   }
   fix_apply(c, r->url, &r->res, NULL);
   if (r->size) {
-    f_easy_setopt(c, CURLOPT_TIMEOUT_MS, 10000L);
+    f_easy_setopt(c, CURLOPT_TIMEOUT_MS, r->timeoutMs > 0 ? r->timeoutMs : 10000L);
     f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
     f_easy_setopt(c, CURLOPT_HEADERDATA, r);
     f_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_size_data);
@@ -1572,7 +1572,7 @@ unsigned net_size(const char *url, NetCb cb, void *ud) {
   return enqueue_x(url, NULL, NULL, NULL, 10000, 1, 0, 0, cb, ud);
 }
 unsigned net_resolve(const char *url, NetCb cb, void *ud) {
-  return enqueue_x(url, NULL, NULL, NULL, 10000, 2, 1, 0, cb, ud);
+  return enqueue_x(url, NULL, NULL, NULL, 25000, 2, 1, 0, cb, ud);
 }
 unsigned net_get_bg(const char *url, int timeoutMs, NetCb cb, void *ud) {
   return enqueue_x(url, NULL, NULL, NULL, timeoutMs, 0, 1, 0, cb, ud);
@@ -2154,14 +2154,6 @@ static int pipe_poll(void *ud, curl_off_t a, curl_off_t b, curl_off_t c, curl_of
 int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec) {
   if (!f_easy_init && !resolve())
     return 0;
-  CURL *c = f_easy_init();
-  if (!c)
-    return 0;
-  if (!http_only(c)) {
-    f_easy_cleanup(c);
-    return 0;
-  }
-  PipeCtx x = { hs, sink, ud, 0 };
   struct curl_slist *sl = NULL;
   char *hd = headers ? strdup(headers) : NULL;
   for (char *h = hd, *nl; h && *h; h = nl ? nl + 1 : NULL) {
@@ -2171,32 +2163,56 @@ int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs,
     if (*h)
       sl = f_slist_append(sl, h);
   }
-  f_easy_setopt(c, CURLOPT_URL, url);
-  f_easy_setopt(c, CURLOPT_HEADERFUNCTION, pipe_hdr);
-  f_easy_setopt(c, CURLOPT_HEADERDATA, &x);
-  f_easy_setopt(c, CURLOPT_WRITEFUNCTION, pipe_data);
-  f_easy_setopt(c, CURLOPT_WRITEDATA, &x);
-  f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, pipe_poll);
-  f_easy_setopt(c, CURLOPT_XFERINFODATA, &x);
-  f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
-  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-  f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L);
-  f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
-  f_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
-  f_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, (long)(stallSec > 0 ? stallSec : 60));
-  f_easy_setopt(c, CURLOPT_USERAGENT,
-                web_ua()); /* a User-Agent among the headers replaces it */
-  if (head)
-    f_easy_setopt(c, CURLOPT_NOBODY, 1L);
-  if (sl)
-    f_easy_setopt(c, CURLOPT_HTTPHEADER, sl);
-  if (caPath[0])
-    f_easy_setopt(c, CURLOPT_CAINFO, caPath);
-  CURLcode rc = f_easy_perform(c);
+  CURLcode rc = CURLE_FAILED_INIT;
   long code = 0;
-  f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-  f_easy_cleanup(c);
+  PipeCtx x = { hs, sink, ud, 0 };
+  for (int attempt = 0; attempt < 2; attempt++) {
+    CURL *c = f_easy_init();
+    if (!c)
+      break;
+    if (!http_only(c)) {
+      f_easy_cleanup(c);
+      break;
+    }
+    x.stopped = 0;
+    struct curl_slist *res = NULL;
+    f_easy_setopt(c, CURLOPT_URL, url);
+    f_easy_setopt(c, CURLOPT_HEADERFUNCTION, pipe_hdr);
+    f_easy_setopt(c, CURLOPT_HEADERDATA, &x);
+    f_easy_setopt(c, CURLOPT_WRITEFUNCTION, pipe_data);
+    f_easy_setopt(c, CURLOPT_WRITEDATA, &x);
+    f_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, pipe_poll);
+    f_easy_setopt(c, CURLOPT_XFERINFODATA, &x);
+    f_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+    f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+    f_easy_setopt(c, CURLOPT_MAXREDIRS, 8L);
+    f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+    f_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    f_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, (long)(stallSec > 0 ? stallSec : 60));
+    f_easy_setopt(c, CURLOPT_USERAGENT,
+                  web_ua()); /* a User-Agent among the headers replaces it */
+    if (head)
+      f_easy_setopt(c, CURLOPT_NOBODY, 1L);
+    if (sl)
+      f_easy_setopt(c, CURLOPT_HTTPHEADER, sl);
+    if (caPath[0])
+      f_easy_setopt(c, CURLOPT_CAINFO, caPath);
+    fix_apply(c, url, &res, NULL);
+    rc = f_easy_perform(c);
+    code = 0;
+    f_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    char host[64] = "", *pip = NULL;
+    url_host(url, host, sizeof host);
+    f_easy_getinfo(c, CURLINFO_PRIMARY_IP, &pip);
+    if (!x.stopped)
+      fix_result(host, rc, code, pip);
+    f_easy_cleanup(c);
+    if (res)
+      f_slist_free_all(res);
+    if (x.stopped || attempt || rc == CURLE_OK || code > 0 || !fix_retry(url))
+      break;
+  }
   if (sl)
     f_slist_free_all(sl);
   free(hd);
@@ -2450,11 +2466,17 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
     f_easy_setopt(c, CURLOPT_SHARE, share); /* a reconnect then skips the DNS lookup and resumes TLS */
   if (caPath[0])
     f_easy_setopt(c, CURLOPT_CAINFO, caPath);
+  struct curl_slist *res = NULL;
+  fix_apply(c, url, &res, NULL);
   char eb[CURL_ERROR_SIZE];
   eb[0] = 0;
   f_easy_setopt(c, CURLOPT_ERRORBUFFER, eb);
   CURLcode rc = f_easy_perform(c);
   f_easy_setopt(c, CURLOPT_ERRORBUFFER, (char *)NULL);
+  if (res) {
+    f_easy_setopt(c, CURLOPT_RESOLVE, (struct curl_slist *)NULL);
+    f_slist_free_all(res);
+  }
   long nc = 0;
   f_easy_getinfo(c, CURLINFO_NUM_CONNECTS, &nc);
   h->conns += nc;

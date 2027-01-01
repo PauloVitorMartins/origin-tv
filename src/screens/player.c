@@ -1060,7 +1060,7 @@ static const char *fail_reason(void) {
     return T("The stream’s server didn’t send the video");
   if (P.isP2p && (!P.p2pLine[0] || atoi(P.p2pLine) < 2))
     return T("Not enough peers yet");
-  if (strstr(tv, "Network") || tv_code(tv, 300, 399))
+  if (strstr(tv, "Network") || strstr(tv, "NETWORK") || strstr(tv, "TIMEOUT") || tv_code(tv, 300, 399))
     return T("The connection to the stream dropped");
   int hevc = has_word(lab, "x265") || has_word(lab, "h265") || strstr(lab, "h.265") || strstr(lab, "h 265") ||
              has_word(lab, "hevc"),
@@ -1086,12 +1086,23 @@ static const char *fail_reason(void) {
     if (tv_code(tv, 200, 200) || tv_code(tv, 203, 203) || video_audio_unsupported())
       return T(form_touch() ? "This device can’t play this video’s sound (DTS or TrueHD)"
                             : "This TV can’t play this video’s sound (DTS or TrueHD)");
-  if (tv_code(tv, 201, 201) || tv_code(tv, 203, 203) || strstr(tv, "Codec"))
+  if (tv_code(tv, 201, 201) || tv_code(tv, 203, 203) || strstr(tv, "Codec") || strstr(tv, "DECODER"))
     return FORM_SAYS(T("The video format isn’t supported by this TV"),
                      T("The video format isn’t supported by this computer"),
                      T("The video format isn’t supported by this device"));
   if (tv_code(tv, 202, 202) || P.nlGaveUp)
     return T(form_touch() ? "The device couldn’t open the video" : "The TV couldn’t open the video");
+  if (!live_tv() && tv && tv[0]) {
+    static char diagReason[160];
+    const char *e = tv;
+    if (!strncmp(e, "ERROR_CODE_", 11))
+      e += 11;
+    size_t n = strcspn(e, ":\n");
+    if (n > 48)
+      n = 48;
+    snprintf(diagReason, sizeof diagReason, "%s (%.*s)", T("Playback error"), (int)n, e);
+    return diagReason;
+  }
   return live_tv() ? T("This channel isn’t available right now") : T("Playback error");
 }
 /* a live channel playing: a "tv" one, or a "channel" played as itself (not one of a YouTube-like channel's videos) */
@@ -1144,32 +1155,34 @@ static float live_line(double t, char *l, size_t lcap, char *r, size_t rcap) {
   return clampf((float)((time(NULL) - P.lw.behind - P.on.start) / (double)(P.on.stop - P.on.start)), 0, 1);
 }
 
-#if SB_WEBOS
+#if SB_WEBOS || defined(__ANDROID__)
 static void pl_load_resume(const char *u);
 /* The TV's player reads a stream's link itself, with the TV's own connection, clock and certificates. Some links it
-   never opens (no error and no picture, the loading ring turns for ever) or refuses at once, where the app's own
-   connection reads them: the subtitle reader and the converter already do. Once per stream, before any picture, the
-   same moment is loaded through the app's local address, as Tizen does. The TV's codes 200, 201 and 203 say it read the
-   link and not the format: another connection does not change that. */
-/* a link the TV's player reads itself: not P2P, and not already the app's local address (a stream with its own headers) */
+   never opens (no error and no picture, the loading ring turns for ever) or refuses at once (e.g. Fire OS 7 / Android 9
+   rejecting modern DigiCert G5 / Real-Debrid TLS certificates or ISP DNS blocks), where the app's own connection
+   (libcurl + OpenSSL 3 + bundled cacert.pem + DoH) reads them cleanly. Once per stream, before any picture, the
+   same moment is loaded through the app's local hproxy address (127.0.0.1). */
 static int native_remote_source(void) {
   return !P.isP2p && !strncmp(P.url, "http", 4) && !strstr(P.url, "://127.0.0.1:");
 }
+#if SB_WEBOS
 /* Settings > Playback > Open streams with the app's connection: every such link is loaded through the app's local
    address from the start, with no wait for the TV's player to give up on it first. Not live channels, trailers or HLS */
 static int own_connection_first(const char *url) {
   return !strcmp(store_get("ownConnectionFirst", "false"), "true") && !strncmp(url, "http", 4) &&
          !strstr(url, "://127.0.0.1:") && !strstr(url, ".m3u8") && strcmp(P.type, "other") && !live_channel();
 }
+#endif
 static int own_connection_retry(const char *why) {
   if (P.viaApp || P.pictured || P.isTrailer || P.isHls || P.dts.conv || P.r81.on || !native_remote_source() ||
-      tv_code(why, 200, 201) || tv_code(why, 203, 203))
+      tv_code(why, 200, 201) || tv_code(why, 203, 203) ||
+      (why && (strstr(why, "DECODER") || strstr(why, "Codec"))))
     return 0;
   char u[SB_URL_MAX];
   if (!hproxy_url(P.url, NULL, NULL, u, sizeof u) || !strstr(u, "://127.0.0.1:"))
     return 0;
   P.viaApp = 1;
-  fprintf(stderr, "[player] the TV's player did not open the link (%s): once more through the app's own connection\n",
+  fprintf(stderr, "[player] player could not open link directly (%s): retrying via local hproxy (libcurl + DoH/TLS)\n",
           why && *why ? log_player_message(why) : "no answer");
   /* the place asked and not yet reached, else the last one reached: loaded there the resume's way, so the saved place
      stays guarded (save_progress) until resume_verify sees the TV there */
@@ -1186,6 +1199,7 @@ static int own_connection_retry(const char *why) {
     pl_load(u);
   return 1;
 }
+#if SB_WEBOS
 /* A load the TV's player never answers (core/loadwatch.h): no picture, and nothing more buffered for a while. 1 when
    the wait is over and the stream is given up */
 static int native_load_watch(VidState vs) {
@@ -1209,6 +1223,7 @@ static int native_load_watch(VidState vs) {
   P.nlGaveUp = 1;
   return 1;
 }
+#endif
 #else
 static inline int own_connection_retry(const char *why) {
   (void)why;
@@ -9510,6 +9525,16 @@ static void on_doh_resolve(int st, const unsigned char *body, size_t len, void *
     if (strcmp(resolved, P.url) != 0) {
       fprintf(stderr, "[player] DoH redirect resolved (HTTP %d) -> direct CDN\n", st);
       snprintf(P.url, sizeof P.url, "%s", resolved);
+    }
+  }
+  /* CUSTOM_FORK: If the URL STILL points to an ISP-blocked DoH host (e.g. cold redirect or direct file on blocked host),
+     route it through local hproxy (127.0.0.1 -> libcurl + OpenSSL 3 + DoH) immediately so ExoPlayer never hits ISP DNS! */
+  if (net_host_uses_doh(P.url)) {
+    char local[SB_URL_MAX];
+    if (hproxy_url(P.url, NULL, NULL, local, sizeof local) && strstr(local, "://127.0.0.1:")) {
+      fprintf(stderr, "[player] URL still on DoH host -> routing via local hproxy\n");
+      snprintf(P.url, sizeof P.url, "%s", local);
+      P.viaApp = 1;
     }
   }
   start_video();
