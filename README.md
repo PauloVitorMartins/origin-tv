@@ -11,6 +11,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/vers%C3%A3o-v4.22.0-111115?style=flat-square&labelColor=050507&color=ffffff" alt="v4.22.0">
+  <img src="https://img.shields.io/badge/Downloader_TV-6848700-111115?style=flat-square&labelColor=050507&color=ffffff" alt="Downloader 6848700">
   <img src="https://img.shields.io/badge/Android_TV-arm64%20%7C%20armv7%20%7C%20x86__64-111115?style=flat-square&labelColor=050507&color=22222a" alt="Android TV">
   <img src="https://img.shields.io/badge/Motor-C%20%2B%20OpenGL%20ES2%20%2B%20Media3-111115?style=flat-square&labelColor=050507&color=22222a" alt="Engine">
   <img src="https://img.shields.io/badge/Cloud%20Sync-Cloudflare%20Workers%20%2B%20D1-111115?style=flat-square&labelColor=050507&color=22222a" alt="Cloudflare D1">
@@ -18,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="#instalacao-rapida-na-tv"><strong>Instalar na TV (Código: 6848700)</strong></a> ·
   <a href="#em-movimento"><strong>Vídeos</strong></a> ·
   <a href="#galeria-visual-completa"><strong>Galeria 1080p</strong></a> ·
   <a href="#diferenciais-do-cinepaulo"><strong>Diferenciais</strong></a> ·
@@ -25,6 +27,20 @@
   <a href="#guia-completo-como-configurar-do-zero"><strong>Tutorial do Zero</strong></a> ·
   <a href="#compilacao-e-testes"><strong>Compilação</strong></a>
 </p>
+
+---
+
+## Instalação Rápida na TV
+
+O CinePaulo usa o pacote exclusivo `io.github.paulovitormartins.origin`, instalando **lado a lado** sem conflitar com o Stremio ou com o Origin original.
+
+| Método | Código / Link | Descrição |
+| :--- | :--- | :--- |
+| **App Downloader (Android TV / Google TV / Fire TV)** | **`6848700`** | Abra o app **Downloader (AFTVnews)** na TV, digite **`6848700`** e clique em **Go** para baixar sempre o APK Universal (`arm64` + `armv7`) mais recente |
+| **Download Direto Permanente** | https://origin-plus-sync.stardew-modpack-license-worker.workers.dev/tv | Redireciona automaticamente para o APK Universal da última release |
+| **Releases no GitHub** | https://github.com/PauloVitorMartins/origin-tv/releases/latest | APKs assinados por arquitetura (`arm64`, `armv7`, `x86_64` e Universal) |
+
+> **Auto-atualização integrada:** após instalar a primeira vez, basta abrir *Configurações › Sobre* dentro do CinePaulo na TV para baixar e instalar novas versões automaticamente.
 
 ---
 
@@ -268,10 +284,11 @@ NODE_OPTIONS="--dns-result-order=ipv4first" npx wrangler deploy
 ---
 
 ### Passo 7 — Instalar na Android TV / Google TV / Fire TV e Parear
-1. Instale o APK assinado (`*_android.apk` universal `arm64 + armv7`) na TV usando o app **Downloader** (AFTVnews), pendrive USB ou via `adb install`:
-   ```bash
-   adb install -r io.github.paulovitormartins.origin_<versao>_android.apk
-   ```
+1. **Forma mais rápida (Downloader na TV):** abra o app **Downloader (by AFTVnews)** na sua TV, digite o código permanente **`6848700`** e clique em **Go** — ele baixa e abre automaticamente o instalador do APK Universal (`arm64` + `armv7`) mais recente.
+   - Alternativamente, baixe o APK em [Releases](https://github.com/PauloVitorMartins/origin-tv/releases/latest) e instale via pendrive USB ou `adb install`:
+     ```bash
+     adb install -r io.github.paulovitormartins.origin_<versao>_android.apk
+     ```
    > **Ative "Fontes desconhecidas"** nas configurações da TV para o app Downloader / gerenciador de arquivos.
 2. Abra o **CinePaulo** na TV e faça login na sua conta **Stremio** (QR Code no celular ou e-mail/senha).
 3. Na tela **"Quem está assistindo?"**, selecione **Sincronizar Perfis na Nuvem** e informe `URL_DO_SEU_WORKER#CODIGO6` (ou apenas o código de 6 dígitos caso o Worker padrão já esteja configurado).
