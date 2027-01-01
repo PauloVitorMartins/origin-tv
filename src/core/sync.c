@@ -118,10 +118,10 @@ void sync_tick(void) {
     addonBoot = 1;
     sb_sync_addons(on_addons, NULL);
   }
-  /* CUSTOM_FORK: Auto-recover Stremio addons on a newly signed-in TV if the initial login fetch failed or missed */
+  /* CUSTOM_FORK: Only auto-sync Stremio addons when a Stremio account is actually linked (not Cloud-only mode) */
   {
     static double lastAddonRetry;
-    if (sb_signed_in() && !acct_is_nuvio() && now - lastAddonRetry >= 18.0) {
+    if (sb_auth_key() && !acct_is_nuvio() && now - lastAddonRetry >= 18.0) {
       const cJSON *rawAds = store_node("addons");
       if (!cJSON_IsArray(rawAds) || cJSON_GetArraySize(rawAds) <= 1) {
         lastAddonRetry = now;

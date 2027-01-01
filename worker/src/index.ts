@@ -78,6 +78,7 @@ interface GlobalConfig {
   };
   tmdbApiKey?: string;
   iptvPlaylists?: IptvPlaylistRecord[];
+  globalAddons?: Array<{ transportUrl: string; manifest: Record<string, unknown> }>;
   updatedAt: number;
 }
 
@@ -1425,7 +1426,17 @@ function renderPanelHtml(repo: string): string {
         <button onclick="genPair()">Gerar código de 6 dígitos (15 min)</button>
         <span id="pairOut" class="pill hidden"></span>
       </div>
-      <p class="sub" style="margin:8px 0 0">No <b>CinePaulo</b> da TV, clique em <b>Conectar Cloud Sync</b> na tela <b>Quem está assistindo?</b> (ou em <b>Configurações &gt; Trakt e Cloud Sync</b>) e digite apenas esse <b>código de 6 dígitos</b>.</p>
+      <p class="sub" style="margin:8px 0 0">Ao abrir o <b>CinePaulo</b> em uma TV nova, digite apenas esse <b>código de 6 dígitos</b> na tela inicial (<b>sem precisar de conta Stremio</b>!) — ou em <b>Configurações &gt; Trakt e Cloud Sync</b>.</p>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">Addons Globais (todos os perfis)</h2>
+      <p class="sub" style="margin-top:0">Instale aqui addons compartilhados entre <b>todos os perfis</b> (ex: legendas OpenSubtitles/SubDL). O <b>Cinemeta</b> já vem embutido automaticamente; cada perfil mantém seu próprio <b>Torrentio RD</b> isolado abaixo.</p>
+      <div id="globalAddonsList"></div>
+      <div class="row" style="margin-top:10px">
+        <input id="globalAdUrl" placeholder="https://.../manifest.json ou stremio://..." class="col" style="padding:8px 10px;font-size:13px" />
+        <button class="ok" style="padding:8px 14px;font-size:13px" onclick="addGlobalAddon()">+ Instalar para todos</button>
+      </div>
     </div>
 
     <div class="card">
@@ -1573,18 +1584,16 @@ function renderAll(){
          <button class="sec" style="padding:6px 12px;font-size:13px" onclick="disconnectTrakt(\${p.id})">Desconectar Trakt</button>\`
       : \`<span class="badge off">Trakt não conectado</span>
          <button class="ok" style="padding:6px 12px;font-size:13px" onclick="startTrakt(\${p.id})">Conectar Trakt deste perfil</button>\`;
-    const inh = ts.inheritAddons !== undefined ? !!ts.inheritAddons : (p.id === 1);
+    const inh = ts.inheritAddons !== undefined ? !!ts.inheritAddons : false;
     const pAddons = Array.isArray(ts.profileAddons) ? ts.profileAddons : [];
     const addonsListHtml = pAddons.length
       ? pAddons.map((a, ai) => \`<div class="row" style="justify-content:space-between;padding:5px 8px;border-radius:7px;background:#09090d;border:1px solid #23232c;margin-top:6px"><span style="font-size:12px"><b>\${a.name||a.id||'Addon'}</b> \${a.version?'<small style="color:var(--muted)">v'+a.version+'</small>':''}</span><button class="del" style="padding:3px 8px;font-size:11px" onclick="removeProfileAddon(\${p.id},\${ai})">Remover</button></div>\`).join('')
-      : \`<small style="color:var(--muted);display:block;margin-top:4px">\${inh ? 'Usando addons da conta Stremio.' : 'Apenas Cinemeta ativo — adicione URLs de addons exclusivos deste perfil abaixo.'}</small>\`;
+      : \`<small style="color:var(--muted);display:block;margin-top:4px">\${inh ? 'Usando addons da conta Stremio (legado).' : 'Nenhum addon exclusivo ainda — cole abaixo o link do Torrentio RD deste perfil.'}</small>\`;
     const pLbLists = Array.isArray(ts.savedLbLists) ? ts.savedLbLists : [];
     const lbListsHtml = pLbLists.length
       ? pLbLists.map((l, li) => \`<div class="row" style="justify-content:space-between;padding:5px 8px;border-radius:7px;background:#09090d;border:1px solid #23232c;margin-top:6px"><span style="font-size:12px"><b>\${l.t||l.s}</b> <small style="color:#4ade80">@\${l.u}</small></span><button class="del" style="padding:3px 8px;font-size:11px" onclick="removeSavedLbList(\${p.id},\${li})">Remover</button></div>\`).join('')
       : \`<small style="color:var(--muted);display:block;margin-top:4px">Cole qualquer link de lista pública do Letterboxd (de qualquer pessoa!) para aparecer em <b>Minhas Listas</b> na TV.</small>\`;
-    const inhHtml = p.id === 1
-      ? \`<small style="color:var(--muted)">Perfil principal: herda os addons da conta Stremio.</small>\`
-      : \`<label style="display:inline-flex;align-items:center;gap:8px;margin:0;cursor:pointer;color:var(--txt);font-size:13px"><input type="checkbox" style="width:auto" \${inh?'checked':''} onchange="setInheritAddons(\${p.id}, this.checked)" /> Copiar addons da conta Stremio</label>\`;
+    const inhHtml = \`<label style="display:inline-flex;align-items:center;gap:8px;margin:0;cursor:pointer;color:var(--muted);font-size:12px"><input type="checkbox" style="width:auto" \${inh?'checked':''} onchange="setInheritAddons(\${p.id}, this.checked)" /> Herdar conta Stremio (legado)</label>\`;
     div.innerHTML = \`
       <div>\${p.avatar ? '<img class="av" src="'+p.avatar+'" />' : '<div class="av" style="background:'+(p.color||'#1E88E5')+'">'+(p.name||'?')[0].toUpperCase()+'</div>'}</div>
       <div>
@@ -1631,7 +1640,50 @@ function renderAll(){
     list.appendChild(div);
   });
   refreshAvatarTargetSelect();
+  renderGlobalAddons();
   renderIptvList();
+}
+
+function renderGlobalAddons(){
+  const box = document.getElementById('globalAddonsList');
+  if(!box) return;
+  const list = Array.isArray(CFG.globalAddonsSummary) ? CFG.globalAddonsSummary : [];
+  if(!list.length){
+    box.innerHTML = '<small style="color:var(--muted)">Nenhum addon global instalado (Cinemeta oficial já está ativo automaticamente).</small>';
+    return;
+  }
+  box.innerHTML = list.map((a, idx) => \`<div class="row" style="justify-content:space-between;padding:6px 10px;border-radius:8px;background:#09090d;border:1px solid #23232c;margin-top:6px"><span style="font-size:13px"><b>\${a.name||a.id||'Addon'}</b> \${a.version?'<small style="color:var(--muted)">v'+a.version+'</small>':''}</span><button class="del" style="padding:3px 10px;font-size:12px" onclick="removeGlobalAddon(\${idx})">Remover</button></div>\`).join('');
+}
+
+async function addGlobalAddon(){
+  const inp = document.getElementById('globalAdUrl');
+  const url = (inp && inp.value || '').trim();
+  if(!url) return toast('Cole a URL do addon (https://.../manifest.json ou stremio://...)');
+  try{
+    toast('Validando manifest.json…');
+    const r = await api('/api/admin/global-addons', {method:'POST', body:JSON.stringify({url})});
+    CFG.globalAddonsSummary = r.globalAddons || [];
+    if(inp) inp.value = '';
+    renderGlobalAddons();
+    toast('Addon global instalado para todos os perfis!');
+  }catch(e){
+    toast('Erro ao instalar addon global: '+e.message);
+  }
+}
+
+async function removeGlobalAddon(idx){
+  const list = Array.isArray(CFG.globalAddonsSummary) ? CFG.globalAddonsSummary : [];
+  const item = list[idx];
+  if(!item) return;
+  if(!confirm('Remover o addon global "'+(item.name||item.id)+'" de todos os perfis?')) return;
+  try{
+    const r = await api('/api/admin/global-addons', {method:'DELETE', body:JSON.stringify({transportUrl:item.transportUrl})});
+    CFG.globalAddonsSummary = r.globalAddons || [];
+    renderGlobalAddons();
+    toast('Addon global removido.');
+  }catch(e){
+    toast('Erro: '+e.message);
+  }
 }
 
 function renderIptvList(){
@@ -2172,8 +2224,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           const ok = !!(st?.watchHistoryGrant && st.watchHistoryGrant.service === "trakt" && st.watchHistoryGrant.token);
           const libCount = st?.lib && typeof st.lib === "object" ? Object.keys(st.lib).length : 0;
           const rawInh = st?.prefs?.inheritStremioAddons;
-          const hasCustomAddons = Array.isArray(st?.profileAddons) && st.profileAddons.length > 0;
-          const inheritAddons = rawInh ? (rawInh === "true" || !hasCustomAddons) : true;
+          const inheritAddons = rawInh === "true";
           const profileAddons = Array.isArray(st?.profileAddons)
             ? st.profileAddons
                 .filter((a) => a && typeof a.transportUrl === "string")
@@ -2202,16 +2253,56 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
             savedLbLists,
           };
         }
-        return jsonResponse({ ...cfg, traktStatus });
+        const globalAddonsSummary = (Array.isArray(cfg.globalAddons) ? cfg.globalAddons : [])
+          .filter((a) => a && typeof a.transportUrl === "string")
+          .map((a) => {
+            const m = (a.manifest || {}) as { id?: string; name?: string; version?: string };
+            return { id: m.id || "", name: m.name || "", version: m.version || "", transportUrl: a.transportUrl };
+          });
+        return jsonResponse({ ...cfg, globalAddonsSummary, traktStatus });
       }
       if (request.method === "PUT" && path === "/api/admin/config") {
-        const cfg = (await request.json()) as GlobalConfig;
+        const curCfg = await getConfig(env);
+        const cfg = (await request.json()) as GlobalConfig & { globalAddonsSummary?: unknown };
         if (!Array.isArray(cfg.profiles) || cfg.profiles.length === 0 || cfg.profiles.length > 6) {
           return jsonResponse({ error: "invalid_profiles" }, 400);
         }
+        delete cfg.globalAddonsSummary;
+        cfg.globalAddons = Array.isArray(curCfg.globalAddons) ? curCfg.globalAddons : [];
         cfg.updatedAt = Math.floor(Date.now() / 1000);
         await storePut(env, "config", JSON.stringify(cfg));
         return jsonResponse({ ok: true, updatedAt: cfg.updatedAt });
+      }
+      if (path === "/api/admin/global-addons" && (request.method === "POST" || request.method === "DELETE")) {
+        const cfg = await getConfig(env);
+        const curList = Array.isArray(cfg.globalAddons) ? cfg.globalAddons : [];
+        if (request.method === "POST") {
+          const body = (await request.json().catch(() => null)) as { url?: string } | null;
+          let rawUrl = (body?.url || "").trim();
+          if (!rawUrl) return jsonResponse({ error: "Informe a URL do addon" }, 400);
+          if (rawUrl.startsWith("stremio://")) rawUrl = "https://" + rawUrl.slice("stremio://".length);
+          if (!/^https?:\/\//i.test(rawUrl)) return jsonResponse({ error: "URL inválida (use https:// ou stremio://)" }, 400);
+          if (!rawUrl.endsWith("/manifest.json")) rawUrl = rawUrl.replace(/\/+$/, "") + "/manifest.json";
+          const mr = await fetch(rawUrl, { headers: { "user-agent": "CinePaulo-CloudSync/1.0" } });
+          if (!mr.ok) return jsonResponse({ error: `Falha ao baixar manifest.json (HTTP ${mr.status})` }, 400);
+          const manifest = (await mr.json().catch(() => null)) as Record<string, unknown> | null;
+          if (!manifest || typeof manifest !== "object" || !manifest.id || !manifest.name) {
+            return jsonResponse({ error: "manifest.json inválido (faltando id ou name)" }, 400);
+          }
+          cfg.globalAddons = curList.filter((a) => a && a.transportUrl !== rawUrl);
+          cfg.globalAddons.push({ transportUrl: rawUrl, manifest });
+        } else {
+          const body = (await request.json().catch(() => null)) as { transportUrl?: string } | null;
+          const tu = (body?.transportUrl || "").trim();
+          cfg.globalAddons = curList.filter((a) => a && a.transportUrl !== tu);
+        }
+        cfg.updatedAt = Math.floor(Date.now() / 1000);
+        await storePut(env, "config", JSON.stringify(cfg));
+        const summary = cfg.globalAddons.map((a) => {
+          const m = (a.manifest || {}) as { id?: string; name?: string; version?: string };
+          return { id: m.id || "", name: m.name || "", version: m.version || "", transportUrl: a.transportUrl };
+        });
+        return jsonResponse({ ok: true, globalAddons: summary });
       }
       if (request.method === "POST" && path === "/api/admin/pair-code") {
         const code = randomCode(6);
@@ -2610,13 +2701,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
           : { updatedAt: p.made || Math.floor(Date.now() / 1000) }) as Record<string, unknown>;
         const prefs = (existing.prefs && typeof existing.prefs === "object" ? existing.prefs : {}) as Record<string, string>;
         let touched = false;
-        const hasCustomAddons = Array.isArray(existing.profileAddons) && existing.profileAddons.length > 0;
         if (!prefs.inheritStremioAddons) {
-          prefs.inheritStremioAddons = "true";
-          touched = true;
-        } else if (prefs.inheritStremioAddons === "false" && !hasCustomAddons && !existing.addonsUpdatedAt) {
-          // Auto-heal legacy secondary profiles that defaulted to inherit=false with 0 exclusive addons (caused "No sources")
-          prefs.inheritStremioAddons = "true";
+          prefs.inheritStremioAddons = "false";
           touched = true;
         }
         // Mirror Web Panel Letterboxd username into profile prefs when newer or missing locally
@@ -2637,6 +2723,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         trakt: cfg.trakt || null,
         tmdbApiKey: cfg.tmdbApiKey || "",
         iptvPlaylists: Array.isArray(cfg.iptvPlaylists) ? cfg.iptvPlaylists : [],
+        globalAddons: Array.isArray(cfg.globalAddons) ? cfg.globalAddons : [],
         updatedAt: cfg.updatedAt,
         profileStates,
       });

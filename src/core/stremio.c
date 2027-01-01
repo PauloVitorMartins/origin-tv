@@ -221,20 +221,25 @@ static void sb_check_stremio_trakt_once(void) {
     free(body);
   }
 }
+static int sb_cloud_connected(void) {
+  return *store_get("cloudSyncUrl", "") != 0 && *store_get("cloudSyncToken", "") != 0;
+}
 int sb_signed_in(void) {
   if (acct_is_nuvio())
     return nv_signed_in() && nv_profile_current() > 0;
-  return sb_auth_key() != NULL;
+  return sb_auth_key() != NULL || sb_cloud_connected();
 }
 const char *sb_user_email(void) {
   if (acct_is_nuvio())
     return nv_email();
-  return js_str(store_node("user"), "email", "");
+  const char *em = js_str(store_node("user"), "email", "");
+  return *em ? em : (sb_cloud_connected() ? "CinePaulo Cloud" : "");
 }
 const char *sb_user_id(void) {
   if (acct_is_nuvio())
     return nv_user_key();
-  return js_str(store_node("user"), "_id", "");
+  const char *id = js_str(store_node("user"), "_id", "");
+  return *id ? id : (sb_cloud_connected() ? "cinepaulo-cloud" : "");
 }
 typedef struct {
   SbCb cb;
@@ -358,26 +363,61 @@ int sb_forget_local(void) {
   return saved;
 }
 /* addons */
-/* CUSTOM_FORK: Per-profile addon inheritance. All profiles inherit Stremio account addons by default so a newly
-   paired TV or secondary profile ALWAYS has working stream sources; a profile can only opt out of Stremio addons
-   when explicitly disabled AND it actually has exclusive profileAddons configured in Cloud Sync. */
+/* CUSTOM_FORK: Per-profile Cloud Sync addons architecture (zero Stremio account required!).
+   - When connected to CinePaulo Cloud, inheritStremioAddons defaults to "false" for ALL profiles so every profile
+     strictly uses Built-in Cinemeta + its own profileAddons (e.g. Torrentio RD) + optional globalAddons (e.g. subs).
+   - Legacy Stremio-only users (without Cloud Sync) keep inheriting Stremio addons by default. */
 int sb_profile_inherit_addons(void) {
   if (acct_is_nuvio())
     return strcmp(store_get("inheritStremioAddons", "true"), "false") != 0;
-  return strcmp(store_get("inheritStremioAddons", "true"), "false") != 0;
+  if (sb_cloud_connected())
+    return strcmp(store_get("inheritStremioAddons", "false"), "true") == 0;
+  int prof = atoi(store_get("spProfile", "0"));
+  if (prof <= 1)
+    return strcmp(store_get("inheritStremioAddons", "true"), "false") != 0;
+  return strcmp(store_get("inheritStremioAddons", "false"), "true") == 0;
 }
 static int is_core_cinemeta_addon(const cJSON *a) {
   const char *id = js_str(js_obj(a, "manifest"), "id", "");
   return !strcmp(id, "com.linvo.cinemeta");
 }
+/* Built-in official Cinemeta manifest so CinePaulo works 100% standalone via Cloud Sync with ZERO Stremio account */
+static const char *CINEMETA_BUILTIN_JSON =
+    "{\"transportUrl\":\"https://v3-cinemeta.strem.io/manifest.json\",\"manifest\":{"
+    "\"id\":\"com.linvo.cinemeta\",\"version\":\"3.0.13\",\"name\":\"Cinemeta\","
+    "\"resources\":[\"catalog\",\"meta\"],\"types\":[\"movie\",\"series\"],\"idPrefixes\":[\"tt\"],"
+    "\"catalogs\":["
+    "{\"type\":\"movie\",\"id\":\"top\",\"name\":\"Popular\",\"extra\":[{\"name\":\"search\",\"isRequired\":false},{\"name\":\"genre\",\"isRequired\":false},{\"name\":\"skip\",\"isRequired\":false}]},"
+    "{\"type\":\"series\",\"id\":\"top\",\"name\":\"Popular\",\"extra\":[{\"name\":\"search\",\"isRequired\":false},{\"name\":\"genre\",\"isRequired\":false},{\"name\":\"skip\",\"isRequired\":false}]},"
+    "{\"type\":\"movie\",\"id\":\"year\",\"name\":\"New\",\"extra\":[{\"name\":\"genre\",\"isRequired\":false},{\"name\":\"skip\",\"isRequired\":false}]},"
+    "{\"type\":\"series\",\"id\":\"year\",\"name\":\"New\",\"extra\":[{\"name\":\"genre\",\"isRequired\":false},{\"name\":\"skip\",\"isRequired\":false}]}"
+    "]}}";
+static void append_addon_dedup(cJSON *dst, const cJSON *ad, int markCloud) {
+  const char *tu = js_str(ad, "transportUrl", "");
+  if (!*tu || !cJSON_IsObject(js_obj(ad, "manifest")))
+    return;
+  const cJSON *ex;
+  cJSON_ArrayForEach(ex, dst) {
+    if (!strcmp(js_str(ex, "transportUrl", ""), tu))
+      return;
+  }
+  cJSON *dup = cJSON_Duplicate(ad, 1);
+  if (!dup)
+    return;
+  if (markCloud) {
+    cJSON_DeleteItemFromObjectCaseSensitive(dup, "_cpCloud");
+    cJSON_AddBoolToObject(dup, "_cpCloud", 1);
+  }
+  cJSON_AddItemToArray(dst, dup);
+}
 static cJSON *effAddons;
-static int effAddonsProf = -1, effAddonsInh = -1;
+static int effAddonsProf = -1, effAddonsInh = -1, effAddonsCloud = -1;
 static unsigned effGen = 1, effBuiltGen;
 static unsigned long long effHash;
-static unsigned long long addons_sig(const cJSON *raw, const cJSON *custom) {
+static unsigned long long addons_sig(const cJSON *raw, const cJSON *custom, const cJSON *glob) {
   unsigned long long h = 14695981039346656037ULL;
-  const cJSON *lists[2] = { raw, custom };
-  for (int li = 0; li < 2; li++) {
+  const cJSON *lists[3] = { raw, custom, glob };
+  for (int li = 0; li < 3; li++) {
     h = (h ^ (unsigned long long)(li + 1)) * 1099511628211ULL;
     const cJSON *ad;
     cJSON_ArrayForEach(ad, lists[li]) {
@@ -392,7 +432,7 @@ static unsigned long long addons_sig(const cJSON *raw, const cJSON *custom) {
 void sb_addons_invalidate(void) {
   cJSON_Delete(effAddons);
   effAddons = NULL;
-  effAddonsProf = effAddonsInh = -1;
+  effAddonsProf = effAddonsInh = effAddonsCloud = -1;
   effHash = 0;
   effGen++;
 }
@@ -403,50 +443,71 @@ cJSON *sb_addons_account(void) {
   if (acct_is_nuvio())
     return raw;
   int prof = atoi(store_get("spProfile", "0"));
+  int cloud = sb_cloud_connected();
   int inh = sb_profile_inherit_addons();
   cJSON *custom = store_node("profileAddons");
   if (!cJSON_IsArray(custom))
     custom = NULL;
+  cJSON *glob = store_node("globalAddons");
+  if (!cJSON_IsArray(glob))
+    glob = NULL;
   int cn = custom ? cJSON_GetArraySize(custom) : 0;
-  /* Safety net: never strand a profile with ZERO stream addons if inherit=false and profileAddons is empty */
-  int effectiveInh = inh || cn == 0;
-  if (effectiveInh && cn == 0)
+  int gn = glob ? cJSON_GetArraySize(glob) : 0;
+  /* Legacy Stremio-only mode (no Cloud Sync & no custom/global addons): return raw directly */
+  if (!cloud && inh && cn == 0 && gn == 0)
     return raw;
-  unsigned long long h = addons_sig(raw, custom);
-  if (effAddons && effBuiltGen == effGen && effHash == h && effAddonsProf == prof && effAddonsInh == effectiveInh)
+  unsigned long long h = addons_sig(raw, custom, glob);
+  if (effAddons && effBuiltGen == effGen && effHash == h && effAddonsProf == prof && effAddonsInh == inh &&
+      effAddonsCloud == cloud)
     return effAddons;
   cJSON_Delete(effAddons);
   effAddons = cJSON_CreateArray();
   effHash = h;
   effAddonsProf = prof;
-  effAddonsInh = effectiveInh;
+  effAddonsInh = inh;
+  effAddonsCloud = cloud;
   effBuiltGen = effGen;
   if (!effAddons)
     return raw;
+  int hasCinemeta = 0;
   const cJSON *ad;
+  /* 1) Cinemeta (from raw Stremio if present, otherwise built-in native Cinemeta for 100% Cloud-only mode!) */
   if (raw) {
     cJSON_ArrayForEach(ad, raw) {
-      if (is_stremio_trakt_addon(ad))
-        continue;
-      if (effectiveInh || is_core_cinemeta_addon(ad))
-        cJSON_AddItemToArray(effAddons, cJSON_Duplicate(ad, 1));
+      if (is_core_cinemeta_addon(ad)) {
+        append_addon_dedup(effAddons, ad, 0);
+        hasCinemeta = 1;
+        break;
+      }
     }
   }
+  if (!hasCinemeta) {
+    cJSON *cm = cJSON_Parse(CINEMETA_BUILTIN_JSON);
+    if (cm) {
+      cJSON_AddItemToArray(effAddons, cm);
+      hasCinemeta = 1;
+    }
+  }
+  /* 2) Profile's exclusive Cloud Sync addons (e.g. Torrentio RD for this profile) — marked _cpCloud so adOn_ never collides */
   if (custom) {
     cJSON_ArrayForEach(ad, custom) {
-      const char *tu = js_str(ad, "transportUrl", "");
-      if (!*tu || !cJSON_IsObject(js_obj(ad, "manifest")))
+      if (!is_stremio_trakt_addon(ad))
+        append_addon_dedup(effAddons, ad, 1);
+    }
+  }
+  /* 3) Global shared Cloud Sync addons (e.g. shared subtitle addons across all profiles) */
+  if (glob) {
+    cJSON_ArrayForEach(ad, glob) {
+      if (!is_stremio_trakt_addon(ad))
+        append_addon_dedup(effAddons, ad, 1);
+    }
+  }
+  /* 4) Legacy Stremio account addons ONLY when explicitly enabled (inheritStremioAddons == "true") */
+  if (inh && raw) {
+    cJSON_ArrayForEach(ad, raw) {
+      if (is_stremio_trakt_addon(ad) || is_core_cinemeta_addon(ad))
         continue;
-      int dup = 0;
-      const cJSON *ex;
-      cJSON_ArrayForEach(ex, effAddons) {
-        if (!strcmp(js_str(ex, "transportUrl", ""), tu)) {
-          dup = 1;
-          break;
-        }
-      }
-      if (!dup)
-        cJSON_AddItemToArray(effAddons, cJSON_Duplicate(ad, 1));
+      append_addon_dedup(effAddons, ad, 0);
     }
   }
   return effAddons;
@@ -456,8 +517,18 @@ cJSON *sb_addons(void) {
   return anime_addons_merge(sb_addons_account());
 }
 /* an addon can be switched off on this TV only (Settings > Addons): a local choice, never synced back to the
-   account. Off, it gives no rows, metadata or streams here */
+   account. Off, it gives no rows, metadata or streams here.
+   CUSTOM_FORK: Cloud Sync addons (_cpCloud) use an isolated URL-hashed key so disabling a legacy Stremio addon
+   with the same manifest.id (e.g. com.stremio.torrentio.addon) NEVER disables a profile's own Torrentio RD! */
 void sb_addon_key(const cJSON *a, char *out, size_t cap) {
+  if (js_bool(a, "_cpCloud", 0)) {
+    const char *tu = js_str(a, "transportUrl", "");
+    unsigned long long h = 14695981039346656037ULL;
+    for (const unsigned char *p = (const unsigned char *)tu; *p; p++)
+      h = (h ^ *p) * 1099511628211ULL;
+    snprintf(out, cap, "cp_%016llx", h);
+    return;
+  }
   const char *id = js_str(js_obj(a, "manifest"), "id", NULL);
   copy_str(out, cap, id && *id ? id : js_str(a, "transportUrl", ""));
 }

@@ -513,5 +513,13 @@
   "Reorder mode: press OK to grab, arrows to move": "Modo reordenar: aperte OK para pegar e setas para mover",
   "Moving item: use arrows to reposition, OK to place": "Movendo título: use as setas para posicionar e OK para soltar",
   "Order saved": "Ordem salva",
-  "Only one item in this row": "Há apenas um título nesta linha"
+  "Only one item in this row": "Há apenas um título nesta linha",
+  "Connect to CinePaulo Cloud": "Conectar ao CinePaulo Cloud",
+  "Enter the 6-digit code from your Web Panel — no Stremio account needed": "Digite o código de 6 dígitos do seu Painel Web — sem conta Stremio",
+  "Enter the 6-digit code from your Web Panel": "Digite o código de 6 dígitos do seu Painel Web",
+  "6-digit code or URL#CODE": "Código de 6 dígitos ou URL#CÓDIGO",
+  "Connect": "Conectar",
+  "Connecting…": "Conectando…",
+  "Pairing failed — check code": "Falha ao parear — verifique o código",
+  "Sign in with Stremio (optional)": "Entrar com conta Stremio (opcional)"
 }

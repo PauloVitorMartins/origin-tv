@@ -416,20 +416,79 @@ static int hst_slot(const char *h) { /* under mu */
    its requests fail at once instead of holding the quick lane's slots. In memory only.
    The hosts after the TMDB ones (Share logs' relay and Trakt) are tried once, so their first failed connection already starts
    the lookup; net_host_blocked() speaks of TMDB's alone. ---- */
-static const char *const FIX_HOSTS[] = { "api.themoviedb.org", "image.tmdb.org", "api.telegra.ph", "api.trakt.tv" };
-#define NTMDB 2 /* FIX_HOSTS[0..NTMDB) are TMDB's */
-#define NFIX ((int)(sizeof FIX_HOSTS / sizeof FIX_HOSTS[0]))
+/* CUSTOM_FORK: Universal DNS-over-HTTPS (Cloudflare 1.1.1.1 -> Google 8.8.8.8) bypass for ISP-blocked hosts!
+   Pre-seeds TMDB, Trakt, Cinemeta & major Stremio addons (including torrentio.strem.fun), AND dynamically registers
+   ANY other addon host that fails DNS resolution or connection so Attempt 1 retries immediately over DoH. */
+static const char *const FIX_SEED[] = {
+  "api.themoviedb.org",        "image.tmdb.org",           "api.telegra.ph",           "api.trakt.tv",
+  "torrentio.strem.fun",       "v3-cinemeta.strem.io",     "mediafusion.elfhosted.com","comet.elfhosted.com",
+  "stremthru.elfhosted.com",   "jackettio.elfhosted.com",  "opensubtitles-v3.strem.io","torrentio.elfhosted.com"
+};
+#define NTMDB 2 /* first 2 slots are TMDB's */
+#define NSEED ((int)(sizeof FIX_SEED / sizeof FIX_SEED[0]))
+#define FIX_MAX 32
 static pthread_mutex_t fxMu = PTHREAD_MUTEX_INITIALIZER;
 static struct {
+  char host[64];
   char ip[48];
   unsigned long long until, downUntil, triedAt;
   int fails, busy, fixed, gen; /* gen: DoH answers had so far */
-} fx[NFIX]; /* under fxMu */
-static int fix_idx(const char *host) {
-  for (int i = 0; i < NFIX; i++)
-    if (!strcasecmp(host, FIX_HOSTS[i]))
+} fx[FIX_MAX]; /* under fxMu */
+static int fxInit;
+static void fix_ensure_init(void) {
+  if (fxInit)
+    return;
+  for (int i = 0; i < NSEED && i < FIX_MAX; i++)
+    snprintf(fx[i].host, sizeof fx[i].host, "%s", FIX_SEED[i]);
+  fxInit = 1;
+}
+static int is_ip_or_local(const char *h) {
+  if (!h || !*h || !strcasecmp(h, "localhost") || !strcmp(h, "127.0.0.1") || !strcmp(h, "::1"))
+    return 1;
+  if (strspn(h, "0123456789.") == strlen(h))
+    return 1;
+  if (strchr(h, ':') != NULL)
+    return 1;
+  return strchr(h, '.') == NULL;
+}
+static int fix_idx_locked(const char *host) {
+  fix_ensure_init();
+  for (int i = 0; i < FIX_MAX; i++)
+    if (fx[i].host[0] && !strcasecmp(fx[i].host, host))
       return i;
   return -1;
+}
+static int fix_idx(const char *host) {
+  if (!host || !*host)
+    return -1;
+  pthread_mutex_lock(&fxMu);
+  int i = fix_idx_locked(host);
+  pthread_mutex_unlock(&fxMu);
+  return i;
+}
+static int fix_find_or_add_locked(const char *host) {
+  int i = fix_idx_locked(host);
+  if (i >= 0)
+    return i;
+  if (is_ip_or_local(host))
+    return -1;
+  int slot = -1;
+  unsigned long long oldest = ~0ULL;
+  for (int j = NSEED; j < FIX_MAX; j++) {
+    if (!fx[j].host[0]) {
+      slot = j;
+      break;
+    }
+    if (!fx[j].busy && fx[j].triedAt < oldest) {
+      oldest = fx[j].triedAt;
+      slot = j;
+    }
+  }
+  if (slot < 0)
+    return -1;
+  memset(&fx[slot], 0, sizeof fx[slot]);
+  snprintf(fx[slot].host, sizeof fx[slot].host, "%s", host);
+  return slot;
 }
 static int fix_idx_url(const char *url) {
   char h[64];
@@ -443,19 +502,20 @@ static int fix_idx_url(const char *url) {
 static int block_hint(const char *ip) {
   return ip && !strncmp(ip, "49.44.", 6); /* Jio */
 }
-/* before a request: a 3 s connect timeout for these hosts, and the DoH answer while it is valid. *res: free after */
+/* before a request: short connect timeout for TMDB (Jio), and the DoH answer while it is valid. *res: free after */
 static void fix_apply(CURL *c, const char *url, struct curl_slist **res, int *gen) {
   int i = fix_idx_url(url);
   if (gen)
     *gen = -1; /* (gen: the DoH answers had when this request was made) */
   if (i < 0)
     return;
-  f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
+  if (i < NTMDB)
+    f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
   char pair[128];
   pair[0] = 0;
   pthread_mutex_lock(&fxMu);
-  if (fx[i].ip[0] && ms_now() < fx[i].until)
-    snprintf(pair, sizeof pair, "%s:443:%s", FIX_HOSTS[i], fx[i].ip);
+  if (fx[i].host[0] && fx[i].ip[0] && ms_now() < fx[i].until)
+    snprintf(pair, sizeof pair, "%s:443:%s", fx[i].host, fx[i].ip);
   if (gen)
     *gen = fx[i].gen;
   pthread_mutex_unlock(&fxMu);
@@ -531,13 +591,25 @@ static int doh_query(const char *name, const char *server, const char *ipA, cons
 }
 static void *doh_main(void *arg) {
   int i = (int)(intptr_t)arg;
+  char host[64] = "";
+  pthread_mutex_lock(&fxMu);
+  if (i >= 0 && i < FIX_MAX)
+    snprintf(host, sizeof host, "%s", fx[i].host);
+  pthread_mutex_unlock(&fxMu);
+  if (!host[0]) {
+    pthread_mutex_lock(&fxMu);
+    if (i >= 0 && i < FIX_MAX)
+      fx[i].busy = 0;
+    pthread_mutex_unlock(&fxMu);
+    return NULL;
+  }
   char ip[48] = "";
   long ttl = 0;
   const char *via = "1.1.1.1";
-  int ok = doh_query(FIX_HOSTS[i], "cloudflare-dns.com", "1.1.1.1", "1.0.0.1", "/dns-query", ip, sizeof ip, &ttl);
+  int ok = doh_query(host, "cloudflare-dns.com", "1.1.1.1", "1.0.0.1", "/dns-query", ip, sizeof ip, &ttl);
   if (!ok) {
     via = "8.8.8.8";
-    ok = doh_query(FIX_HOSTS[i], "dns.google", "8.8.8.8", "8.8.4.4", "/resolve", ip, sizeof ip, &ttl);
+    ok = doh_query(host, "dns.google", "8.8.8.8", "8.8.4.4", "/resolve", ip, sizeof ip, &ttl);
   }
   if (ok && block_hint(ip))
     ok = 0; /* (the same block, even here: nothing to gain) */
@@ -558,46 +630,49 @@ static void *doh_main(void *arg) {
   pthread_mutex_unlock(&fxMu);
   if (ok)
     fprintf(stderr, "[net] %s: this network's DNS answer did not connect; using %s's answer %s for %ld s\n",
-            FIX_HOSTS[i], via, ip, ttl);
+            host, via, ip, ttl);
   else
-    fprintf(stderr, "[net] %s: no other address found over DNS-over-HTTPS\n", FIX_HOSTS[i]);
+    fprintf(stderr, "[net] %s: no other address found over DNS-over-HTTPS\n", host);
   return NULL;
 }
-/* after every request to one of FIX_HOSTS: count connection failures, look up again, give up for a while */
+/* after every request: count connection/DNS failures, auto-register blocked addon hosts, look up via DoH */
 static void fix_result(const char *host, CURLcode rc, long code, const char *ip) {
   char h[64];
   snprintf(h, sizeof h, "%s", host);
   char *colon = strchr(h, ':');
   if (colon)
     *colon = 0;
-  int i = fix_idx(h);
-  if (i < 0)
-    return;
   int conn = rc == CURLE_COULDNT_CONNECT || rc == CURLE_OPERATION_TIMEDOUT || rc == CURLE_SSL_CONNECT_ERROR ||
              rc == CURLE_COULDNT_RESOLVE_HOST || rc == CURLE_GOT_NOTHING || rc == CURLE_RECV_ERROR ||
              rc == CURLE_SEND_ERROR || rc == CURLE_PEER_FAILED_VERIFICATION;
   unsigned long long now = ms_now();
-  int start = 0, gaveUp = 0;
+  int start = 0, gaveUp = 0, i = -1;
   pthread_mutex_lock(&fxMu);
-  if (rc == CURLE_OK && code > 0) {
-    fx[i].fails = 0;
-    fx[i].downUntil = 0;
-  } else if (conn) {
-    fx[i].fails++;
-    int hint = block_hint(ip);
-    if ((fx[i].fails >= (i < NTMDB ? 2 : 1) || hint) && !fx[i].busy &&
-        (!fx[i].triedAt || now - fx[i].triedAt > 60000)) {
-      fx[i].busy = 1;
-      fx[i].triedAt = now;
-      start = 1;
-    } else if (fx[i].fails >= 4 && !fx[i].busy && now >= fx[i].downUntil) {
-      fx[i].downUntil = now + 5 * 60000;
+  i = fix_idx_locked(h);
+  if (i < 0 && conn)
+    i = fix_find_or_add_locked(h);
+  if (i >= 0) {
+    if (rc == CURLE_OK && code > 0) {
       fx[i].fails = 0;
-      gaveUp = 1;
+      fx[i].downUntil = 0;
+    } else if (conn) {
+      fx[i].fails++;
+      int hint = block_hint(ip);
+      int dnsFail = (rc == CURLE_COULDNT_RESOLVE_HOST);
+      if ((dnsFail || fx[i].fails >= (i < NTMDB ? 2 : 1) || hint) && !fx[i].busy &&
+          (!fx[i].triedAt || now - fx[i].triedAt > 60000)) {
+        fx[i].busy = 1;
+        fx[i].triedAt = now;
+        start = 1;
+      } else if (fx[i].fails >= 4 && !fx[i].busy && now >= fx[i].downUntil) {
+        fx[i].downUntil = now + 5 * 60000;
+        fx[i].fails = 0;
+        gaveUp = 1;
+      }
     }
   }
   pthread_mutex_unlock(&fxMu);
-  if (start) {
+  if (start && i >= 0) {
     pthread_t t;
     if (sb_thread_start(&t, doh_main, (void *)(intptr_t)i) == 0)
       pthread_detach(t);
@@ -632,7 +707,7 @@ static int fix_retry_ms(const char *url, int waitMs, int gen0) {
   return 0;
 }
 static int fix_retry(const char *url) {
-  return fix_retry_ms(url, 2000, -1);
+  return fix_retry_ms(url, 4000, -1);
 }
 
 /* Is the link itself down? Every request tells it how it ended; connection failures in a row, with no answer between

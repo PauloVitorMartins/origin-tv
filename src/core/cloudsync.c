@@ -14,6 +14,7 @@
 #include "core/trakt.h" /* CUSTOM_FORK: sync Trakt Reviews Client ID automatically */
 #include "core/traktrows.h"
 #include "screens/board.h"
+#include "screens/login.h" /* CUSTOM_FORK: finish Cloud-only login as soon as initial state pull completes */
 #include "screens/player.h"
 #include "screens/streams.h" /* CUSTOM_FORK: invalidate cached streams when Cloud Sync updates addons/prefs */
 #include <SDL2/SDL.h>
@@ -447,12 +448,30 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
     }
   }
 
+  /* CUSTOM_FORK: Sync Global Shared Addons (applied to all profiles alongside per-profile addons) */
+  const cJSON *globAds = cJSON_GetObjectItemCaseSensitive(root, "globalAddons");
+  if (cJSON_IsArray(globAds)) {
+    char *nextG = cJSON_PrintUnformatted(globAds);
+    const cJSON *curG = store_node("globalAddons");
+    char *prevG = cJSON_IsArray(curG) ? cJSON_PrintUnformatted(curG) : NULL;
+    if (nextG && (!prevG || strcmp(nextG, prevG) != 0)) {
+      store_set_node("globalAddons", cJSON_Duplicate(globAds, 1));
+      sb_addons_invalidate();
+      sb_meta_addons_changed();
+      streams_invalidate_cache();
+    }
+    free(nextG);
+    free(prevG);
+  }
+
   if (!acct_is_nuvio() && sb_signed_in()) {
     apply_remote_profile_state(sp_current(), cJSON_GetObjectItemCaseSensitive(root, "profileStates"), hadPendingLocal);
-    /* CUSTOM_FORK: On a newly paired TV, if Stremio account addons haven't arrived yet (<= 1 addon), fetch them now */
-    const cJSON *rawAds = store_node("addons");
-    if (!cJSON_IsArray(rawAds) || cJSON_GetArraySize(rawAds) <= 1)
-      sb_sync_addons(NULL, NULL);
+    /* Only sync Stremio account addons when a Stremio account is actually linked */
+    if (sb_auth_key()) {
+      const cJSON *rawAds = store_node("addons");
+      if (!cJSON_IsArray(rawAds) || cJSON_GetArraySize(rawAds) <= 1)
+        sb_sync_addons(NULL, NULL);
+    }
   }
 
   /* Always re-baseline lastSerial after remote writes so our own pull never looks like a pending local edit! */
@@ -468,6 +487,8 @@ static void on_pull_done(int status, const unsigned char *body, size_t len, void
   snprintf(CS.status, sizeof CS.status, "Synced (%d profiles)", sp_count());
   if (manual)
     toast("Cloud Sync updated!", 2500, NULL);
+  if (SCR == SCR_LOGIN)
+    login_cloud_synced();
   net_json_free(root);
   if (CS.repull) {
     CS.repull = 0;

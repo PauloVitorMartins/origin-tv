@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "core/hit.h"
+#include "core/cloudsync.h" /* CUSTOM_FORK: Primary 100% CinePaulo Cloud pairing (no Stremio account required!) */
 #include "core/nuvio.h"
 #include "core/prof.h"
 #include "screens/profiles.h"
@@ -30,7 +31,9 @@
 #include "screens/phone.h"
 
 static struct {
-  int zone; /* 0 email, 1 password, 2 button, 3 the service (Stremio | Nuvio) */
+  int zone; /* cloudMode: 0 code, 1 Connect, 2 Stremio legacy | stremio: 0 email, 1 pass, 2 btn, 3 svc */
+  int cloudMode, cloudBusy; /* CUSTOM_FORK: 1 = primary CinePaulo Cloud 6-digit code login */
+  char cloudCode[160];
   int svc, polling, loadingProfiles,
       adding; /* svc: 0 Stremio, 1 Nuvio; adding: the other account waits, Back returns to it */
   int editing; /* OK on a field: typing goes in */
@@ -291,24 +294,68 @@ static void do_email(void) {
   else
     sb_login(L.email, L.pass, on_login, NULL);
 }
+void login_cloud_synced(void) {
+  if (L.done && L.cloudMode && L.left > 0)
+    step();
+}
+static void on_cloud_pair(int ok, const char *msg) {
+  L.cloudBusy = 0;
+  if (!ok) {
+    snprintf(L.err, sizeof L.err, "%s", msg && *msg ? msg : T("Pairing failed — check code"));
+    return;
+  }
+  L.err[0] = 0;
+  L.editing = 0;
+  SDL_StopTextInput();
+  osk_close(&L.osk);
+  L.done = 1;
+  L.doneAt = app_now();
+  timer_start(&L.doneT, 0.6f);
+  L.left = 1; /* waits for cloudsync_pull_now(1) -> login_cloud_synced() */
+}
+static void do_cloud_pair(void) {
+  if (L.cloudBusy)
+    return;
+  size_t n = strlen(L.cloudCode);
+  while (n && (L.cloudCode[n - 1] == ' ' || L.cloudCode[n - 1] == '\r' || L.cloudCode[n - 1] == '\n'))
+    L.cloudCode[--n] = 0;
+  const char *p = L.cloudCode;
+  while (*p == ' ')
+    p++;
+  if (!*p) {
+    snprintf(L.err, sizeof L.err, "%s", T("Enter the 6-digit code from your Web Panel"));
+    return;
+  }
+  L.err[0] = 0;
+  L.cloudBusy = 1;
+  cloudsync_configure(p, on_cloud_pair);
+}
 static void enter(const void *p) {
   if (p && !strncmp((const char *)p, "load:", 5)) {
     memset(&L.nudge, 0, sizeof L.nudge);
     L.done = 0;
     L.restarting = 0;
+    L.cloudMode = 0;
     login_profile_go(atoi((const char *)p + 5));
     return;
   } /* a profile new on this device */
   if (p && !strncmp((const char *)p, "add:", 4)) {
     L.adding = 1;
+    L.cloudMode = 0;
     L.svc = atoi((const char *)p + 4);
     L.done = 0;
     L.restarting = 0;
     L.started = 0;
     L.qrOk = 0;
     L.code[0] = L.link[0] = L.stat[0] = L.err[0] = L.email[0] = L.pass[0] = 0;
+  } else {
+    L.adding = 0;
+    L.cloudMode = !form_touch(); /* CUSTOM_FORK: TV opens directly on 100% CinePaulo Cloud pairing! */
+    L.cloudBusy = 0;
+    L.cloudCode[0] = 0;
   }
   if (acct_is_nuvio() && nv_signed_in()) {
+    L.cloudMode = 0;
     L.svc = 1;
     reveal();
     nv_signed();
@@ -316,9 +363,14 @@ static void enter(const void *p) {
   } /* signed in, no profile chosen yet */
   L.zone = 0;
   L.editing = 0;
+  L.err[0] = 0;
   L.qrFails = 0; /* (a new visit: neither the longer waits nor the reason of the last one) */
   L.stat[0] = 0;
   L.t0 = app_now();
+  if (L.cloudMode) {
+    reveal();
+    return;
+  }
   if (!L.revealed)
     L.revealAt = app_now() + 1.6; /* the halves wait for the QR code (1.6 s at most), then rise in together */
   start_qr();
@@ -355,11 +407,12 @@ void login_tab(int reverse) {
 /* the line being edited and its caret: the caret goes to the end when another field starts (or the text was changed
    under it, as the TV's keyboard does) */
 static char *edit_line(void) {
-  char *f = L.zone ? L.pass : L.email;
+  char *f = L.cloudMode ? L.cloudCode : (L.zone ? L.pass : L.email);
+  int tz = L.cloudMode ? 10 : L.zone;
   if (!L.editing)
     L.teZone = -1;
-  else if (L.teZone != L.zone) {
-    L.teZone = L.zone;
+  else if (L.teZone != tz) {
+    L.teZone = tz;
     L.te.len = -1;
   }
   tedit_sync(&L.te, f);
@@ -369,7 +422,9 @@ static char *edit_line(void) {
 /* a keyboard types into the field the focus is on: no OK needed first (Command or Control+V and a password manager's
    typing need none either) */
 static int field_start(void) {
-  if (L.done || L.loadingProfiles || L.zone > 1 || L.osk.open)
+  if (L.done || L.loadingProfiles || L.osk.open)
+    return 0;
+  if (L.cloudMode ? (L.zone != 0) : (L.zone > 1))
     return 0;
   if (!L.editing) {
     L.editing = 1;
@@ -384,18 +439,110 @@ static int edit(int cmd) {
   if (!field_start())
     return 0;
   char *f = edit_line();
-  return tedit_cmd(&L.te, f, 126, cmd, L.zone == 1);
+  return tedit_cmd(&L.te, f, L.cloudMode ? 156 : 126, cmd, !L.cloudMode && L.zone == 1);
 #else
   (void)cmd;
   return 0;
 #endif
 }
 int login_back_leaves(void) {
-  return !L.done && !L.editing && !L.osk.open && !(L.adding && !L.loadingProfiles);
+  return !L.done && !L.editing && !L.osk.open && !(L.adding && !L.loadingProfiles) &&
+         (L.cloudMode || form_touch());
 }
 static int key(int k) {
   if (L.done || L.asking)
     return 1;
+  if (L.cloudMode) {
+    if (L.cloudBusy)
+      return 1;
+    if (L.editing && nkb_on() && !L.osk.open) {
+      nkb_close();
+      L.editing = 0;
+      if (k == K_OK || k == K_DOWN) {
+        L.zone = 1;
+        if (k == K_OK && L.cloudCode[0])
+          do_cloud_pair();
+        return 1;
+      }
+      if (k == K_BACK || k == K_UP)
+        return 1;
+    }
+    if (L.editing && L.osk.open) {
+      int r = osk_key(&L.osk, k, L.cloudCode, sizeof L.cloudCode);
+      if (r == 2) {
+        osk_close(&L.osk);
+        L.editing = 0;
+        L.zone = 1;
+        if (L.cloudCode[0])
+          do_cloud_pair();
+      } else if (r == 1 && !L.osk.open)
+        L.editing = 0;
+      return 1;
+    }
+    if (L.editing && k == K_BACK) {
+      L.editing = 0;
+      SDL_StopTextInput();
+      return 1;
+    }
+    if (L.editing && k == K_OK) {
+      L.editing = 0;
+      SDL_StopTextInput();
+      L.zone = 1;
+      if (L.cloudCode[0])
+        do_cloud_pair();
+      return 1;
+    }
+    if (k == K_DOWN) {
+      if (L.zone < 2)
+        L.zone++;
+      else
+        nudge_start(&L.nudge, k);
+      return 1;
+    }
+    if (k == K_UP) {
+      if (L.zone > 0)
+        L.zone--;
+      else
+        nudge_start(&L.nudge, k);
+      return 1;
+    }
+    if (k == K_OK) {
+      if (L.zone == 0) {
+        L.editing = 1;
+        if (nkb_on())
+          nkb_open(L.cloudCode, KB_NAME);
+        else if (plat_text_input())
+          SDL_StartTextInput();
+        else
+          osk_open(&L.osk);
+      } else if (L.zone == 1) {
+        do_cloud_pair();
+      } else if (L.zone == 2) {
+        /* Switch to optional legacy Stremio sign-in */
+        L.cloudMode = 0;
+        L.zone = 0;
+        L.err[0] = 0;
+        L.started = 0;
+        L.qrOk = 0;
+        start_qr();
+      }
+      return 1;
+    }
+    if (k == K_BACK)
+      return 0;
+    return 1;
+  }
+  if (!L.editing && !L.osk.open && !L.adding && !form_touch() && k == K_BACK) {
+    /* Back from optional legacy Stremio sign-in returns cleanly to primary CinePaulo Cloud screen */
+    if (L.pollReq) {
+      net_cancel(L.pollReq);
+      L.pollReq = 0;
+    }
+    L.cloudMode = 1;
+    L.zone = 0;
+    L.err[0] = 0;
+    return 1;
+  }
   if (form_touch() && L.editing && k == K_BACK) {
     L.editing = 0;
     SDL_StopTextInput();
@@ -545,11 +692,12 @@ static void text(const char *s) {
   if (!L.editing || L.done)
     return;
   char *f = edit_line();
+  int maxLen = L.cloudMode ? 156 : 126;
   if (s[0] == '\b') {
-    tedit_cmd(&L.te, f, 126, TE_BACKSPACE, 0);
+    tedit_cmd(&L.te, f, maxLen, TE_BACKSPACE, 0);
     return;
   } /* a keyboard's Backspace (or the selection) */
-  tedit_insert(&L.te, f, 126, s);
+  tedit_insert(&L.te, f, maxLen, s);
 }
 /* the password in the system's secure dialog (iOS, tvOS: its dots, its AutoFill, an iPhone typing for an Apple TV) */
 static int ask_password(void) {
@@ -581,20 +729,22 @@ static void tick(float dt) {
   osk_tick(&L.osk, dt);
   if (!L.revealed && app_now() >= L.revealAt)
     reveal();
-  if (L.qrAgain && app_now() >= L.qrAgain && !L.done && !L.loadingProfiles) {
-    L.started = 0;
-    start_qr();
-  }
-  if (L.svc) {
-    if (L.qrOk && !L.done && !L.polling && app_now() >= L.pollAt) {
-      L.polling = 1;
-      nv_qr_poll(on_nv_poll, NULL);
+  if (!L.cloudMode) {
+    if (L.qrAgain && app_now() >= L.qrAgain && !L.done && !L.loadingProfiles) {
+      L.started = 0;
+      start_qr();
     }
-  } else if (L.qrOk && !L.done && !L.pollReq && app_now() >= L.pollAt) {
-    char u[320];
-    snprintf(u, sizeof u, "https://link.stremio.com/api/read?code=%s", L.code);
-    L.pollReq = net_get(u, on_read, NULL);
-    L.pollAt = app_now() + 2.5;
+    if (L.svc) {
+      if (L.qrOk && !L.done && !L.polling && app_now() >= L.pollAt) {
+        L.polling = 1;
+        nv_qr_poll(on_nv_poll, NULL);
+      }
+    } else if (L.qrOk && !L.done && !L.pollReq && app_now() >= L.pollAt) {
+      char u[320];
+      snprintf(u, sizeof u, "https://link.stremio.com/api/read?code=%s", L.code);
+      L.pollReq = net_get(u, on_read, NULL);
+      L.pollAt = app_now() + 2.5;
+    }
   }
   if (L.done) {
     timer_tick(&L.doneT, dt);
@@ -864,9 +1014,118 @@ static float shown_width(const char *shown, const char *line, int at, int secret
   snprintf(t, sizeof t, "%.*s", n, shown);
   return text_width(t, 28, 500, 0);
 }
+static void cloud_act(int z, int b) {
+  (void)b;
+  if (L.done || L.cloudBusy)
+    return;
+  L.zone = z;
+  if (z == 0) {
+    L.editing = 1;
+    if (nkb_on())
+      nkb_open(L.cloudCode, KB_NAME);
+    else if (plat_text_input())
+      SDL_StartTextInput();
+    else
+      osk_open(&L.osk);
+  } else if (z == 1) {
+    do_cloud_pair();
+  } else if (z == 2) {
+    L.cloudMode = 0;
+    L.zone = 0;
+    L.err[0] = 0;
+    L.started = 0;
+    L.qrOk = 0;
+    start_qr();
+  }
+}
+static void draw_cloud_login(void) {
+  float doneK =
+      L.done ? ease_apply(EASE_OUT, timer_x(&L.doneT) * 0.6f / 0.45f > 1 ? 1 : timer_x(&L.doneT) * 0.6f / 0.45f) : 0;
+  float boxA = L.done ? 1 - (timer_x(&L.doneT) * 0.6f / 0.35f > 1 ? 1 : timer_x(&L.doneT) * 0.6f / 0.35f) : 1;
+  if (profiles_is_open())
+    boxA = 0;
+  if (boxA > 0.001f) {
+    gfx_opacity_push(boxA);
+    gfx_scale_push(1 - 0.04f * doneK, 1 - 0.04f * doneK, SB_W / 2, SB_H / 2);
+    splash_wordmark_draw(96, 72, 48, WHITE_A(255));
+
+    float cw = 820.0f, ch = 446.0f;
+    float cx = (SB_W - cw) * 0.5f;
+    float cy = (SB_H - ch) * 0.5f - L.osk.a.v * (osk_height() + 36.0f) * 0.5f;
+    lglass_shell(cx, cy, cw, ch, 30.0f, RGBA(14, 15, 22, 232), 1.0f);
+
+    float y = cy + 44.0f;
+    text_draw(T("Connect to CinePaulo Cloud"), SB_W * 0.5f, y, 36, 700, WHITE_A(252), -0.6f, cw - 72.0f, ALIGN_CENTER);
+    y += text_line_height(36) + 12.0f;
+    text_draw_wrapped(T("Enter the 6-digit code from your Web Panel — no Stremio account needed"), SB_W * 0.5f, y,
+                      cw - 110.0f, 2, 20, 400, WHITE_A(170), 0, ALIGN_CENTER, 28.0f);
+    y += 66.0f;
+
+    /* Zone 0: Code input pill */
+    float fw = cw - 120.0f, fx = cx + 60.0f, fh = 68.0f;
+    int f0 = L.zone == 0;
+    float nx0 = f0 ? nudge_x(&L.nudge) : 0, ny0 = f0 ? nudge_y(&L.nudge) : 0;
+    gfx_rrect(fx + nx0, y + ny0, fw, fh, 16.0f, f0 ? WHITE_A(248) : WHITE_A(18));
+    if (!f0)
+      gfx_ring(fx + nx0, y + ny0, fw, fh, 16.0f, 1.3f, WHITE_A(56));
+    const char *shown = L.cloudCode[0] ? L.cloudCode : T("6-digit code or URL#CODE");
+    uint32_t fg0 = f0 ? (L.cloudCode[0] ? INK : col_alpha(INK, 0.52f)) : (L.cloudCode[0] ? WHITE_A(250) : WHITE_A(135));
+    text_draw(shown, fx + 26.0f + nx0, y + (fh - text_line_height(26)) * 0.5f + ny0, 26, L.cloudCode[0] ? 700 : 400,
+              fg0, L.cloudCode[0] && strlen(L.cloudCode) <= 8 ? 4.0f : 0.0f, fw - 52.0f, ALIGN_LEFT);
+    hit_add(fx, y, fw, fh, zone_focus, cloud_act, 0, 0);
+    hit_text_last();
+    y += fh + 24.0f;
+
+    /* Zone 1: Connect button */
+    int f1 = L.zone == 1;
+    const char *bLbl = L.cloudBusy ? T("Connecting…") : T("Connect");
+    float bw = 300.0f, bh = 58.0f, bx = (SB_W - bw) * 0.5f;
+    float nx1 = f1 ? nudge_x(&L.nudge) : 0, ny1 = f1 ? nudge_y(&L.nudge) : 0;
+    gfx_rrect(bx + nx1, y + ny1, bw, bh, bh * 0.5f, f1 ? WHITE_A(252) : acc_a(0.62f));
+    if (!f1)
+      gfx_ring(bx + nx1, y + ny1, bw, bh, bh * 0.5f, 1.2f, WHITE_A(65));
+    text_draw(bLbl, SB_W * 0.5f + nx1, y + (bh - text_line_height(24)) * 0.5f + ny1, 24, 700,
+              f1 ? INK : WHITE_A(255), 0.2f, bw - 24.0f, ALIGN_CENTER);
+    hit_add(bx, y, bw, bh, zone_focus, cloud_act, 1, 0);
+    y += bh + 18.0f;
+
+    if (L.err[0]) {
+      text_draw(L.err, SB_W * 0.5f, y, 18, 600, RGB(255, 148, 148), 0, cw - 80.0f, ALIGN_CENTER);
+      y += 28.0f;
+    }
+
+    /* Zone 2: Quiet secondary option for optional legacy Stremio sign-in */
+    int f2 = L.zone == 2;
+    const char *sLbl = T("Sign in with Stremio (optional)");
+    float sw = text_width(sLbl, 17, 600, 0) + 46.0f, sh = 42.0f, sx = (SB_W - sw) * 0.5f;
+    float sy = cy + ch - sh - 22.0f;
+    gfx_rrect(sx, sy, sw, sh, sh * 0.5f, f2 ? WHITE_A(245) : WHITE_A(12));
+    if (!f2)
+      gfx_ring(sx, sy, sw, sh, sh * 0.5f, 1.0f, WHITE_A(34));
+    text_draw(sLbl, SB_W * 0.5f, sy + (sh - text_line_height(17)) * 0.5f, 17, 600, f2 ? INK : WHITE_A(175), 0,
+              sw - 20.0f, ALIGN_CENTER);
+    hit_add(sx, sy, sw, sh, zone_focus, cloud_act, 2, 0);
+
+    if (L.osk.a.v > 0.001f) {
+      float kw = 10 * 76 + 9 * 8;
+      osk_draw(&L.osk, (SB_W - kw) * 0.5f, cy + ch + 26.0f, kw);
+    }
+    gfx_scale_pop();
+    gfx_opacity_pop();
+  }
+  if (L.done) {
+    float x = timer_x(&L.doneT) * 0.6f;
+    float da = x < 0.2f ? 0 : (x - 0.2f) / 0.4f > 1 ? 1 : (x - 0.2f) / 0.4f;
+    login_loading_draw(L.doneAt, da);
+  }
+}
 static void draw(void) {
   if (form_touch()) {
     draw_phone();
+    return;
+  }
+  if (L.cloudMode) {
+    draw_cloud_login();
     return;
   }
   int rtl = app_rtl();
