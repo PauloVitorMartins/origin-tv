@@ -505,7 +505,7 @@ static void pe_act_row(int row) {
 
 static int pe_key(int k) {
   if (PE.mode == 3 || PE.mode == 4) {
-    if (k == K_BACK && (!PE.draft[0] || osk_system() || !P.osk.open)) {
+    if (k == K_BACK) {
       osk_close(&P.osk);
       if (osk_system())
         nkb_close();
@@ -1118,8 +1118,7 @@ static void sync_open(void) { /* CUSTOM_FORK */
     osk_system_open(P.addName, KB_TEXT);
     return;
   }
-  osk_open(&P.osk);
-  P.osk.shift = 1;
+  osk_open_caps(&P.osk);
 }
 static void add_open(void) {
   P.syncMode = 0;
@@ -1263,7 +1262,7 @@ static int key(int k) {
   if (P.addMode) {
     if (P.busy)
       return 1;
-    if (k == K_BACK && (!P.addName[0] || osk_system() || !P.osk.open)) { /* (no keys drawn: Escape cancels) */
+    if (k == K_BACK) { /* (Back closes the modal cleanly in 1 click) */
       P.addMode = 0;
       P.syncMode = 0;
       P.err[0] = 0;
@@ -1893,7 +1892,8 @@ static void text_in(const char *u) {
     if (n + m >= cap)
       return;
     memcpy(PE.draft + n, u, m + 1);
-    P.osk.shift = 0;
+    if (P.osk.shift == 1)
+      P.osk.shift = 0;
     PE.err[0] = 0;
     return;
   }
@@ -1921,7 +1921,8 @@ static void text_in(const char *u) {
   if (n + m >= cap)
     return;
   memcpy(P.addName + n, u, m + 1);
-  P.osk.shift = 0;
+  if (P.osk.shift == 1)
+    P.osk.shift = 0;
   P.err[0] = 0;
 }
 static Screen overlay = { NULL, NULL, key, tick, draw, NULL, NULL, text_in };

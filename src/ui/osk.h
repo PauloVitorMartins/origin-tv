@@ -15,8 +15,9 @@ typedef struct {
 } Osk;
 /* (where SB_KEYS_NEED_GAMEPAD is set, a Mac or Windows, it opens only while a gamepad is connected: the keyboard types) */
 void osk_open(Osk *k);
+void osk_open_caps(Osk *k); /* opens with sticky CAPS LOCK active (for pairing / party codes) */
 void osk_close(Osk *k);
-/* keys: 1 handled; typed text appended to buf (cap), Backspace removes, OK on Done returns 2 */
+/* keys: 1 handled, 2 OK on Done (submit), -1 Back (close/cancel); Backspace & Clear edit buf */
 int osk_key(Osk *k, int key, char *buf, size_t cap);
 void osk_tick(Osk *k, float dt);
 float osk_height(void);

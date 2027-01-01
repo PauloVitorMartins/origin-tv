@@ -468,11 +468,6 @@ static int key(int k) {
         return 1;
     }
     if (L.editing && L.osk.open) {
-      if (k == K_BACK && !L.cloudCode[0]) {
-        osk_close(&L.osk);
-        L.editing = 0;
-        return 1;
-      }
       int r = osk_key(&L.osk, k, L.cloudCode, sizeof L.cloudCode);
       if (r == 2) {
         osk_close(&L.osk);
@@ -480,7 +475,7 @@ static int key(int k) {
         L.zone = 1;
         if (L.cloudCode[0])
           do_cloud_pair();
-      } else if (!r && k == K_UP) {
+      } else if (r < 0) {
         osk_close(&L.osk);
         L.editing = 0;
       } else if (r == 1 && !L.osk.open)
@@ -522,7 +517,7 @@ static int key(int k) {
         else if (plat_text_input())
           SDL_StartTextInput();
         else
-          osk_open(&L.osk);
+          osk_open_caps(&L.osk);
       } else if (L.zone == 1) {
         do_cloud_pair();
       } else if (L.zone == 2) {
@@ -574,7 +569,7 @@ static int key(int k) {
       osk_close(&L.osk);
       L.editing = 0;
       L.zone = L.zone == 0 ? 1 : 2;
-    } else if (!r && (k == K_UP)) {
+    } else if (r < 0) {
       osk_close(&L.osk);
       L.editing = 0;
     }
@@ -1034,7 +1029,7 @@ static void cloud_act(int z, int b) {
     else if (plat_text_input())
       SDL_StartTextInput();
     else
-      osk_open(&L.osk);
+      osk_open_caps(&L.osk);
   } else if (z == 1) {
     do_cloud_pair();
   } else if (z == 2) {

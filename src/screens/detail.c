@@ -1859,7 +1859,7 @@ static int trakt_menu_key(int k) {
   if (TK.creating) {
     if (TK.busy)
       return 1;
-    if (k == K_BACK && (!TK.newName[0] || osk_system() || !TK.osk.open)) {
+    if (k == K_BACK) {
       trakt_create_close();
       return 1;
     }

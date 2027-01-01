@@ -616,7 +616,7 @@ static int ui_key(int k) {
     return 1;
   }
   if (U.mode == PU_CODE) {
-    if (k == K_BACK && (!U.codeBuf[0] || osk_system() || !U.osk.open)) {
+    if (k == K_BACK) {
       close_ui();
       return 1;
     }
@@ -1946,8 +1946,7 @@ void party_ui_show_join_code(void) {
   if (osk_system()) {
     osk_system_open(U.codeBuf, KB_NAME);
   } else {
-    osk_open(&U.osk);
-    U.osk.shift = 1;
+    osk_open_caps(&U.osk);
   }
 }
 

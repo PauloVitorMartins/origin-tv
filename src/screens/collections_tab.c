@@ -488,13 +488,14 @@ static void text_in(const char *u) {
   size_t n = strlen(C.draft), m = strlen(u);
   if (n + m + 1 < sizeof C.draft) {
     memcpy(C.draft + n, u, m + 1);
-    C.osk.shift = 0;
+    if (C.osk.shift == 1)
+      C.osk.shift = 0;
   }
 }
 
 static int key(int k) {
   if (C.searchOpen) {
-    if (k == K_BACK && (!C.draft[0] || osk_system() || !C.osk.open)) {
+    if (k == K_BACK) {
       C.searchOpen = 0;
       osk_close(&C.osk);
       if (osk_system())

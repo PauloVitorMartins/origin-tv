@@ -741,7 +741,7 @@ static int tl_key(int k) {
   if (TL.creating) {
     if (TL.busy)
       return 1;
-    if (k == K_BACK && (!TL.newName[0] || osk_system() || !TL.osk.open)) {
+    if (k == K_BACK) {
       tl_create_close();
       return 1;
     }

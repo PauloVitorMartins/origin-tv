@@ -1714,13 +1714,14 @@ static void text_in(const char *u) {
   size_t n = strlen(L.draft), m = strlen(u);
   if (n + m + 1 < sizeof L.draft) {
     memcpy(L.draft + n, u, m + 1);
-    L.osk.shift = 0;
+    if (L.osk.shift == 1)
+      L.osk.shift = 0;
   }
 }
 
 static int key(int k) {
   if (L.modal) {
-    if (k == K_BACK && (!L.draft[0] || osk_system() || !L.osk.open)) {
+    if (k == K_BACK) {
       L.modal = LB_MODAL_NONE;
       osk_close(&L.osk);
       if (osk_system())

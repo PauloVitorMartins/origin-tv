@@ -146,14 +146,27 @@ static int key_str(const Osk *k, int r, int c, char *out, size_t cap) {
     out[0] = 0;
   return 0;
 }
-enum { K4_SHIFT, K4_PAGE, K4_SPACE, K4_BACKSPACE, K4_DONE, K4_N }; /* the last row */
+enum { K4_SHIFT, K4_PAGE, K4_SPACE, K4_BACKSPACE, K4_CLEAR, K4_DONE, K4_N }; /* the last row (exact 10-col = 832px) */
 #define KW 76.0f
 #define KH 62.0f
 #define GAP 8.0f
 static float key_w(int r, int c) {
   if (r < 4)
     return KW;
-  return c == K4_SPACE ? 3 * KW + 2 * GAP : c == K4_DONE ? 2 * KW + GAP : KW * 1.5f + GAP / 2;
+  switch (c) {
+  case K4_SHIFT:
+    return 1.5f * KW + 0.5f * GAP; /* 118 */
+  case K4_PAGE:
+    return 1.25f * KW + 0.25f * GAP; /* 97 */
+  case K4_SPACE:
+    return 2.25f * KW + 1.25f * GAP; /* 181 */
+  case K4_BACKSPACE:
+    return 1.5f * KW + 0.5f * GAP; /* 118 */
+  case K4_CLEAR:
+    return 1.5f * KW + 0.5f * GAP; /* 118 */
+  default: /* K4_DONE */
+    return 2.0f * KW + 1.0f * GAP; /* 160 */
+  }
 }
 static float key_x(int r, int c) {
   if (r < 4)
@@ -192,6 +205,11 @@ void osk_open(Osk *k) {
   tween_to(&k->a, 1, 0.25f, EASE_OUT);
   k->shown = 0;
 }
+void osk_open_caps(Osk *k) {
+  osk_open(k);
+  if (k->open)
+    k->shift = 2; /* sticky CAPS LOCK active immediately */
+}
 void osk_close(Osk *k) {
   k->open = 0;
   tween_to(&k->a, 0, 0.2f, EASE_OUT);
@@ -199,37 +217,37 @@ void osk_close(Osk *k) {
 float osk_height(void) {
   return 5 * (KH + GAP) - GAP;
 }
+static int nearest_col(const Osk *k, int r, float fx) {
+  int n = ncols_of(k, r), best = 0;
+  float bestD = 1e9f;
+  for (int i = 0; i < n; i++) {
+    float cx = key_x(r, i) + key_w(r, i) * 0.5f;
+    float d = cx > fx ? cx - fx : fx - cx;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
 int osk_key(Osk *k, int key, char *buf, size_t cap) {
   if (!k->open)
     return 0;
   int r0 = k->r, c0 = k->c;
   if (key == K_LEFT) {
-    if (k->c > 0)
-      k->c--;
+    int n = ncols_of(k, k->r);
+    k->c = (k->c > 0) ? (k->c - 1) : (n - 1); /* 360° horizontal wrap for effortless TV D-pad typing */
   } else if (key == K_RIGHT) {
-    if (k->c < ncols_of(k, k->r) - 1)
-      k->c++;
+    int n = ncols_of(k, k->r);
+    k->c = (k->c < n - 1) ? (k->c + 1) : 0;
   } else if (key == K_UP) {
-    if (k->r > 0) {
-      int fx = (int)(key_x(k->r, k->c) + key_w(k->r, k->c) / 2);
-      k->r--;
-      k->c = fx / (int)(KW + GAP);
-      if (k->c >= ncols_of(k, k->r))
-        k->c = ncols_of(k, k->r) - 1;
-    } else
-      return 0;
+    float fx = key_x(k->r, k->c) + key_w(k->r, k->c) * 0.5f;
+    k->r = (k->r > 0) ? (k->r - 1) : 4; /* 1 click UP from digits jumps straight to ABC / Backspace / Clear / Done */
+    k->c = nearest_col(k, k->r, fx);
   } else if (key == K_DOWN) {
-    if (k->r < 4) {
-      int fx = (int)(key_x(k->r, k->c) + key_w(k->r, k->c) / 2);
-      k->r++;
-      if (k->r == 4) {
-        k->c = 0;
-        for (int i = 0; i < K4_N; i++)
-          if (fx >= key_x(4, i))
-            k->c = i;
-      } else if (k->c >= ncols_of(k, k->r))
-        k->c = ncols_of(k, k->r) - 1;
-    }
+    float fx = key_x(k->r, k->c) + key_w(k->r, k->c) * 0.5f;
+    k->r = (k->r < 4) ? (k->r + 1) : 0; /* 1 click DOWN from bottom row jumps straight back to digits */
+    k->c = nearest_col(k, k->r, fx);
   } else if (key == K_OK) {
     size_t n = strlen(buf);
     if (k->r < 4) {
@@ -237,12 +255,20 @@ int osk_key(Osk *k, int key, char *buf, size_t cap) {
       int len = key_str(k, k->r, k->c, ch, sizeof ch);
       if (len && n + len < cap)
         memcpy(buf + n, ch, (size_t)len + 1);
-      k->shift = 0;
-    } else if (k->c == K4_SHIFT)
-      k->shift = !k->shift;
-    else if (k->c == K4_PAGE) {
+      /* Sticky Caps Lock: shift == 2 stays uppercase forever until toggled off;
+         only shift == 1 (1st-letter auto-cap on Name fields) drops to lowercase after the first char.
+         On PG_SYMBOLS, 2/2 stays active until toggled back. */
+      if (k->page != PG_SYMBOLS && k->shift == 1)
+        k->shift = 0;
+    } else if (k->c == K4_SHIFT) {
+      if (k->page == PG_SYMBOLS)
+        k->shift = k->shift ? 0 : 2;
+      else
+        k->shift = (k->shift == 2) ? 0 : 2; /* Manual press ALWAYS toggles sticky CAPS LOCK (abc <-> ABC) */
+    } else if (k->c == K4_PAGE) {
       k->page = page_next(k->page);
-      k->shift = 0;
+      if (k->page == PG_SYMBOLS)
+        k->shift = 0;
     } else if (k->c == K4_SPACE) {
       if (n + 1 < cap && n && buf[n - 1] != ' ') {
         buf[n] = ' ';
@@ -255,17 +281,12 @@ int osk_key(Osk *k, int key, char *buf, size_t cap) {
           n--;
         buf[n] = 0;
       }
+    } else if (k->c == K4_CLEAR) {
+      buf[0] = 0;
     } else
       return 2;
   } else if (key == K_BACK) {
-    size_t n = strlen(buf);
-    if (n) {
-      n--;
-      while (n && (buf[n] & 0xc0) == 0x80)
-        n--;
-      buf[n] = 0;
-    } else
-      return 2;
+    return -1; /* Remote Back closes/cancels keyboard cleanly in 1 click without destroying typed text */
   } else
     return 0;
   if (key != K_OK && key != K_BACK && r0 == k->r && c0 == k->c)
@@ -310,28 +331,48 @@ void osk_draw(Osk *k, float x, float y, float w) {
       float nx = f ? nudge_x(&k->nudge) : 0, ny = f ? nudge_y(&k->nudge) : 0;
       if (k->open && a > 0.99f)
         hit_add(kx, ky, kw, KH, key_focus, NULL, r, c);
-      if (!f)
-        gfx_rrect(kx, ky, kw, KH, 14, WHITE_A(r == 4 && c == K4_SHIFT && k->shift ? 46 : 15));
-      uint32_t fg = f ? ACC_FG : WHITE_A(219);
+      if (!f) {
+        if (r == 4 && c == K4_DONE) {
+          gfx_rrect(kx, ky, kw, KH, 14, acc_a(0.36f));
+          gfx_ring(kx, ky, kw, KH, 14, 1.2f, acc_a(0.72f));
+        } else if (r == 4 && c == K4_SHIFT && k->shift == 2) {
+          gfx_rrect(kx, ky, kw, KH, 14, WHITE_A(76));
+          gfx_ring(kx, ky, kw, KH, 14, 1.4f, WHITE_A(185));
+        } else if (r == 4 && c == K4_SHIFT && k->shift == 1) {
+          gfx_rrect(kx, ky, kw, KH, 14, WHITE_A(38));
+          gfx_ring(kx, ky, kw, KH, 14, 1.0f, WHITE_A(110));
+        } else {
+          gfx_rrect(kx, ky, kw, KH, 14, WHITE_A(r == 4 ? 24 : 16));
+          gfx_ring(kx, ky, kw, KH, 14, 0.9f, WHITE_A(r == 4 ? 30 : 20));
+        }
+      }
+      uint32_t fg = f ? ACC_FG : (r == 4 && c == K4_DONE ? WHITE_A(252) : WHITE_A(228));
       if (r < 4) {
         char s[8];
         key_str(k, r, c, s, sizeof s);
         text_draw(s, kx + kw / 2 + nx, ky + (KH - text_line_height(26)) / 2 + ny, 26, 700, fg, 0, 0, ALIGN_CENTER);
-      } else if (c == K4_SHIFT)
-        text_draw(k->page == PG_SYMBOLS ? (k->shift ? "2/2" : "1/2")
-                  : k->shift            ? "ABC"
-                                        : "abc",
-                  kx + kw / 2 + nx, ky + (KH - text_line_height(22)) / 2 + ny, 22, 700, fg, 0.5f, 0, ALIGN_CENTER);
-      else if (c == K4_PAGE)
-        text_draw(page_of(page_next(k->page))->tag, kx + kw / 2 + nx, ky + (KH - text_line_height(22)) / 2 + ny, 22,
+      } else if (c == K4_SHIFT) {
+        const char *sl = k->page == PG_SYMBOLS ? (k->shift ? "2/2" : "1/2")
+                         : k->shift == 2       ? "ABC"
+                         : k->shift == 1       ? "Abc"
+                                               : "abc";
+        text_draw(sl, kx + kw / 2 + nx, ky + (KH - text_line_height(22)) / 2 + ny - (k->shift == 2 ? 3.0f : 0.0f), 22,
+                  700, fg, 0.5f, kw - 12, ALIGN_CENTER);
+        if (k->shift == 2 && k->page != PG_SYMBOLS)
+          gfx_rrect(kx + kw / 2 - 14 + nx, ky + KH - 11 + ny, 28, 3, 1.5f, f ? ACC_FG : WHITE_A(235));
+      } else if (c == K4_PAGE)
+        text_draw(page_of(page_next(k->page))->tag, kx + kw / 2 + nx, ky + (KH - text_line_height(21)) / 2 + ny, 21,
                   700, fg, 0.3f, kw - 12, ALIGN_CENTER);
       else if (c == K4_SPACE)
-        text_draw(T("Space"), kx + kw / 2 + nx, ky + (KH - text_line_height(22)) / 2 + ny, 22, 700, fg, 0.5f, 0,
+        text_draw(T("Space"), kx + kw / 2 + nx, ky + (KH - text_line_height(21)) / 2 + ny, 21, 700, fg, 0.4f, kw - 12,
                   ALIGN_CENTER);
       else if (c == K4_BACKSPACE)
         icon_draw("backspace", kx + kw / 2 - 14 + nx, ky + KH / 2 - 14 + ny, 28, fg);
+      else if (c == K4_CLEAR)
+        text_draw(T("Clear"), kx + kw / 2 + nx, ky + (KH - text_line_height(20)) / 2 + ny, 20, 700, fg, 0.3f, kw - 12,
+                  ALIGN_CENTER);
       else
-        text_draw(T("Done"), kx + kw / 2 + nx, ky + (KH - text_line_height(22)) / 2 + ny, 22, 700, fg, 0.5f, 0,
+        text_draw(T("Done"), kx + kw / 2 + nx, ky + (KH - text_line_height(21)) / 2 + ny, 21, 700, fg, 0.4f, kw - 12,
                   ALIGN_CENTER);
     }
   gfx_offset_pop();
