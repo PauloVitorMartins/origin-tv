@@ -910,7 +910,12 @@ static void draw(void) {
     hit_shield(0, 0, SB_W, SB_H);
     text_draw(T("New collection"), x + w / 2, y, 34, 700, WHITE_A(255), 0, w, ALIGN_CENTER);
     gfx_rrect(x, y + 52, w, 62, 16, WHITE_A(32));
-    text_draw(M.collectionName[0] ? M.collectionName : T("Enter a name"), x + 20, y + 66, 27, 600, WHITE_A(230),
+    char colShow[128];
+    if (M.collectionName[0])
+      snprintf(colShow, sizeof colShow, "%s|", M.collectionName);
+    else
+      snprintf(colShow, sizeof colShow, "%s", T("Enter a name"));
+    text_draw(colShow, x + 20, y + 66, 27, 600, M.collectionName[0] ? WHITE_A(245) : WHITE_A(140),
               0, w - 40, ALIGN_START);
     if (form_touch()) {
       gfx_rrect(x, y + 130, w, 52, 16, acc_a(0.55f));

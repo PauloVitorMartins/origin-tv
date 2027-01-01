@@ -283,7 +283,9 @@ void osk_draw(Osk *k, float x, float y, float w) {
   float a = k->a.v;
   if (a <= 0.001f)
     return;
-  (void)w;
+  float totalW = 10.0f * KW + 9.0f * GAP;
+  if (w > totalW)
+    x += (w - totalW) * 0.5f;
   gfx_opacity_push(a);
   gfx_offset_push(0, 12 * (1 - a));
   float tx = x + key_x(k->r, k->c), ty = y + k->r * (KH + GAP), tw = key_w(k->r, k->c);

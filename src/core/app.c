@@ -721,9 +721,10 @@ void exit_ask(void) {
   return; /* iOS and tvOS: an app is left with the Home gesture or the remote's Menu (the system's), never ended by
              itself: a keyboard's Escape at the top does nothing */
 #elif !SB_MAC_UI && !SB_WINDOWED /* a Mac or a PC never quits on Escape or Back (Command+Q, Alt+F4 do) */
+  int goProfiles = (SCR != SCR_LOGIN && sb_signed_in() && prof_count() > 0 && !profiles_is_open());
   if (NOW - exitAt < 2.5) {
     exitAt = -10;
-    if (sb_signed_in() && prof_count() > 0 && !profiles_is_open()) {
+    if (goProfiles) {
       /* CUSTOM_FORK: Double-Back opens Profile Switcher before exiting */
       profiles_open(PF_EXIT);
       return;
@@ -732,7 +733,7 @@ void exit_ask(void) {
     return;
   }
   exitAt = NOW;
-  toast(prof_count() > 0 ? T("Press again for profiles") : T("Press again to exit"), 2500, "\001back");
+  toast(goProfiles ? T("Press again for profiles") : T("Press again to exit"), 2500, "\001back");
 #endif
 }
 #if SB_REMOTE_PAD && SB_NO_SELF_QUIT
@@ -2069,8 +2070,10 @@ void app_back(void) {
     }
     if (screens[SCR] && screens[SCR]->key && screens[SCR]->key(K_BACK))
       return;
-    if (SCR == SCR_LOGIN)
+    if (SCR == SCR_LOGIN) {
+      exit_ask();
       return;
+    }
     if (nback) {
       Scr prev = backStack[--nback];
       navf.kind = NAV_BACKZ;
@@ -2097,8 +2100,9 @@ void app_back(void) {
     return;
   }
   if (SCR == SCR_LOGIN) {
-    if (screens[SCR] && screens[SCR]->key)
-      screens[SCR]->key(K_BACK);
+    if (screens[SCR] && screens[SCR]->key && screens[SCR]->key(K_BACK))
+      return;
+    exit_ask();
     return;
   }
   if (screens[SCR] && screens[SCR]->key && screens[SCR]->key(K_BACK))

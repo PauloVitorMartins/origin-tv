@@ -374,7 +374,9 @@ int plat_random(void *buf, int n) {
 /* Android TV: whether the system's input method is up for SDL's field (SDLActivity.isScreenKeyboardShown: shown and
    accepting text). Its Back already ends SDL's text input (onNativeKeyboardFocusLost); this covers the rest (another
    window taking the focus, an input method that closes itself on Done). Read on the app's thread, which is SDL's */
+#if SB_NATIVE_KEYBOARD
 int plat_keyboard_shown(void) {
   SDL_Window *w = SDL_GetKeyboardFocus();
   return w ? (SDL_IsScreenKeyboardShown(w) ? 1 : 0) : -1;
 }
+#endif

@@ -237,6 +237,10 @@ public class MainActivity extends SDLActivity {
         final MainActivity a = self; if (a == null) return;
         a.runOnUiThread(() -> SbEdit.setKind(a, kind));
     }
+    public static void uiKeyboardField(final String text, final int kind) {
+        final MainActivity a = self; if (a == null) return;
+        a.runOnUiThread(() -> SbEdit.setField(a, text, kind));
+    }
     /* kind (plat.h HAPTIC_*): 0 a long press, 1 a chip, tab or season tick, 2 a confirmation (CONFIRM is API 30+) */
     public static void uiHaptic(final int kind) {
         final MainActivity a = self; if (a == null || box == null) return;

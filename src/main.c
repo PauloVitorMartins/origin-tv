@@ -1279,10 +1279,6 @@ int main(int argc, char **argv) {
         }
 #endif
         int k = plat_map_key(&e.key);
-#if !SB_WINDOWED
-        if (k == K_BACK && e.key.keysym.sym == SDLK_ESCAPE && e.type == SDL_KEYDOWN && SCR == SCR_LOGIN)
-          app_quit(); /* (a desktop window has its own close button) */
-#endif
         if (k) {
 #if SB_WINDOWS
           /* SDL queues synthetic key releases before its focus-lost event on Windows. */

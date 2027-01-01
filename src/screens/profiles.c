@@ -1426,7 +1426,7 @@ static int key(int k) {
       login_back_to_form();
     } else if (P.mode == PF_EXIT || (P.mode == PF_START && current_locked()) || !traktrows_available()) {
 #if !SB_MAC_UI && !SB_WINDOWED && !SB_NO_SELF_QUIT
-      app_quit(); /* CUSTOM_FORK: after double-back -> Profiles (or when no Trakt is linked), Back exits cleanly */
+      exit_ask(); /* CUSTOM_FORK: consistent double-Back ("Press again to exit") from Profiles before quitting */
 #else
       close_now();
 #endif

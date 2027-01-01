@@ -59,7 +59,7 @@ orb = orb.crop(orb.getchannel('A').getbbox())
 for d, s in (('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)):
     os.makedirs(f'{res}/mipmap-{d}', exist_ok=True)
     sq = obsidian_canvas(s, s)
-    o = max(1, round(s * 0.62))
+    o = max(1, round(s * 0.56))
     k_fit = min(o / orb.width, o / orb.height)
     rw, rh = max(1, round(orb.width * k_fit)), max(1, round(orb.height * k_fit))
     sq.alpha_composite(orb.resize((rw, rh), Image.LANCZOS), ((s - rw) // 2, (s - rh) // 2))
@@ -67,7 +67,7 @@ for d, s in (('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhd
 
     # Circular roundIcon
     rnd = obsidian_canvas(s, s)
-    o_r = max(1, round(s * 0.58))
+    o_r = max(1, round(s * 0.54))
     k_r = min(o_r / orb.width, o_r / orb.height)
     rrw, rrh = max(1, round(orb.width * k_r)), max(1, round(orb.height * k_r))
     rnd.alpha_composite(orb.resize((rrw, rrh), Image.LANCZOS), ((s - rrw) // 2, (s - rrh) // 2))
@@ -76,9 +76,13 @@ for d, s in (('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhd
     rnd.putalpha(mask.resize((s, s), Image.LANCZOS))
     rnd.save(f'{res}/mipmap-{d}/ic_launcher_round.png')
 
-# 2) Android 8+ / Fire OS adaptive icons (56/108 = 51.8% safe zone — strictly inside 66/108 circle, zero clipping!)
+# 2) Android 8+ / Fire OS 7 & 8 adaptive icons:
+#    - Full obsidian zenith radial background PNG (matches legacy square icon 1:1!)
+#    - Foreground CP monogram at 44/108 (61% of the visible 72dp tile viewport -> generous breathing room, zero corner clipping!)
 for d, k in (('mdpi', 1), ('hdpi', 1.5), ('xhdpi', 2), ('xxhdpi', 3), ('xxxhdpi', 4)):
-    s, o = round(108 * k), round(56 * k)
+    s, o = round(108 * k), round(44 * k)
+    bg = obsidian_canvas(s, s)
+    bg.convert('RGB').save(f'{res}/mipmap-{d}/ic_launcher_background.png')
     f = Image.new('RGBA', (s, s))
     k_fit = min(o / orb.width, o / orb.height)
     rw, rh = max(1, round(orb.width * k_fit)), max(1, round(orb.height * k_fit))
@@ -89,26 +93,28 @@ os.makedirs(f'{res}/values', exist_ok=True)
 os.makedirs(f'{res}/mipmap-anydpi-v26', exist_ok=True)
 open(f'{res}/values/ic_launcher_background.xml', 'w').write('<resources><color name="ic_launcher_background">#050507</color></resources>\n')
 adaptive_xml = ('<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
-    '<background android:drawable="@color/ic_launcher_background"/>'
+    '<background android:drawable="@mipmap/ic_launcher_background"/>'
     '<foreground android:drawable="@mipmap/ic_launcher_foreground"/></adaptive-icon>\n')
 open(f'{res}/mipmap-anydpi-v26/ic_launcher.xml', 'w').write(adaptive_xml)
 open(f'{res}/mipmap-anydpi-v26/ic_launcher_round.xml', 'w').write(adaptive_xml)
 
-# 3) Full-density 16:9 Android TV & Fire TV banners (drawable fallback + hdpi + tvdpi + xhdpi + xxhdpi + xxxhdpi 720p!)
+# 3) Exact Android TV / Fire TV Leanback 160dp x 90dp banner across EVERY density bucket
+#    (matching exact dp scaling so Fire TV / Leanback NEVER over-scales or crops the banner!)
 logo = Image.open(os.path.join(root, 'assets/logo.png')).convert('RGBA')
 logo = logo.crop(logo.getchannel('A').getbbox())
 banner_specs = (
-    ('drawable',         320, 180),
+    ('drawable',         160,  90),
+    ('drawable-mdpi',    160,  90),
+    ('drawable-tvdpi',   213, 120),
     ('drawable-hdpi',    240, 135),
-    ('drawable-tvdpi',   320, 180),
     ('drawable-xhdpi',   320, 180),
-    ('drawable-xxhdpi',  640, 360),
-    ('drawable-xxxhdpi', 1280, 720),
+    ('drawable-xxhdpi',  480, 270),
+    ('drawable-xxxhdpi', 640, 360),
 )
 for folder, bw, bh in banner_specs:
     os.makedirs(f'{res}/{folder}', exist_ok=True)
     b = obsidian_canvas(bw, bh)
-    mw, mh = int(bw * 0.72), int(bh * 0.56)
+    mw, mh = int(bw * 0.78), int(bh * 0.52)
     k_fit = min(mw / logo.width, mh / logo.height)
     lw, lh = max(1, int(logo.width * k_fit)), max(1, int(logo.height * k_fit))
     b.alpha_composite(logo.resize((lw, lh), Image.LANCZOS), ((bw - lw) // 2, (bh - lh) // 2))

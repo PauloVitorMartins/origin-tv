@@ -468,6 +468,11 @@ static int key(int k) {
         return 1;
     }
     if (L.editing && L.osk.open) {
+      if (k == K_BACK && !L.cloudCode[0]) {
+        osk_close(&L.osk);
+        L.editing = 0;
+        return 1;
+      }
       int r = osk_key(&L.osk, k, L.cloudCode, sizeof L.cloudCode);
       if (r == 2) {
         osk_close(&L.osk);
@@ -475,6 +480,9 @@ static int key(int k) {
         L.zone = 1;
         if (L.cloudCode[0])
           do_cloud_pair();
+      } else if (!r && k == K_UP) {
+        osk_close(&L.osk);
+        L.editing = 0;
       } else if (r == 1 && !L.osk.open)
         L.editing = 0;
       return 1;
@@ -1068,10 +1076,16 @@ static void draw_cloud_login(void) {
     gfx_rrect(fx + nx0, y + ny0, fw, fh, 16.0f, f0 ? WHITE_A(248) : WHITE_A(18));
     if (!f0)
       gfx_ring(fx + nx0, y + ny0, fw, fh, 16.0f, 1.3f, WHITE_A(56));
-    const char *shown = L.cloudCode[0] ? L.cloudCode : T("6-digit code or URL#CODE");
-    uint32_t fg0 = f0 ? (L.cloudCode[0] ? INK : col_alpha(INK, 0.52f)) : (L.cloudCode[0] ? WHITE_A(250) : WHITE_A(135));
-    text_draw(shown, fx + 26.0f + nx0, y + (fh - text_line_height(26)) * 0.5f + ny0, 26, L.cloudCode[0] ? 700 : 400,
-              fg0, L.cloudCode[0] && strlen(L.cloudCode) <= 8 ? 4.0f : 0.0f, fw - 52.0f, ALIGN_LEFT);
+    char codeDisp[176];
+    if (L.editing)
+      snprintf(codeDisp, sizeof codeDisp, "%s|", L.cloudCode);
+    else
+      snprintf(codeDisp, sizeof codeDisp, "%s", L.cloudCode[0] ? L.cloudCode : T("6-digit code or URL#CODE"));
+    uint32_t fg0 =
+        f0 ? ((L.cloudCode[0] || L.editing) ? INK : col_alpha(INK, 0.52f)) : (L.cloudCode[0] ? WHITE_A(250) : WHITE_A(135));
+    text_draw(codeDisp, fx + 26.0f + nx0, y + (fh - text_line_height(26)) * 0.5f + ny0, 26,
+              (L.cloudCode[0] || L.editing) ? 700 : 400, fg0,
+              L.cloudCode[0] && strlen(L.cloudCode) <= 8 ? 4.0f : 0.0f, fw - 52.0f, ALIGN_LEFT);
     hit_add(fx, y, fw, fh, zone_focus, cloud_act, 0, 0);
     hit_text_last();
     y += fh + 24.0f;

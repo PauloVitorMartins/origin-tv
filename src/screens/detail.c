@@ -2158,7 +2158,7 @@ static void trakt_menu_draw(void) {
   if (TK.creating) {
     gfx_rect(0, 0, SB_W, SB_H, BLACK_A(195));
     hit_shield(0, 0, SB_W, SB_H);
-    float mw = 860.0f;
+    float mw = 900.0f;
     float oskH = osk_system() ? 92.0f : osk_height() + 24.0f;
     float mh = 216.0f + oskH;
     float mx = (SB_W - mw) * 0.5f, my = fmaxf(36.0f, (SB_H - mh) * 0.5f);
@@ -2172,7 +2172,12 @@ static void trakt_menu_draw(void) {
     float fx = mx + 34, fy = my + 82, fw = mw - 68, fh = 64;
     gfx_rrect(fx, fy, fw, fh, 16, WHITE_A(22));
     gfx_ring(fx, fy, fw, fh, 16, 1.5f, WHITE_A(95));
-    text_draw(TK.newName[0] ? TK.newName : T("Enter a list name"), fx + 22, fy + 16, 26, 600,
+    char tkShow[112];
+    if (TK.newName[0])
+      snprintf(tkShow, sizeof tkShow, "%s|", TK.newName);
+    else
+      snprintf(tkShow, sizeof tkShow, "%s", T("Enter a list name"));
+    text_draw(tkShow, fx + 22, fy + 16, 26, 600,
               TK.newName[0] ? WHITE_A(250) : WHITE_A(125), 0, fw - 44, ALIGN_LEFT);
     if (TK.busy) {
       text_draw(T("Creating list\xe2\x80\xa6"), mx + mw * 0.5f, fy + fh + 28, 22, 600, WHITE_A(205), 0, fw, ALIGN_CENTER);

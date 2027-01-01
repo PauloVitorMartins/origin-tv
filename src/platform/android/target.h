@@ -8,7 +8,7 @@
 #define SB_SEARCH_IME 1
 #define SB_SHORTCUTS 1 /* a phone's long press on the app's icon (core/shortcuts.c, plat_shortcuts) */
 #define SB_KEYBOARD_KINDS 1 /* the input method is told each field's kind (plat_keyboard_field, bridge_android.c) */
-#define SB_NATIVE_KEYBOARD 1 /* a TV's input method types the fields, not the drawn keyboard (a phone: form.h) */
+#define SB_NATIVE_KEYBOARD 0 /* CUSTOM_FORK: Fire TV / Android TV system IME covers the screen, hides typed text, and breaks Backspace on API 30+; use the built-in TV OSK on TV while phones/tablets keep native touch IME via form_touch() */
 #if defined(__aarch64__)
 #define SB_PKG_KIND "_android-arm64.apk"
 #elif defined(__arm__)

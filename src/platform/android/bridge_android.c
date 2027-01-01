@@ -160,12 +160,27 @@ void plat_immersive(int on) {
   if (act_ready(env()))
     call_int(mImm, on);
 }
-/* the input method is told the field's kind (its keys, its action key, a password kept out of its suggestions); the
-   text is SDL's to keep, as before */
+/* the input method is told the field's text and kind (its keys, its action key, a password kept out of its suggestions),
+   so Android 11+ / Fire OS 8 IMEs stay in sync and Backspace always erases existing text */
 void plat_keyboard_field(const char *text, int kind) {
-  (void)text;
-  if (act_ready(env()))
-    call_int(mKbd, kind);
+  JNIEnv *e = env();
+  if (!act_ready(e))
+    return;
+  static jmethodID mKbdField;
+  if (!mKbdField)
+    mKbdField = (*e)->GetStaticMethodID(e, act, "uiKeyboardField", "(Ljava/lang/String;I)V");
+  if (mKbdField) {
+    jstring jt = (*e)->NewStringUTF(e, text ? text : "");
+    (*e)->CallStaticVoidMethod(e, act, mKbdField, jt, (jint)kind);
+    if ((*e)->ExceptionCheck(e))
+      (*e)->ExceptionClear(e);
+    if (jt)
+      (*e)->DeleteLocalRef(e, jt);
+    return;
+  }
+  if ((*e)->ExceptionCheck(e))
+    (*e)->ExceptionClear(e);
+  call_int(mKbd, kind);
 }
 void plat_haptic(int kind) {
   if (act_ready(env()))

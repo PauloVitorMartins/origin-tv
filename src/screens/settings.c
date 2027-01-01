@@ -1137,7 +1137,7 @@ static void recs_rows_again(void);
 /* Live TV playlists (core/iptv_lists.c): a row for each (OK removes it), and the rows that add one or fetch them again.
    An address typed here needs a keyboard with a slash: a TV's drawn keys have none, so it comes from the phone there */
 static int iptv_can_type(void) {
-  return osk_system() || plat_text_input();
+  return 1; /* CUSTOM_FORK: built-in TV OSK has '/' and ':' on its ?123 page */
 }
 static void iptv_status(const IptvInfo *in, char *out, size_t cap) {
   const char *st = in->refreshing                 ? T("Updating\xe2\x80\xa6")

@@ -884,6 +884,7 @@ static void ui_tick(float dt) {
     dt = 0.1f;
   U.fxClock += dt;
   tween_tick(&U.openA, dt);
+  osk_tick(&U.osk, dt);
   if (U.mode == PU_CODE && osk_system() && nkb_lost()) {
     if (U.codeBuf[0])
       submit_code();
@@ -1082,7 +1083,7 @@ static void ui_draw(void) {
   if (U.mode == PU_CODE) {
     gfx_rect(0, 0, SB_W, SB_H, BLACK_A((int)(192.0f * a)));
     hit_shield(0, 0, SB_W, SB_H);
-    float mw = 840.0f;
+    float mw = 900.0f;
     float oskH = osk_system() ? 92.0f : osk_height() + 24.0f;
     float mh = 224.0f + oskH;
     float mx = (SB_W - mw) * 0.5f, my = osk_system() ? 110.0f : fmaxf(36.0f, (SB_H - mh) * 0.5f);
@@ -1095,7 +1096,12 @@ static void ui_draw(void) {
     float fx = mx + 34.0f, fy = my + 98.0f, fw = mw - 68.0f, fh = 64.0f;
     gfx_rrect(fx, fy, fw, fh, 16.0f, WHITE_A(20));
     gfx_ring(fx, fy, fw, fh, 16.0f, 1.5f, WHITE_A(95));
-    text_draw(U.codeBuf[0] ? U.codeBuf : T("e.g. CP-4821 or 4821"), fx + 22.0f, fy + 16.0f, 26, 700,
+    char codeShow[40];
+    if (U.codeBuf[0])
+      snprintf(codeShow, sizeof codeShow, "%s|", U.codeBuf);
+    else
+      snprintf(codeShow, sizeof codeShow, "%s", T("e.g. CP-4821 or 4821"));
+    text_draw(codeShow, fx + 22.0f, fy + 16.0f, 26, 700,
               U.codeBuf[0] ? WHITE_A(252) : WHITE_A(115), 1.2f, fw - 44.0f, ALIGN_LEFT);
     if (U.busy) {
       text_draw(T("Joining Watch Party…"), SB_W * 0.5f, fy + fh + 28.0f, 22, 600, WHITE_A(210), 0, fw, ALIGN_CENTER);
