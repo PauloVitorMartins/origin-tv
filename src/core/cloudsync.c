@@ -310,7 +310,7 @@ static void apply_remote_profile_state(int curId, const cJSON *states, int onlyH
   }
   const char *syncKeys[] = { "lib",           "cwDismissed",        "homeRows",        "catalogueRows",
                              "recsDismissed", "recsDismissedTT",    "trackMem",        "recentSearches",
-                             "profileAddons", "savedCollections",   "subsShownLanguages", "streamOnlyLangs" };
+                             "profileAddons", "savedCollections",   "traktListOrders", "subsShownLanguages", "streamOnlyLangs" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     /* CUSTOM_FORK: When Trakt is connected, Trakt is the Master for history & Continue Watching (skip lib/cwDismissed) */
     if (usesTrakt && (i == 0 || i == 1))
@@ -536,7 +536,7 @@ static void push_profile(int profileId, int force) {
   int usesTrakt = grant_is_trakt(wh);
   const char *syncKeys[] = { "lib",           "cwDismissed",        "homeRows",        "catalogueRows",
                              "recsDismissed", "recsDismissedTT",    "trackMem",        "recentSearches",
-                             "profileAddons", "savedCollections",   "subsShownLanguages", "streamOnlyLangs" };
+                             "profileAddons", "savedCollections",   "traktListOrders", "subsShownLanguages", "streamOnlyLangs" };
   for (int i = 0; i < (int)(sizeof syncKeys / sizeof *syncKeys); i++) {
     /* CUSTOM_FORK: Trakt-connected profiles do NOT upload lib/cwDismissed to Cloudflare D1 (Trakt is Master!) */
     if (usesTrakt && (i == 0 || i == 1))

@@ -64,9 +64,11 @@ static struct {
   RecRow rows[RT_MAX_ROWS];
   int nRows;
   int rowIdx;
-  int zone;   /* 0 = top action pills (Watch Party code / Edit), 1 = carousels */
-  int actIdx; /* 0 = Join Watch Party code, 1 = Edit mode toggle */
+  int zone;   /* 0 = top action pills (Watch Party code / Reorder / Edit), 1 = carousels */
+  int actIdx; /* 0 = Join Watch Party code, 1 = Reorder mode toggle, 2 = Edit mode toggle */
   int editMode;
+  int reorderMode;
+  int grabbed;
   int sheetOpen;
   int sheetIdx; /* 0 = Remove, 1 = Open details, 2 = Cancel */
   int loading;
@@ -158,6 +160,8 @@ static void rebuild_rows(void) {
   if (R.nRows == 0) {
     R.zone = 0;
     R.editMode = 0;
+    R.reorderMode = 0;
+    R.grabbed = 0;
     R.sheetOpen = 0;
   }
 }
@@ -344,12 +348,39 @@ static void leave(void) {
   }
 }
 
+static void commit_recs_order(void) {
+  if (R.nItems <= 1)
+    return;
+  const char *ids[RT_MAX_ITEMS];
+  for (int i = 0; i < R.nItems; i++)
+    ids[i] = R.items[i].id;
+  partyapp_reorder_recs(ids, R.nItems);
+  app_refresh_boards();
+}
+
+static void toggle_reorder_mode(void) {
+  if (R.nRows <= 0) {
+    R.reorderMode = 0;
+    R.grabbed = 0;
+    return;
+  }
+  R.reorderMode = !R.reorderMode;
+  R.grabbed = 0;
+  R.editMode = 0;
+  R.sheetOpen = 0;
+  sound_play(SND_TOGGLE);
+  if (R.reorderMode)
+    R.zone = 1;
+}
+
 static void toggle_edit_mode(void) {
   if (R.nRows <= 0) {
     R.editMode = 0;
     return;
   }
   R.editMode = !R.editMode;
+  R.reorderMode = 0;
+  R.grabbed = 0;
   R.sheetOpen = 0;
   sound_play(SND_TOGGLE);
   if (R.editMode)
@@ -395,7 +426,7 @@ static int key(int k) {
     return 1;
   }
   if (R.zone == 0) {
-    int nAct = R.nRows > 0 ? 2 : 1;
+    int nAct = R.nRows > 0 ? 3 : 1;
     if (k == K_LEFT && R.actIdx > 0) {
       R.actIdx--;
       sound_focus();
@@ -418,12 +449,16 @@ static int key(int k) {
     if (k == K_OK) {
       if (R.actIdx == 0)
         party_ui_show_join_code();
+      else if (R.actIdx == 1)
+        toggle_reorder_mode();
       else
         toggle_edit_mode();
       return 1;
     }
-    if (k == K_BACK && R.editMode) {
+    if (k == K_BACK && (R.editMode || R.reorderMode)) {
       R.editMode = 0;
+      R.reorderMode = 0;
+      R.grabbed = 0;
       sound_focus();
       return 1;
     }
@@ -436,6 +471,38 @@ static int key(int k) {
     return 1;
   }
   RecRow *rw = &R.rows[R.rowIdx];
+  if (R.reorderMode && R.grabbed) {
+    if (k == K_LEFT && rw->col > 0) {
+      int a = rw->indices[rw->col];
+      int b = rw->indices[rw->col - 1];
+      RecCard tmp = R.items[a];
+      R.items[a] = R.items[b];
+      R.items[b] = tmp;
+      rw->col--;
+      ensure_scroll(0);
+      sound_focus();
+      return 1;
+    }
+    if (k == K_RIGHT && rw->col + 1 < rw->count) {
+      int a = rw->indices[rw->col];
+      int b = rw->indices[rw->col + 1];
+      RecCard tmp = R.items[a];
+      R.items[a] = R.items[b];
+      R.items[b] = tmp;
+      rw->col++;
+      ensure_scroll(0);
+      sound_focus();
+      return 1;
+    }
+    if (k == K_OK || k == K_BACK) {
+      R.grabbed = 0;
+      commit_recs_order();
+      sound_play(SND_TOGGLE);
+      toast(T("Order saved"), 1800, NULL);
+      return 1;
+    }
+    return 1;
+  }
   if (k == K_LEFT && rw->col > 0) {
     rw->col--;
     ensure_scroll(0);
@@ -454,7 +521,7 @@ static int key(int k) {
       ensure_scroll(0);
     } else {
       R.zone = 0;
-      R.actIdx = R.editMode ? 1 : 0;
+      R.actIdx = R.reorderMode ? 1 : (R.editMode ? 2 : 0);
     }
     sound_focus();
     return 1;
@@ -466,7 +533,14 @@ static int key(int k) {
     return 1;
   }
   if (k == K_OK) {
-    if (R.editMode && focused_card()) {
+    if (R.reorderMode && focused_card()) {
+      if (rw->count > 1) {
+        R.grabbed = 1;
+        sound_play(SND_TOGGLE);
+      } else {
+        toast(T("Only one item in this row"), 2000, NULL);
+      }
+    } else if (R.editMode && focused_card()) {
       R.sheetOpen = 1;
       R.sheetIdx = 0;
       sound_focus();
@@ -476,7 +550,11 @@ static int key(int k) {
     return 1;
   }
   if (k == K_BACK) {
-    if (R.editMode) {
+    if (R.reorderMode) {
+      R.reorderMode = 0;
+      R.grabbed = 0;
+      sound_focus();
+    } else if (R.editMode) {
       R.editMode = 0;
       sound_focus();
     } else {
@@ -504,16 +582,35 @@ static void h_act_go(int i, int b) {
   R.actIdx = i;
   if (i == 0)
     party_ui_show_join_code();
+  else if (i == 1)
+    toggle_reorder_mode();
   else
     toggle_edit_mode();
 }
-static void h_card_foc(int r, int c) { topnav_leave(); R.zone = 1; R.rowIdx = r; R.rows[r].col = c; ensure_scroll(0); }
+static void h_card_foc(int r, int c) {
+  if (R.reorderMode && R.grabbed)
+    return;
+  topnav_leave();
+  R.zone = 1;
+  R.rowIdx = r;
+  R.rows[r].col = c;
+  ensure_scroll(0);
+}
 static void h_card_act(int r, int c) {
   topnav_leave();
   R.zone = 1;
   R.rowIdx = r;
   R.rows[r].col = c;
-  if (R.editMode && focused_card()) {
+  if (R.reorderMode && focused_card()) {
+    if (R.grabbed) {
+      R.grabbed = 0;
+      commit_recs_order();
+      toast(T("Order saved"), 1800, NULL);
+    } else if (R.rows[r].count > 1) {
+      R.grabbed = 1;
+    }
+    sound_play(SND_TOGGLE);
+  } else if (R.editMode && focused_card()) {
     R.sheetOpen = 1;
     R.sheetIdx = 0;
     sound_focus();
@@ -575,42 +672,59 @@ static void draw(void) {
     snprintf(meta, sizeof meta, "%s   \xc2\xb7   %s", fc->year[0] ? fc->year : "-",
              T(!strcmp(fc->type, "series") ? "Series" : "Movie"));
     text_draw(meta, padX, 212.0f, 20, 500, WHITE_A(190), 0, 800.0f, ALIGN_LEFT);
-    text_draw(R.editMode ? T("Edit mode: select a title and press OK to remove")
-                         : T("OK opens details  \xc2\xb7  Hold OK opens menu"),
-              padX, 244.0f, 14, 600, R.editMode ? RGB(251, 113, 133) : WHITE_A(120), 0.2f, 800.0f, ALIGN_LEFT);
+    const char *hint = R.reorderMode
+                           ? (R.grabbed ? T("Moving item: use arrows to reposition, OK to place")
+                                        : T("Reorder mode: press OK to grab, arrows to move"))
+                           : (R.editMode ? T("Edit mode: select a title and press OK to remove")
+                                         : T("OK opens details  \xc2\xb7  Hold OK opens menu"));
+    uint32_t hCol = R.reorderMode ? RGB(142, 204, 255) : (R.editMode ? RGB(251, 113, 133) : WHITE_A(120));
+    text_draw(hint, padX, 244.0f, 14, 600, hCol, 0.2f, 900.0f, ALIGN_LEFT);
   } else {
     text_draw(T("Recommended for you"), padX, 138.0f, 44, 700, WHITE_A(252), -1.0f, 900.0f, ALIGN_LEFT);
     text_draw(T("Titles recommended by family profiles appear here"), padX, 204.0f, 20, 400, WHITE_A(155), 0, 900.0f,
               ALIGN_LEFT);
   }
 
-  /* Compact Liquid Glass action pills on top-right: Join Watch Party (CP-XXXX) + Edit mode (like History!) */
+  /* Compact Liquid Glass action pills on top-right: Watch Party code + Reorder + Edit mode */
   float ay = 132.0f, ah = 46.0f;
   const char *p0 = T("Watch Party code");
-  const char *p1 = R.editMode ? T("Done editing") : T("Edit recommendations");
-  float w0 = text_width(p0, 17, 700, 0) + 42.0f;
+  const char *p1 = R.reorderMode ? T("Done reordering") : T("Reorder");
+  const char *p2 = R.editMode ? T("Done editing") : T("Edit recommendations");
+  float w0 = text_width(p0, 17, 700, 0) + 40.0f;
   float w1 = R.nRows > 0 ? text_width(p1, 17, 700, 0) + 38.0f : 0.0f;
-  float x1 = SB_W - padX - w1;
-  float x0 = R.nRows > 0 ? (x1 - 14.0f - w0) : (SB_W - padX - w0);
+  float w2 = R.nRows > 0 ? text_width(p2, 17, 700, 0) + 38.0f : 0.0f;
+  float x2 = SB_W - padX - w2;
+  float x1 = x2 - 12.0f - w1;
+  float x0 = R.nRows > 0 ? (x1 - 12.0f - w0) : (SB_W - padX - w0);
 
   int f0 = !topNav.active && !R.sheetOpen && R.zone == 0 && R.actIdx == 0;
   gfx_rrect(x0, ay, w0, ah, ah * 0.5f, f0 ? WHITE_A(248) : RGBA(20, 22, 32, 195));
   if (!f0)
     gfx_ring(x0, ay, w0, ah, ah * 0.5f, 1.0f, WHITE_A(48));
   text_draw(p0, x0 + w0 * 0.5f, ay + (ah - text_line_height(17)) * 0.5f, 17, 700, f0 ? RGB(10, 11, 16) : WHITE_A(238),
-            0, w0 - 16.0f, ALIGN_CENTER);
+            0, w0 - 14.0f, ALIGN_CENTER);
   hit_add(x0, ay, w0, ah, h_act_foc, h_act_go, 0, 0);
 
   if (R.nRows > 0) {
     int f1 = !topNav.active && !R.sheetOpen && R.zone == 0 && R.actIdx == 1;
-    uint32_t bg1 = f1 ? (R.editMode ? RGB(236, 72, 86) : WHITE_A(248))
-                      : R.editMode ? RGBA(224, 62, 74, 190) : RGBA(20, 22, 32, 195);
+    uint32_t bg1 = f1 ? (R.reorderMode ? acc_a(0.95f) : WHITE_A(248))
+                      : R.reorderMode ? acc_a(0.45f) : RGBA(20, 22, 32, 195);
     gfx_rrect(x1, ay, w1, ah, ah * 0.5f, bg1);
     if (!f1)
-      gfx_ring(x1, ay, w1, ah, ah * 0.5f, 1.0f, R.editMode ? RGBA(255, 168, 176, 120) : WHITE_A(40));
+      gfx_ring(x1, ay, w1, ah, ah * 0.5f, 1.0f, R.reorderMode ? acc_a(0.85f) : WHITE_A(40));
     text_draw(p1, x1 + w1 * 0.5f, ay + (ah - text_line_height(17)) * 0.5f, 17, 700,
-              (f1 && !R.editMode) ? RGB(10, 11, 16) : WHITE_A(248), 0, w1 - 14.0f, ALIGN_CENTER);
+              (f1 && !R.reorderMode) ? RGB(10, 11, 16) : WHITE_A(248), 0, w1 - 14.0f, ALIGN_CENTER);
     hit_add(x1, ay, w1, ah, h_act_foc, h_act_go, 1, 0);
+
+    int f2 = !topNav.active && !R.sheetOpen && R.zone == 0 && R.actIdx == 2;
+    uint32_t bg2 = f2 ? (R.editMode ? RGB(236, 72, 86) : WHITE_A(248))
+                      : R.editMode ? RGBA(224, 62, 74, 190) : RGBA(20, 22, 32, 195);
+    gfx_rrect(x2, ay, w2, ah, ah * 0.5f, bg2);
+    if (!f2)
+      gfx_ring(x2, ay, w2, ah, ah * 0.5f, 1.0f, R.editMode ? RGBA(255, 168, 176, 120) : WHITE_A(40));
+    text_draw(p2, x2 + w2 * 0.5f, ay + (ah - text_line_height(17)) * 0.5f, 17, 700,
+              (f2 && !R.editMode) ? RGB(10, 11, 16) : WHITE_A(248), 0, w2 - 14.0f, ALIGN_CENTER);
+    hit_add(x2, ay, w2, ah, h_act_foc, h_act_go, 2, 0);
   }
 
   /* 3) Carousels per Sender */
@@ -660,8 +774,9 @@ static void draw(void) {
         if (x + cw < -40.0f || x > SB_W + 40.0f)
           continue;
         const RecCard *it = &R.items[rw->indices[c]];
+        int isGrabbed = foc && R.reorderMode && R.grabbed;
         unsigned long long lk = lift_key(rw, c);
-        float lifted = lift_begin_z(lk, foc, 0.0f, x, cy, cw, ch, 16.0f, 0.065f);
+        float lifted = lift_begin_z(lk, foc, 0.0f, x, cy, cw, ch, 16.0f, isGrabbed ? 0.11f : 0.065f);
         GLuint tex = it->poster[0] ? img_get_shaped(it->poster, (int)cw, (int)ch, 16.0f, 1) : 0;
         if (tex) {
           gfx_image(tex, x, cy, cw, ch, 0, WHITE_A(255), 0, 0, 1, 1);
@@ -701,15 +816,39 @@ static void draw(void) {
           gfx_rrect(x + cw - 36.0f, cy + ch - 36.0f, 26.0f, 26.0f, 13.0f,
                     foc ? RGB(236, 72, 86) : RGBA(224, 62, 74, 210));
           icon_draw("minus", x + cw - 31.0f, cy + ch - 31.0f, 16.0f, WHITE_A(255));
+        } else if (R.reorderMode) {
+          /* Reorder visual affordance: floating directional arrows when grabbed, crisp badge otherwise */
+          if (isGrabbed) {
+            if (c > 0) {
+              gfx_rrect(x + 8.0f, cy + ch * 0.5f - 18.0f, 32.0f, 36.0f, 16.0f, RGBA(10, 12, 18, 225));
+              gfx_ring(x + 8.0f, cy + ch * 0.5f - 18.0f, 32.0f, 36.0f, 16.0f, 1.4f, WHITE_A(210));
+              text_draw("\xe2\x97\x80", x + 24.0f, cy + ch * 0.5f - text_line_height(16) * 0.5f, 16, 700, WHITE_A(255), 0,
+                        30.0f, ALIGN_CENTER);
+            }
+            if (c + 1 < rw->count) {
+              gfx_rrect(x + cw - 40.0f, cy + ch * 0.5f - 18.0f, 32.0f, 36.0f, 16.0f, RGBA(10, 12, 18, 225));
+              gfx_ring(x + cw - 40.0f, cy + ch * 0.5f - 18.0f, 32.0f, 36.0f, 16.0f, 1.4f, WHITE_A(210));
+              text_draw("\xe2\x96\xb6", x + cw - 24.0f, cy + ch * 0.5f - text_line_height(16) * 0.5f, 16, 700, WHITE_A(255),
+                        0, 30.0f, ALIGN_CENTER);
+            }
+          } else {
+            gfx_rrect(x + cw - 40.0f, cy + ch - 36.0f, 30.0f, 26.0f, 13.0f, RGBA(10, 12, 18, 205));
+            text_draw("\xe2\x86\x94", x + cw - 25.0f, cy + ch - 36.0f + (26.0f - text_line_height(15)) * 0.5f, 15, 700,
+                      foc ? RGB(142, 204, 255) : WHITE_A(200), 0, 26.0f, ALIGN_CENTER);
+          }
         }
         if (lifted > 0.04f) {
           lglass_rim(x, cy, cw, ch, 16.0f, 0.06f * lifted, 0.42f * lifted, 1);
-          gfx_ring(x, cy, cw, ch, 16.0f, 2.2f,
-                   R.editMode ? RGBA(251, 113, 133, (int)(242.0f * lifted)) : WHITE_A((int)(228.0f * lifted)));
+          gfx_ring(x, cy, cw, ch, 16.0f, isGrabbed ? 3.2f : 2.2f,
+                   isGrabbed ? RGB(142, 204, 255)
+                             : (R.editMode ? RGBA(251, 113, 133, (int)(242.0f * lifted))
+                                           : (R.reorderMode ? RGBA(142, 204, 255, (int)(232.0f * lifted))
+                                                            : WHITE_A((int)(228.0f * lifted)))));
         } else {
-          gfx_ring(x, cy, cw, ch, 16.0f, 1.0f, R.editMode ? RGBA(251, 113, 133, 68) : WHITE_A(20));
+          gfx_ring(x, cy, cw, ch, 16.0f, 1.0f,
+                   R.editMode ? RGBA(251, 113, 133, 68) : (R.reorderMode ? RGBA(142, 204, 255, 72) : WHITE_A(20)));
         }
-        float hp = foc && !R.editMode && !R.sheetOpen ? app_hold_progress() : 0.0f;
+        float hp = foc && !R.editMode && !R.reorderMode && !R.sheetOpen ? app_hold_progress() : 0.0f;
         if (hp > 0.0f)
           hold_trace_draw(x, cy, cw, ch, 16.0f, ease_apply(EASE_IN_OUT, hp));
         lift_end(lk, x, cy, cw, ch, 16.0f);
@@ -753,7 +892,7 @@ static void draw(void) {
 
 static const Item *focused(void) {
   static Item it;
-  if (topNav.active || R.zone != 1 || R.editMode || R.sheetOpen)
+  if (topNav.active || R.zone != 1 || R.editMode || R.reorderMode || R.sheetOpen)
     return NULL;
   const RecCard *fc = focused_card();
   if (!fc || !fc->imdb[0])

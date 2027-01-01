@@ -31,7 +31,9 @@
     <application
         android:label="CinePaulo"
         android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:banner="@drawable/banner"
+        android:logo="@drawable/banner"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="true"
         android:hardwareAccelerated="true"
@@ -44,6 +46,8 @@
             android:foregroundServiceType="dataSync" />
         <activity
             android:name=".MainActivity"
+            android:banner="@drawable/banner"
+            android:logo="@drawable/banner"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="unspecified"

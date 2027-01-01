@@ -400,6 +400,7 @@ static struct {
   int idx;      /* focused poster index */
   ItemList items;
   int loading, loaded, dirty;
+  int reorderMode, grabbed; /* CUSTOM_FORK: interactive poster reorder per Trakt list */
   unsigned gen, seenListVer;
   Tween gridY, railOff;
   Nudge nudge;
@@ -411,6 +412,60 @@ static struct {
 
 void lib_trakt_dirty(void) {
   TL.dirty = 1;
+}
+
+void lib_tl_remove_imdb(const char *imdb) {
+  if (!imdb || !*imdb || TL.items.n <= 0)
+    return;
+  int removed = 0;
+  char remType[16] = "movie";
+  int out = 0;
+  for (int i = 0; i < TL.items.n; i++) {
+    if (!strcmp(TL.items.items[i].id, imdb)) {
+      snprintf(remType, sizeof remType, "%s", TL.items.items[i].type[0] ? TL.items.items[i].type : "movie");
+      removed = 1;
+      continue;
+    }
+    if (out != i)
+      TL.items.items[out] = TL.items.items[i];
+    out++;
+  }
+  if (!removed)
+    return;
+  /* If currently viewing a custom Trakt list whose membership cache wasn't warm yet, also remove from it */
+  if (TL.tab >= 0 && TL.tab < TL.ntabs && TL.tabs[TL.tab].slug[0])
+    traktrows_list_remove(TL.tabs[TL.tab].slug, remType, imdb, NULL, NULL);
+  TL.items.n = out;
+  if (TL.idx >= TL.items.n)
+    TL.idx = TL.items.n > 0 ? TL.items.n - 1 : 0;
+  if (TL.items.n <= 1) {
+    TL.reorderMode = 0;
+    TL.grabbed = 0;
+  }
+  if (TL.items.n == 0) {
+    TL.zone = 0;
+    TL.ri = TL.tab;
+  }
+}
+
+static void tl_move_item(int from, int to) {
+  if (from == to || from < 0 || to < 0 || from >= TL.items.n || to >= TL.items.n)
+    return;
+  Item moved = TL.items.items[from];
+  if (from < to)
+    memmove(&TL.items.items[from], &TL.items.items[from + 1], (size_t)(to - from) * sizeof moved);
+  else
+    memmove(&TL.items.items[to + 1], &TL.items.items[to], (size_t)(from - to) * sizeof moved);
+  TL.items.items[to] = moved;
+}
+
+static void tl_save_order(void) {
+  if (TL.tab < 0 || TL.tab >= TL.ntabs || TL.items.n <= 1)
+    return;
+  const char *url = TL.tabs[TL.tab].url;
+  const char *key = !strncmp(url, "trakt:", 6) ? url + 6 : url;
+  traktrows_save_list_order(key, &TL.items);
+  board_invalidate_all();
 }
 
 static int tl_mode(void) {
@@ -497,6 +552,8 @@ static void tl_load_active(void) {
   TL.gen++;
   TL.loading = 1;
   TL.dirty = 0;
+  TL.reorderMode = 0;
+  TL.grabbed = 0;
   TL.idx = 0;
   tween_set(&TL.gridY, 0);
   itemlist_clear(&TL.items);
@@ -592,18 +649,30 @@ static void tl_pill_act(int i, int b) {
   TL.zone = 0;
   TL.ri = i;
   if (i == TL.ntabs) {
+    TL.reorderMode = 0;
+    TL.grabbed = 0;
     tl_create_open();
+    return;
+  }
+  if (i == TL.ntabs + 1 && TL.items.n > 1) {
+    TL.reorderMode = !TL.reorderMode;
+    TL.grabbed = 0;
+    sound_play(SND_TOGGLE);
+    if (TL.reorderMode)
+      TL.zone = 1;
     return;
   }
   if (i >= 0 && i < TL.ntabs && i != TL.tab) {
     TL.tab = i;
+    TL.reorderMode = 0;
+    TL.grabbed = 0;
     sound_play(SND_FILTER);
     tl_load_active();
   }
 }
 static void tl_card_foc(int i, int b) {
   (void)b;
-  if (TL.creating)
+  if (TL.creating || (TL.reorderMode && TL.grabbed))
     return;
   topnav_leave();
   TL.zone = 1;
@@ -615,6 +684,17 @@ static void tl_card_act(int i, int b) {
     return;
   TL.zone = 1;
   TL.idx = i;
+  if (TL.reorderMode) {
+    if (TL.grabbed) {
+      TL.grabbed = 0;
+      tl_save_order();
+      toast(T("Order saved"), 1800, NULL);
+    } else if (TL.items.n > 1) {
+      TL.grabbed = 1;
+    }
+    sound_play(SND_TOGGLE);
+    return;
+  }
   app_open_item(&TL.items.items[i]);
 }
 static void tl_create_done_hit(int a, int b) {
@@ -663,7 +743,10 @@ static int tl_key(int k) {
     return 1;
   }
 
-  int totalPills = TL.ntabs + 1; /* tabs + "+ New list" */
+  int canReorder = TL.items.n > 1;
+  int totalPills = TL.ntabs + (canReorder ? 2 : 1); /* tabs + "+ New list" + optional "Reorder" */
+  if (TL.ri >= totalPills)
+    TL.ri = totalPills - 1;
   if (TL.zone == 0) {
     int r0 = TL.ri;
     if (k == K_RIGHT) {
@@ -688,10 +771,20 @@ static int tl_key(int k) {
       return 1;
     } else if (k == K_OK) {
       if (TL.ri == TL.ntabs) {
+        TL.reorderMode = 0;
+        TL.grabbed = 0;
         sound_play(SND_TOGGLE);
         tl_create_open();
+      } else if (canReorder && TL.ri == TL.ntabs + 1) {
+        TL.reorderMode = !TL.reorderMode;
+        TL.grabbed = 0;
+        sound_play(SND_TOGGLE);
+        if (TL.reorderMode)
+          TL.zone = 1;
       } else if (TL.ri != TL.tab) {
         TL.tab = TL.ri;
+        TL.reorderMode = 0;
+        TL.grabbed = 0;
         sound_play(SND_FILTER);
         tl_load_active();
       } else if (TL.items.n > 0) {
@@ -699,20 +792,72 @@ static int tl_key(int k) {
         sound_focus();
       }
       return 1;
-    } else if (k == K_BACK)
+    } else if (k == K_BACK) {
+      if (TL.reorderMode) {
+        TL.reorderMode = 0;
+        TL.grabbed = 0;
+        sound_focus();
+        return 1;
+      }
       return 0;
+    }
 
     if (TL.ri != r0) {
       sound_play(SND_FILTER);
       if (TL.ri < TL.ntabs && TL.ri != TL.tab) {
         TL.tab = TL.ri;
+        TL.reorderMode = 0;
+        TL.grabbed = 0;
         tl_load_active();
       }
     }
     return 1;
   }
 
-  /* Grid navigation */
+  /* Grid navigation & interactive reorder */
+  if (TL.reorderMode && TL.grabbed) {
+    if (k == K_LEFT) {
+      if (TL.idx > 0) {
+        tl_move_item(TL.idx, TL.idx - 1);
+        TL.idx--;
+        sound_focus();
+      } else
+        nudge_start(&TL.nudge, k);
+    } else if (k == K_RIGHT) {
+      if (TL.idx + 1 < TL.items.n) {
+        tl_move_item(TL.idx, TL.idx + 1);
+        TL.idx++;
+        sound_focus();
+      } else
+        nudge_start(&TL.nudge, k);
+    } else if (k == K_UP) {
+      if (TL.idx >= COLS) {
+        tl_move_item(TL.idx, TL.idx - COLS);
+        TL.idx -= COLS;
+        sound_focus();
+      } else
+        nudge_start(&TL.nudge, k);
+    } else if (k == K_DOWN) {
+      int dst = TL.idx + COLS < TL.items.n ? TL.idx + COLS : TL.items.n - 1;
+      if (dst > TL.idx) {
+        tl_move_item(TL.idx, dst);
+        TL.idx = dst;
+        sound_focus();
+      } else
+        nudge_start(&TL.nudge, k);
+    } else if (k == K_OK || k == K_BACK) {
+      TL.grabbed = 0;
+      tl_save_order();
+      sound_play(SND_TOGGLE);
+      toast(T("Order saved"), 1800, NULL);
+    }
+    return 1;
+  }
+  if (k == K_OK && TL.reorderMode && TL.items.n > 1) {
+    TL.grabbed = 1;
+    sound_play(SND_TOGGLE);
+    return 1;
+  }
   if (k == K_RIGHT) {
     if (TL.idx % COLS < COLS - 1 && TL.idx < TL.items.n - 1) {
       TL.idx++;
@@ -740,13 +885,19 @@ static int tl_key(int k) {
       sound_focus();
     } else {
       TL.zone = 0;
-      TL.ri = TL.tab;
+      TL.ri = TL.reorderMode && canReorder ? TL.ntabs + 1 : TL.tab;
       sound_focus();
     }
   } else if (k == K_BACK) {
-    TL.zone = 0;
-    TL.ri = TL.tab;
-    sound_focus();
+    if (TL.reorderMode) {
+      TL.reorderMode = 0;
+      TL.grabbed = 0;
+      sound_focus();
+    } else {
+      TL.zone = 0;
+      TL.ri = TL.tab;
+      sound_focus();
+    }
   }
   return 1;
 }
@@ -773,7 +924,11 @@ static void tl_draw(void) {
   gfx_rrect(hx + tw + 18, 129, 86, 28, 14, RGBA(237, 28, 36, 225));
   text_draw("TRAKT", hx + tw + 61, 134, 14, 800, WHITE_A(255), 0.9f, 0, ALIGN_CENTER);
 
-  if (TL.zone == 1 && TL.idx >= 0 && TL.idx < TL.items.n) {
+  if (TL.reorderMode) {
+    const char *rh = TL.grabbed ? T("Moving item: use arrows to reposition, OK to place")
+                                : T("Reorder mode: press OK to grab, arrows to move");
+    text_draw(rh, SB_W - 48.0f, 130, 21, 600, RGB(142, 204, 255), 0, 960.0f, ALIGN_RIGHT);
+  } else if (TL.zone == 1 && TL.idx >= 0 && TL.idx < TL.items.n) {
     const Item *it = &TL.items.items[TL.idx];
     char info[256];
     if (it->metaLine[0])
@@ -787,9 +942,10 @@ static void tl_draw(void) {
     text_draw(cnt, SB_W - 48.0f, 132, 22, 500, WHITE_A(150), 0, 260.0f, ALIGN_RIGHT);
   }
 
-  /* Scrollable Trakt list pill rail + "+ New list" pill */
-  int totalPills = TL.ntabs + 1;
-  float pwidths[TL_MAX_TABS + 1], pxpos[TL_MAX_TABS + 1];
+  /* Scrollable Trakt list pill rail + "+ New list" pill + "Reorder" pill */
+  int canReorder = TL.items.n > 1;
+  int totalPills = TL.ntabs + (canReorder ? 2 : 1);
+  float pwidths[TL_MAX_TABS + 2], pxpos[TL_MAX_TABS + 2];
   float totalW = 0;
   for (int i = 0; i < totalPills; i++) {
     pxpos[i] = totalW;
@@ -800,8 +956,11 @@ static void tl_draw(void) {
       else
         snprintf(lb, sizeof lb, "%s", TL.tabs[i].label);
       pwidths[i] = text_width(lb, 24, 600, 0) + 52.0f;
-    } else {
+    } else if (i == TL.ntabs) {
       pwidths[i] = 24 + 22 + 10 + text_width(T("New list"), 24, 600, 0) + 28.0f;
+    } else {
+      const char *rlb = TL.reorderMode ? T("Done reordering") : T("Reorder");
+      pwidths[i] = text_width(rlb, 24, 600, 0) + 56.0f;
     }
     totalW += pwidths[i] + 14.0f;
   }
@@ -828,20 +987,26 @@ static void tl_draw(void) {
     float w = pwidths[i];
     if (x + w < RAIL_X - 20 || x > SB_W - RAIL_X + 20)
       continue;
-    int isNew = i == TL.ntabs;
+    int isNew = (i == TL.ntabs);
+    int isReord = (canReorder && i == TL.ntabs + 1);
     int foc = !topNav.active && !TL.creating && TL.zone == 0 && TL.ri == i;
-    int active = !isNew && i == TL.tab;
+    int active = (!isNew && !isReord && i == TL.tab) || (isReord && TL.reorderMode);
     float bx = x + (foc ? nx : 0);
-    uint32_t bg = foc ? RGB(0xeb, 0xeb, 0xee) : (isNew ? acc_a(0.32f) : (active ? WHITE_A(46) : WHITE_A(16)));
+    uint32_t bg = foc ? (isReord && TL.reorderMode ? acc_a(0.95f) : RGB(0xeb, 0xeb, 0xee))
+                      : (isReord && TL.reorderMode ? acc_a(0.45f)
+                                                   : (isNew ? acc_a(0.32f) : (active ? WHITE_A(46) : WHITE_A(16))));
     gfx_rrect(bx, RAIL_Y, w, PILL_H, PILL_H / 2, bg);
     if (!foc)
       gfx_ring(bx, RAIL_Y, w, PILL_H, PILL_H / 2, 1.2f,
-               isNew ? acc_a(0.70f) : (active ? WHITE_A(80) : WHITE_A(28)));
-    uint32_t fg = foc ? RGB(18, 18, 22) : WHITE_A(active || isNew ? 248 : 210);
+               (isNew || (isReord && TL.reorderMode)) ? acc_a(0.75f) : (active ? WHITE_A(80) : WHITE_A(28)));
+    uint32_t fg = (foc && !(isReord && TL.reorderMode)) ? RGB(18, 18, 22) : WHITE_A(active || isNew ? 248 : 210);
     float ty = RAIL_Y + PILL_H / 2 - text_line_height(24) / 2.0f;
     if (isNew) {
       icon_draw("plus", bx + 22, RAIL_Y + PILL_H / 2 - 11, 22, fg);
       text_draw(T("New list"), bx + 52, ty, 24, 600, fg, 0, w - 70, ALIGN_LEFT);
+    } else if (isReord) {
+      const char *rlb = TL.reorderMode ? T("Done reordering") : T("Reorder");
+      text_draw(rlb, bx + w * 0.5f, ty, 24, 600, fg, 0, w - 24, ALIGN_CENTER);
     } else {
       float tx = bx + 26;
       float tw1 = text_draw(TL.tabs[i].label, tx, ty, 24, foc || active ? 600 : 500, fg, 0, 0, ALIGN_LEFT);
@@ -888,11 +1053,12 @@ static void tl_draw(void) {
             continue;
           const Item *it = &TL.items.items[i];
           float x = col_x(c);
+          int isGrabbed = isF && TL.reorderMode && TL.grabbed;
           hit_add(x, y, LW, ch, tl_card_foc, tl_card_act, i, 0);
-          float hold = isF ? app_hold_progress() : 0;
+          float hold = isF && !TL.reorderMode ? app_hold_progress() : 0;
           unsigned long long lk = lift_key(&TL, i);
           gfx_offset_push(isF ? gx : 0, isF ? gyn : 0);
-          lift_begin(lk, isF, hold, x, y, LW, ch, CARD_R);
+          lift_begin_z(lk, isF, hold, x, y, LW, ch, CARD_R, isGrabbed ? 0.10f : 0.055f);
           char pbuf[512];
           const char *src = sb_poster_of(it, pbuf, sizeof pbuf);
           int fit = card_fit(it, 0);
@@ -916,6 +1082,41 @@ static void tl_draw(void) {
             int tkRt = traktrows_effective_rating(it->id, !strcmp(it->type, "series"), NULL);
             if (tkRt > 0)
               card_trakt_star_badge(x, y, LW, tkRt, 0);
+          }
+          if (TL.reorderMode) {
+            if (isGrabbed) {
+              gfx_ring(x, y, LW, ch, CARD_R, 3.6f, RGB(142, 204, 255));
+              if (i > 0) {
+                gfx_rrect(x + 10, y + ch * 0.5f - 20, 36, 40, 18, RGBA(10, 12, 18, 228));
+                gfx_ring(x + 10, y + ch * 0.5f - 20, 36, 40, 18, 1.5f, WHITE_A(220));
+                text_draw("\xe2\x97\x80", x + 28, y + ch * 0.5f - text_line_height(18) * 0.5f, 18, 700, WHITE_A(255), 0,
+                          32, ALIGN_CENTER);
+              }
+              if (i + 1 < TL.items.n) {
+                gfx_rrect(x + LW - 46, y + ch * 0.5f - 20, 36, 40, 18, RGBA(10, 12, 18, 228));
+                gfx_ring(x + LW - 46, y + ch * 0.5f - 20, 36, 40, 18, 1.5f, WHITE_A(220));
+                text_draw("\xe2\x96\xb6", x + LW - 28, y + ch * 0.5f - text_line_height(18) * 0.5f, 18, 700,
+                          WHITE_A(255), 0, 32, ALIGN_CENTER);
+              }
+              if (i >= COLS) {
+                gfx_rrect(x + LW * 0.5f - 20, y + 10, 40, 34, 17, RGBA(10, 12, 18, 228));
+                gfx_ring(x + LW * 0.5f - 20, y + 10, 40, 34, 17, 1.5f, WHITE_A(220));
+                text_draw("\xe2\x96\xb2", x + LW * 0.5f, y + 10 + (34 - text_line_height(16)) * 0.5f, 16, 700,
+                          WHITE_A(255), 0, 36, ALIGN_CENTER);
+              }
+              if (i + COLS < TL.items.n) {
+                gfx_rrect(x + LW * 0.5f - 20, y + ch - 44, 40, 34, 17, RGBA(10, 12, 18, 228));
+                gfx_ring(x + LW * 0.5f - 20, y + ch - 44, 40, 34, 17, 1.5f, WHITE_A(220));
+                text_draw("\xe2\x96\xbc", x + LW * 0.5f, y + ch - 44 + (34 - text_line_height(16)) * 0.5f, 16, 700,
+                          WHITE_A(255), 0, 36, ALIGN_CENTER);
+              }
+            } else {
+              gfx_ring(x, y, LW, ch, CARD_R, isF ? 2.4f : 1.0f,
+                       isF ? RGB(142, 204, 255) : RGBA(142, 204, 255, 72));
+              gfx_rrect(x + LW - 46, y + ch - 42, 34, 30, 15, RGBA(10, 12, 18, 208));
+              text_draw("\xe2\x86\x95", x + LW - 29, y + ch - 42 + (30 - text_line_height(17)) * 0.5f, 17, 700,
+                        isF ? RGB(142, 204, 255) : WHITE_A(200), 0, 30, ALIGN_CENTER);
+            }
           }
           if (hold > 0)
             hold_trace_draw(x, y, LW, ch, CARD_R, ease_apply(EASE_IN_OUT, hold));
@@ -1046,7 +1247,7 @@ void lib_from_bar(void) {
 }
 static const Item *focused(void) {
   if (tl_mode()) {
-    if (!TL.creating && TL.zone == 1 && TL.idx >= 0 && TL.idx < TL.items.n)
+    if (!TL.creating && !TL.reorderMode && TL.zone == 1 && TL.idx >= 0 && TL.idx < TL.items.n)
       return &TL.items.items[TL.idx];
     return NULL;
   }

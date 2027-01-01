@@ -78,6 +78,8 @@ void partyapp_mark_recs_seen(void);
 void partyapp_mark_recs_seen_ids(const char *const *ids, int n);
 void partyapp_remove_rec_by_id(const char *recId);
 void partyapp_remove_rec_by_imdb(const char *imdb);
+int partyapp_is_recommended(const char *imdb);
+void partyapp_reorder_recs(const char *const *ids, int n);
 int partyapp_get_recs(FamilyRec *out, int max);
 unsigned partyapp_recs_list_version(void);
 void partyapp_send_message(const int *toPids, int nTo, const char *text, const char *effect);

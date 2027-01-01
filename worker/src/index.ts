@@ -3462,6 +3462,41 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       return jsonResponse({ ok: true, version: box.version, unseenCount, items: box.items });
     }
 
+    const recsOrderMatch = path.match(/^\/api\/profile\/([1-6])\/recs\/order$/);
+    if (recsOrderMatch && request.method === "PUT") {
+      if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);
+      const pid = Number(recsOrderMatch[1]);
+      const body = await readJson<{ ids?: string[] }>(request);
+      const ids = Array.isArray(body?.ids) ? body.ids.filter((x) => typeof x === "string" && x.length > 0) : [];
+      const raw = await storeGet(env, `recs_inbox:${pid}`);
+      if (raw && ids.length > 0) {
+        try {
+          const p = JSON.parse(raw) as { version?: number; items?: Array<{ id?: string }> };
+          const cur = Array.isArray(p.items) ? p.items : [];
+          const byId = new Map<string, { id?: string }>();
+          for (const it of cur) if (it.id) byId.set(it.id, it);
+          const next: Array<{ id?: string }> = [];
+          const used = new Set<string>();
+          for (const id of ids) {
+            const it = byId.get(id);
+            if (it && !used.has(id)) {
+              used.add(id);
+              next.push(it);
+            }
+          }
+          for (const it of cur) {
+            if (!it.id || !used.has(it.id)) next.push(it);
+          }
+          const nextVer = (p.version || 0) + 1;
+          await storePut(env, `recs_inbox:${pid}`, JSON.stringify({ version: nextVer, items: next }));
+          return jsonResponse({ ok: true, version: nextVer });
+        } catch {
+          // ignore
+        }
+      }
+      return jsonResponse({ ok: true });
+    }
+
     const recsDelMatch = path.match(/^\/api\/profile\/([1-6])\/recs\/([^/]+)$/);
     if (recsDelMatch && request.method === "DELETE") {
       if (!(await isAuthorizedDevice(request, env))) return jsonResponse({ error: "unauthorized" }, 401);

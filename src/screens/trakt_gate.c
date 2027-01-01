@@ -207,9 +207,9 @@ static void activate_opt(int i) {
     trakt_gate_close();
     app_go(SCR_SET, NULL, 1);
   } else if (i == 4) {
-    /* Switch profile */
+    /* Switch profile (PF_EXIT so Back from Profile Picker cleanly exits when no profile has Trakt) */
     trakt_gate_close();
-    profiles_open(PF_SWITCH);
+    profiles_open(PF_EXIT);
   }
 }
 
@@ -234,10 +234,10 @@ static int key(int k) {
     return 1;
   }
   if (k == K_BACK) {
-    /* Mandatory Trakt per profile: Back jumps to Profile Switcher instead of bypassing */
+    /* Mandatory Trakt per profile: 1st Back goes to Profile Picker (PF_EXIT), 2nd Back exits app cleanly */
     sound_play(SND_TAB);
     trakt_gate_close();
-    profiles_open(PF_SWITCH);
+    profiles_open(PF_EXIT);
     return 1;
   }
   return 1;

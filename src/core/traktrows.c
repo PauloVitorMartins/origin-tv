@@ -1150,6 +1150,9 @@ static void on_trakt_resp(int st, const unsigned char *body, size_t len, void *u
     }
   }
   net_json_free(arr);
+  if (list && list->n > 1 &&
+      (!strcmp(r->kind, "watchlist/movies") || !strcmp(r->kind, "watchlist/shows") || !strncmp(r->kind, "list/", 5)))
+    traktrows_apply_list_order(r->kind, list);
   int flag = r->pagedMode ? (r->pageSize > 0 && rawN >= r->pageSize - 5 ? 1 : 0) : 0;
   if (r->cb)
     r->cb(list, flag, r->ud);
@@ -1523,6 +1526,65 @@ void traktrows_rate_scoped(const char *imdb, int scope, int season, int episode,
 void traktrows_rate(const char *type, const char *imdb, int rating, void (*cb)(int ok, void *ud), void *ud) {
   int scope = (type && !strcmp(type, "series")) ? TRAKT_SCOPE_SHOW : TRAKT_SCOPE_MOVIE;
   traktrows_rate_scoped(imdb, scope, 0, 0, rating, cb, ud);
+}
+
+void traktrows_apply_list_order(const char *listKey, ItemList *list) {
+  if (!listKey || !*listKey || !list || list->n <= 1)
+    return;
+  const cJSON *orders = store_node("traktListOrders");
+  if (!cJSON_IsObject(orders))
+    return;
+  const cJSON *arr = cJSON_GetObjectItemCaseSensitive(orders, listKey);
+  if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) == 0)
+    return;
+  int n = list->n;
+  Item *tmp = calloc((size_t)n, sizeof *tmp);
+  unsigned char *used = calloc((size_t)n, 1);
+  if (!tmp || !used) {
+    free(tmp);
+    free(used);
+    return;
+  }
+  int out = 0;
+  const cJSON *el;
+  cJSON_ArrayForEach(el, arr) {
+    if (!cJSON_IsString(el) || !el->valuestring || !*el->valuestring)
+      continue;
+    for (int i = 0; i < n; i++) {
+      if (!used[i] && !strcmp(list->items[i].id, el->valuestring)) {
+        used[i] = 1;
+        tmp[out++] = list->items[i];
+        break;
+      }
+    }
+  }
+  for (int i = 0; i < n; i++) {
+    if (!used[i])
+      tmp[out++] = list->items[i];
+  }
+  memcpy(list->items, tmp, (size_t)out * sizeof *tmp);
+  list->n = out;
+  free(tmp);
+  free(used);
+}
+
+void traktrows_save_list_order(const char *listKey, const ItemList *list) {
+  if (!listKey || !*listKey || !list)
+    return;
+  const cJSON *cur = store_node("traktListOrders");
+  cJSON *orders = cJSON_IsObject(cur) ? cJSON_Duplicate(cur, 1) : cJSON_CreateObject();
+  if (!orders)
+    return;
+  cJSON_DeleteItemFromObjectCaseSensitive(orders, listKey);
+  cJSON *arr = cJSON_CreateArray();
+  for (int i = 0; i < list->n; i++) {
+    if (list->items[i].id[0])
+      cJSON_AddItemToArray(arr, cJSON_CreateString(list->items[i].id));
+  }
+  cJSON_AddItemToObject(orders, listKey, arr);
+  store_set_node("traktListOrders", orders);
+  store_flush();
+  cloudsync_mark_pref_dirty();
 }
 
 void traktrows_list_add(const char *slug, const char *type, const char *imdb, void (*cb)(int ok, void *ud), void *ud) {

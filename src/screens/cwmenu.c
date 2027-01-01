@@ -23,6 +23,7 @@
 #include "screens/recs_tab.h"
 #include "core/app.h"
 #include "core/cloudsync.h"
+#include "core/partyapp.h" /* CUSTOM_FORK: global Recommended membership & removal */
 #include "core/net.h"
 #include "core/tmdb.h"
 #include "core/traktrows.h" /* CUSTOM_FORK: sync Watchlist, Lists, Ratings & Mark as Watched to Trakt */
@@ -47,7 +48,7 @@
 #define CW 640.0f
 #define PX 36.0f
 #define IH 64.0f /* an option, and 4 between them */
-#define MENU_ACTIONS 14
+#define MENU_ACTIONS 18
 #define COLLECTION_PAGE 6
 enum {
   A_STREAMS,
@@ -64,6 +65,7 @@ enum {
   A_REMOVE_CW,
   A_REMOVE_HIST,
   A_REMOVE_REC,
+  A_REMOVE_MYLIST,
   A_REFRESH,
   A_COLLECTIONS,
   A_WATCH,
@@ -95,6 +97,16 @@ static struct {
   unsigned tmdbGen, tmdbReq;
   int pendingAct;
 } M;
+static void on_mylist_removed_cb(int ok, void *ud) {
+  (void)ud;
+  if (ok) {
+    board_invalidate_all();
+    app_refresh_boards();
+    if (SCR == SCR_DETAIL)
+      detail_paint_lib();
+  }
+}
+
 static void act(int a);
 static void on_cw_tmdb_ids(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
@@ -693,8 +705,43 @@ static void act(int a) {
     break;
   case A_REMOVE_REC:
     menu_close();
-    recs_tab_remove_focused();
+    if (SCR == SCR_RECS) {
+      recs_tab_remove_focused();
+    } else {
+      partyapp_remove_rec_by_imdb(it.id);
+      sound_play(SND_TOGGLE);
+      app_refresh_boards();
+      toast(T("Recommendation removed"), 2200, NULL);
+    }
     break;
+  case A_REMOVE_MYLIST: {
+    menu_close();
+    sound_play(SND_TOGGLE);
+    fx_start(2, "minus", T("Removed from My List"));
+    sb_poster_of(&it, FX.poster, sizeof FX.poster);
+    int sent = 0;
+    if (traktrows_in_watchlist(it.id)) {
+      traktrows_watchlist_set(it.type, it.id, 0, on_mylist_removed_cb, NULL);
+      sent = 1;
+    }
+    int nu = traktrows_user_list_count();
+    for (int i = 0; i < nu; i++) {
+      char nm[72], sl[96];
+      if (traktrows_user_list_get(i, nm, sizeof nm, sl, sizeof sl) && traktrows_in_list(sl, it.id)) {
+        traktrows_list_remove(sl, it.type, it.id, on_mylist_removed_cb, NULL);
+        sent = 1;
+      }
+    }
+    /* If triggered inside My List before membership cache warmed, also remove from active tab! */
+    if (!sent && SCR == SCR_LIB)
+      traktrows_watchlist_set(it.type, it.id, 0, on_mylist_removed_cb, NULL);
+    lib_tl_remove_imdb(it.id);
+    if (SCR != SCR_LIB)
+      lib_trakt_dirty();
+    if (SCR == SCR_DETAIL)
+      detail_paint_lib();
+    break;
+  }
   case A_DETAILS: {
     menu_close();
     if (it.video == VID_CHANNEL) { /* its page of videos (a card of Continue Watching would play the last one) */
@@ -1048,7 +1095,7 @@ void cwmenu_show(const Item *it) {
     add(A_REMOVE_CW, "minus", T("Remove from Continue Watching"));
   if (SCR == SCR_HISTORY)
     add(A_REMOVE_HIST, "minus", T("Remove from History"));
-  if (SCR == SCR_RECS)
+  if (SCR == SCR_RECS || (hasTitleId && partyapp_is_recommended(M.it.id)))
     add(A_REMOVE_REC, "minus", T("Remove from Recommended"));
   if (!it->ep)
     add(A_DETAILS, "info", T("Details"));
@@ -1086,6 +1133,8 @@ void cwmenu_show(const Item *it) {
   else if (traktrows_available() && hasTitleId) {
     int inAny = sb_is_imdb(M.it.id) ? traktrows_in_any_list(M.it.id) : 0;
     add(A_COLLECTIONS, inAny ? "check" : "plus", T(inAny ? "Saved in Trakt lists" : "Add to Trakt lists"));
+    if (inAny || (SCR == SCR_LIB && sb_is_imdb(M.it.id)))
+      add(A_REMOVE_MYLIST, "minus", T("Remove from My List"));
   } else {
     int inL = lib_has(M.it.id);
     add(A_LIB, inL ? "minus" : "plus", T(inL ? "Remove from Library" : "Add to Library"));

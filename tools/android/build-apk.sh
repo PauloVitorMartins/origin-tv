@@ -32,43 +32,87 @@ A="$G/app/src/main/assets/app"; mkdir -p "$A"; python3 "$ROOT/tools/i18n-check.p
 # the launcher icon (from the app's 256 px icon, as on Windows and the Mac: every size a reduction, never an enlargement)
 # and the TV banner (the logo)
 python3 - "$ROOT" "$G/app/src/main/res" <<'PY'
-import sys, os
-from PIL import Image
+import sys, os, math
+from PIL import Image, ImageDraw
 root, res = sys.argv[1], sys.argv[2]
-icon = Image.open(os.path.join(root, 'assets/icon.png')).convert('RGBA')
+
+def obsidian_canvas(w, h):
+    """Full-bleed studio obsidian canvas with subtle zenith spotlight bloom (zero transparent edges for Fire TV)."""
+    b = Image.new('RGBA', (w, h), (5, 5, 7, 255))
+    px = b.load()
+    for yy in range(h):
+        dy = (yy - h * 0.14) / (h * 0.88)
+        for xx in range(w):
+            dx = (xx - w * 0.50) / (w * 0.52)
+            g = math.exp(-(dx * dx + dy * dy) * 1.40)
+            r = min(255, int(5 + 22 * g))
+            gr = min(255, int(5 + 22 * g))
+            bl = min(255, int(8 + 29 * g))
+            px[xx, yy] = (r, gr, bl, 255)
+    return b
+
+orb = Image.open(os.path.join(root, 'assets/splashicon.png')).convert('RGBA')
+orb = orb.crop(orb.getchannel('A').getbbox())
+
+# 1) Full-bleed square launcher icons (Fire TV / legacy Android TV tiles — generous safe margin so CP is never cropped!)
+#    and circular roundIcon variants
 for d, s in (('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)):
-    os.makedirs(f'{res}/mipmap-{d}', exist_ok=True); icon.resize((s, s), Image.LANCZOS).save(f'{res}/mipmap-{d}/ic_launcher.png')
-# CinePaulo monochrome B&W adaptive icon (Android 8+) + high-DPI Android TV banners
-orb = Image.open(os.path.join(root, 'assets/splashicon.png')).convert('RGBA'); orb = orb.crop(orb.getchannel('A').getbbox())
-for d, k in (('mdpi', 1), ('hdpi', 1.5), ('xhdpi', 2), ('xxhdpi', 3), ('xxxhdpi', 4)):
-    s, o = round(108 * k), round(60 * k); f = Image.new('RGBA', (s, s))
+    os.makedirs(f'{res}/mipmap-{d}', exist_ok=True)
+    sq = obsidian_canvas(s, s)
+    o = max(1, round(s * 0.62))
     k_fit = min(o / orb.width, o / orb.height)
     rw, rh = max(1, round(orb.width * k_fit)), max(1, round(orb.height * k_fit))
-    f.alpha_composite(orb.resize((rw, rh), Image.LANCZOS), ((s - rw) // 2, (s - rh) // 2)); f.save(f'{res}/mipmap-{d}/ic_launcher_foreground.png')
-os.makedirs(f'{res}/values', exist_ok=True); os.makedirs(f'{res}/mipmap-anydpi-v26', exist_ok=True)
+    sq.alpha_composite(orb.resize((rw, rh), Image.LANCZOS), ((s - rw) // 2, (s - rh) // 2))
+    sq.convert('RGB').save(f'{res}/mipmap-{d}/ic_launcher.png')
+
+    # Circular roundIcon
+    rnd = obsidian_canvas(s, s)
+    o_r = max(1, round(s * 0.58))
+    k_r = min(o_r / orb.width, o_r / orb.height)
+    rrw, rrh = max(1, round(orb.width * k_r)), max(1, round(orb.height * k_r))
+    rnd.alpha_composite(orb.resize((rrw, rrh), Image.LANCZOS), ((s - rrw) // 2, (s - rrh) // 2))
+    mask = Image.new('L', (s * 4, s * 4), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, s * 4 - 1, s * 4 - 1), fill=255)
+    rnd.putalpha(mask.resize((s, s), Image.LANCZOS))
+    rnd.save(f'{res}/mipmap-{d}/ic_launcher_round.png')
+
+# 2) Android 8+ / Fire OS adaptive icons (56/108 = 51.8% safe zone — strictly inside 66/108 circle, zero clipping!)
+for d, k in (('mdpi', 1), ('hdpi', 1.5), ('xhdpi', 2), ('xxhdpi', 3), ('xxxhdpi', 4)):
+    s, o = round(108 * k), round(56 * k)
+    f = Image.new('RGBA', (s, s))
+    k_fit = min(o / orb.width, o / orb.height)
+    rw, rh = max(1, round(orb.width * k_fit)), max(1, round(orb.height * k_fit))
+    f.alpha_composite(orb.resize((rw, rh), Image.LANCZOS), ((s - rw) // 2, (s - rh) // 2))
+    f.save(f'{res}/mipmap-{d}/ic_launcher_foreground.png')
+
+os.makedirs(f'{res}/values', exist_ok=True)
+os.makedirs(f'{res}/mipmap-anydpi-v26', exist_ok=True)
 open(f'{res}/values/ic_launcher_background.xml', 'w').write('<resources><color name="ic_launcher_background">#050507</color></resources>\n')
-open(f'{res}/mipmap-anydpi-v26/ic_launcher.xml', 'w').write('<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
-    '<background android:drawable="@color/ic_launcher_background"/><foreground android:drawable="@mipmap/ic_launcher_foreground"/></adaptive-icon>\n')
+adaptive_xml = ('<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">'
+    '<background android:drawable="@color/ic_launcher_background"/>'
+    '<foreground android:drawable="@mipmap/ic_launcher_foreground"/></adaptive-icon>\n')
+open(f'{res}/mipmap-anydpi-v26/ic_launcher.xml', 'w').write(adaptive_xml)
+open(f'{res}/mipmap-anydpi-v26/ic_launcher_round.xml', 'w').write(adaptive_xml)
+
+# 3) Full-density 16:9 Android TV & Fire TV banners (drawable fallback + hdpi + tvdpi + xhdpi + xxhdpi + xxxhdpi 720p!)
 logo = Image.open(os.path.join(root, 'assets/logo.png')).convert('RGBA')
-for d, bw, bh, mw, mh in (('xhdpi', 320, 180, 274, 118), ('xxhdpi', 640, 360, 548, 236)):
-    os.makedirs(f'{res}/drawable-{d}', exist_ok=True)
-    # Studio obsidian stage with subtle overhead cinema spotlight bloom
-    import math
-    b = Image.new('RGBA', (bw, bh), (5, 5, 7, 255))
-    px = b.load()
-    for yy in range(bh):
-        dy = (yy - bh * 0.12) / (bh * 0.90)
-        for xx in range(bw):
-            dx = (xx - bw * 0.50) / (bw * 0.48)
-            g = math.exp(-(dx * dx + dy * dy) * 1.45)
-            r = min(255, int(5 + 21 * g))
-            gr = min(255, int(5 + 21 * g))
-            bl = min(255, int(8 + 28 * g))
-            px[xx, yy] = (r, gr, bl, 255)
+logo = logo.crop(logo.getchannel('A').getbbox())
+banner_specs = (
+    ('drawable',         320, 180),
+    ('drawable-hdpi',    240, 135),
+    ('drawable-tvdpi',   320, 180),
+    ('drawable-xhdpi',   320, 180),
+    ('drawable-xxhdpi',  640, 360),
+    ('drawable-xxxhdpi', 1280, 720),
+)
+for folder, bw, bh in banner_specs:
+    os.makedirs(f'{res}/{folder}', exist_ok=True)
+    b = obsidian_canvas(bw, bh)
+    mw, mh = int(bw * 0.72), int(bh * 0.56)
     k_fit = min(mw / logo.width, mh / logo.height)
     lw, lh = max(1, int(logo.width * k_fit)), max(1, int(logo.height * k_fit))
     b.alpha_composite(logo.resize((lw, lh), Image.LANCZOS), ((bw - lw) // 2, (bh - lh) // 2))
-    b.convert('RGB').save(f'{res}/drawable-{d}/banner.png')
+    b.convert('RGB').save(f'{res}/{folder}/banner.png')
 PY
 
 # ---- the signing key (once) ----

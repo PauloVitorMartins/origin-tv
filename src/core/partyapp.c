@@ -1181,8 +1181,68 @@ void partyapp_remove_rec_by_imdb(const char *imdb) {
     W.nRecs = out;
     W.recsListVer++;
   }
+  if (W.nRecs == 0) {
+    W.unseenRecs = 0;
+    W.hasPendingRecAlert = 0;
+  }
   if (pid > 0 && cloudsync_connected())
     delete_rec_imdb_remote(pid, imdb);
+}
+int partyapp_is_recommended(const char *imdb) {
+  if (!imdb || !*imdb)
+    return 0;
+  for (int i = 0; i < W.nRecs; i++)
+    if (!strcmp(W.recs[i].imdb, imdb))
+      return 1;
+  return 0;
+}
+void partyapp_reorder_recs(const char *const *ids, int n) {
+  if (!ids || n <= 0)
+    return;
+  int pid = sp_current();
+  /* Reorder local W.recs cache immediately so Home's Recommended carousel updates in 0ms */
+  if (W.nRecs > 1) {
+    FamilyRec tmp[120];
+    int used[120];
+    memset(used, 0, sizeof used);
+    int out = 0;
+    for (int i = 0; i < n && out < 120; i++) {
+      if (!ids[i] || !*ids[i])
+        continue;
+      for (int j = 0; j < W.nRecs; j++) {
+        if (!used[j] && !strcmp(W.recs[j].id, ids[i])) {
+          used[j] = 1;
+          tmp[out++] = W.recs[j];
+          break;
+        }
+      }
+    }
+    for (int j = 0; j < W.nRecs && out < 120; j++)
+      if (!used[j])
+        tmp[out++] = W.recs[j];
+    memcpy(W.recs, tmp, (size_t)out * sizeof tmp[0]);
+    W.nRecs = out;
+    W.recsListVer++;
+  }
+  if (pid > 0 && cloudsync_connected()) {
+    char base[320], url[440], hdr[384];
+    cloudsync_base_url(base, sizeof base);
+    if (make_auth_hdr(hdr, sizeof hdr, 1)) {
+      cJSON *root = cJSON_CreateObject();
+      cJSON *arr = cJSON_CreateArray();
+      for (int i = 0; i < n; i++)
+        if (ids[i] && *ids[i])
+          cJSON_AddItemToArray(arr, cJSON_CreateString(ids[i]));
+      cJSON_AddItemToObject(root, "ids", arr);
+      char *body = cJSON_PrintUnformatted(root);
+      cJSON_Delete(root);
+      if (body) {
+        snprintf(url, sizeof url, "%s/api/profile/%d/recs/order", base, pid);
+        net_send("PUT", url, hdr, body, strlen(body), 8000, NULL, NULL);
+        free(body);
+      }
+    }
+  }
 }
 int partyapp_get_recs(FamilyRec *out, int max) {
   if (!out || max <= 0)

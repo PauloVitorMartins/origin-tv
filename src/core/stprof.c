@@ -20,7 +20,7 @@ static const char *const KEYS[] = {
   "recsLang4",     "recsLang5", "recsLang6",            "recsLang7",
   "recsLang8",     "trackMem",  "watchHistoryGrant",    "homeRows",
   "recentSearches","catalogueRows", "profileAddons",    "inheritStremioAddons",
-  "savedCollections", "traktRecentWatch", "histGroupEps", "histDedup", "letterboxdUser", "letterboxdLists",
+  "savedCollections", "traktRecentWatch", "traktListOrders", "histGroupEps", "histDedup", "letterboxdUser", "letterboxdLists",
   /* Recommendations & language */
   "recsOn", "recsPaused", "recsHideCinema", "recsNoAnime", "recsRegion", "recsLangs",
   /* Subtitles */

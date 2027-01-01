@@ -18,6 +18,7 @@
 #include <SDL2/SDL.h>
 #include "screens/profiles.h"
 #include "screens/trakt_gate.h" /* CUSTOM_FORK: mandatory Trakt onboarding gate per profile */
+#include "core/traktrows.h" /* CUSTOM_FORK: check Trakt status on Back so Profiles exits cleanly when unlinked */
 #include "screens/splash.h" /* CUSTOM_FORK: CinePaulo top wordmark on profile picker */
 #include "screens/login.h"
 #include "screens/board.h"
@@ -1423,9 +1424,9 @@ static int key(int k) {
     if (P.mode == PF_SIGNIN) {
       close_now();
       login_back_to_form();
-    } else if (P.mode == PF_EXIT || (P.mode == PF_START && current_locked())) {
+    } else if (P.mode == PF_EXIT || (P.mode == PF_START && current_locked()) || !traktrows_available()) {
 #if !SB_MAC_UI && !SB_WINDOWED && !SB_NO_SELF_QUIT
-      app_quit(); /* CUSTOM_FORK: after double-back -> Profiles, Back exits cleanly */
+      app_quit(); /* CUSTOM_FORK: after double-back -> Profiles (or when no Trakt is linked), Back exits cleanly */
 #else
       close_now();
 #endif
